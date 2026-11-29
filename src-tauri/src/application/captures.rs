@@ -7,7 +7,7 @@ use tokio::sync::Semaphore;
 use crate::{
     domain::{Capture, CaptureKind, EnrichState, LabelSource, NewCapture, excerpt},
     infrastructure::{
-        browser_fetch,
+        browser_fetch::{self, Landing},
         db::{Database, DbResult},
         link_label::{LinkLabels, labels_from_url, labels_with_metadata},
         web_metadata::{WebMetadata, fetch_web_metadata},
@@ -189,76 +189,80 @@ async fn enrich_capture(
     capture_id: &str,
     url: &Url,
 ) -> EnrichOutcome {
-    if let Some((labels, stored_url)) = http_labels(url).await {
-        return apply_labels(
-            database,
-            capture_id,
-            &labels,
-            &stored_url,
-            LabelSource::HttpMeta,
-        );
+    if let Some(labels) = http_labels(url).await {
+        return apply_labels(database, capture_id, &labels, LabelSource::HttpMeta);
     }
 
     let Ok(_permit) = browser_slots().acquire().await else {
         return EnrichOutcome::Failed;
     };
     match browser_fetch::fetch_page(app, url).await {
-        Ok(page) => {
-            if page.title.trim().is_empty() {
-                mark(database, capture_id, EnrichState::Failed)
-            } else if browser_fetch::is_login_wall(&page.url, &page.title) {
-                // 拦截页的标题就是地址本身；不能当成功写库。
-                mark(database, capture_id, EnrichState::NeedLogin)
-            } else {
+        Ok(page) if page.title.trim().is_empty() => mark(database, capture_id, EnrichState::Failed),
+        // 落地页不是同一条内容时一律不写标签：宁可显示「未能抓取」让用户手动改，
+        // 也不能把登录页或站点首页的文案写进记录——那一步没有回退路径。
+        Ok(page) => match browser_fetch::classify_landing(url, &page.url, &page.title) {
+            Landing::Same => {
                 let metadata = WebMetadata {
                     title: Some(page.title),
                     description: page.description,
                     canonical_url: None,
+                    final_url: None,
                     excerpt: None,
                 };
                 let labels = labels_with_metadata(&page.url, &metadata);
-                apply_labels(
-                    database,
-                    capture_id,
-                    &labels,
-                    page.url.as_str(),
-                    LabelSource::Webview,
-                )
+                apply_labels(database, capture_id, &labels, LabelSource::Webview)
             }
-        }
+            Landing::LoginWall => mark(database, capture_id, EnrichState::NeedLogin),
+            Landing::Foreign => mark(database, capture_id, EnrichState::Failed),
+        },
         Err(_) => mark(database, capture_id, EnrichState::Failed),
     }
 }
 
-/// 第一层抓取：HTTP 直接取页面 `meta` / `og`。标题为空或是拦截页时视为没命中。
-async fn http_labels(url: &Url) -> Option<(LinkLabels, String)> {
+/// 第一层抓取：HTTP 直接取页面 `meta` / `og`。标题为空或落地页不是同一条时视为没命中。
+///
+/// HTTP 同样跟随重定向，所以要看 `final_url`：元数据可能来自登录页或站点首页。
+async fn http_labels(url: &Url) -> Option<LinkLabels> {
     let _permit = enrich_slots().acquire().await.ok()?;
     let metadata = fetch_web_metadata(url).await?;
     let title = metadata.title.as_deref().map(str::trim).unwrap_or_default();
-    if title.is_empty() || browser_fetch::is_login_wall(url, title) {
+    if title.is_empty() {
         return None;
     }
 
-    let stored_url = metadata
+    let landed = metadata.final_url.as_ref().unwrap_or(url);
+    match browser_fetch::classify_landing(url, landed, title) {
+        // 登录墙交给带会话的浏览器层复判，这里不写标签。
+        Landing::LoginWall => return None,
+        // 被踢回首页：标题是站点介绍，写进去就是污染，也不值得再开窗口。
+        Landing::Foreign if browser_fetch::is_homepage(landed) => return None,
+        // 站点自己搬了地址：标题仍然属于这条链接，标签按原地址生成。
+        Landing::Foreign => return Some(labels_with_metadata(url, &metadata)),
+        Landing::Same => {}
+    }
+
+    // 只有落地页确认是同一条内容时，声明的 canonical 才有资格参与校正标签。
+    let canonical = metadata
         .canonical_url
-        .clone()
-        .unwrap_or_else(|| url.to_string());
-    let page_url = Url::parse(&stored_url).unwrap_or_else(|_| url.clone());
-    let labels = labels_with_metadata(&page_url, &metadata);
-    Some((labels, stored_url))
+        .as_deref()
+        .and_then(|value| Url::parse(value).ok())
+        .filter(|canonical| {
+            browser_fetch::classify_landing(url, canonical, title) == Landing::Same
+        });
+    let page_url = canonical.unwrap_or_else(|| url.clone());
+    Some(labels_with_metadata(&page_url, &metadata))
 }
 
-/// 按来源升级写入；`manual` 或更高来源已经占位时不覆盖。
+/// 按来源升级写入；`manual` 或更高来源已经占位时不覆盖。只写标签，不改地址。
 fn apply_labels(
     database: &Database,
     capture_id: &str,
     labels: &LinkLabels,
-    url: &str,
     source: LabelSource,
 ) -> EnrichOutcome {
     match database
         .captures()
-        .upgrade_link_labels(capture_id, labels, url, source, false)
+        .upgrade_link_labels(capture_id, labels, source, false)
     {
         Ok(true) => {
             let _ = database

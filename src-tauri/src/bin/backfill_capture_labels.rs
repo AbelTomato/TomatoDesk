@@ -215,14 +215,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             println!("将处理 {}", describe(capture, &change));
             continue;
         }
-        match apply(
-            &database,
-            capture,
-            &labels,
-            url_text,
-            actual_source,
-            options.force,
-        ) {
+        match apply(&database, capture, &labels, actual_source, options.force) {
             Ok(true) => {
                 written += 1;
                 println!("已处理 {}", describe(capture, &change));
@@ -329,18 +322,17 @@ fn is_missing(value: Option<&str>) -> bool {
 /// 先尝试按来源升级；来源不够（或同层未加 --force）时只补空字段。
 ///
 /// 任一写入成功都把状态落成 `resolved`，避免记录停留在 pending 让界面一直显示「抓取中」。
+/// 只写标签，不改 `url`——补全看到的落地页可能是登录页或站点首页。
 fn apply(
     database: &Database,
     capture: &Capture,
     labels: &LinkLabels,
-    url: &str,
     source: LabelSource,
     force: bool,
 ) -> Result<bool, tomatodesk_lib::infrastructure::db::DbError> {
-    let upgraded =
-        database
-            .captures()
-            .upgrade_link_labels(&capture.id, labels, url, source, force)?;
+    let upgraded = database
+        .captures()
+        .upgrade_link_labels(&capture.id, labels, source, force)?;
     let filled = if upgraded {
         false
     } else {

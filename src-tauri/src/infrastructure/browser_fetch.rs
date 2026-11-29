@@ -186,11 +186,125 @@ const SCRAPE_SCRIPT: &str = r#"(() => {
   }
 })()"#;
 
+/// 抓取看到的内容与用户保存的地址是什么关系。
+///
+/// 补全只能写标题和摘要，不能改地址；但先得判断拿到的是不是同一条内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// 同一条内容：地址只差尾斜杠、查询串、http→https 或 `www.`/`m.` 前缀。
+    Same,
+    /// 站点要求登录或通过验证，拿到的不是正文。
+    LoginWall,
+    /// 跳到了别的页面（典型是站点首页），拿到的不是同一条内容。
+    Foreign,
+}
+
+/// 判断落地页是否还是用户保存的那一条。
+///
+/// 顺序有意义：先把「标题就是地址」这条硬信号摘出去，再比地址。
+/// 有些拦截页不改地址、只在原地把标题换成 URL，这种情况下地址比较会误判成 `Same`。
+///
+/// 剩下的判断只在地址已经变了的时候生效，所以标题词表可以收得很窄——
+/// 正常文章标题里出现「安全验证」也不会被误判，因为同地址已经先返回了 `Same`。
+pub fn classify_landing(original: &Url, landed: &Url, title: &str) -> Landing {
+    if is_login_wall(landed, title) || is_login_wall(original, title) {
+        return Landing::LoginWall;
+    }
+    if same_page(original, landed) {
+        return Landing::Same;
+    }
+    if looks_like_auth_path(landed.path()) {
+        return Landing::LoginWall;
+    }
+    if looks_like_block_page(title) {
+        return Landing::LoginWall;
+    }
+    // 剩下的一律按「不是同一条内容」处理，包括 host 相同、path 变成 `/` 这类
+    // 被踢回站点首页的情况。误判的代价只是「未能抓取」，用户还能手动改标题；
+    // 反过来把首页的站点介绍写进记录，就再也退不回来了。
+    Landing::Foreign
+}
+
+/// 落地页是不是站点首页（含 `index.html` / `home` 这类默认页）。
+///
+/// HTTP 层用它区分两种同 host 重定向：站点自己搬走了地址（标题仍然可用），
+/// 与被踢回首页（标题是站点介绍，写进去就是污染）。
+pub fn is_homepage(url: &Url) -> bool {
+    matches!(
+        normalize_path(url.path()),
+        "/" | "/index.html" | "/index.htm" | "/index.php" | "/home"
+    )
+}
+
+/// 拦截页路径：按整段比对，`/blog/login-design` 这类正经文章不会命中。
+///
+/// 段内只取第一个 `.` 之前的部分，这样 `login.php` / `signin.aspx` 也能认出来。
+fn looks_like_auth_path(path: &str) -> bool {
+    const MARKERS: [&str; 10] = [
+        "signin",
+        "login",
+        "signup",
+        "register",
+        "passport",
+        "oauth",
+        "captcha",
+        "unhuman",
+        "verify",
+        "challenge",
+    ];
+    path.split('/').any(|segment| {
+        let segment = segment.to_ascii_lowercase();
+        let stem = segment.split('.').next().unwrap_or(&segment);
+        MARKERS.contains(&stem)
+    })
+}
+
+/// 拦截页文案：只放明确的拦截提示，不放「登录」二字。
+fn looks_like_block_page(title: &str) -> bool {
+    const MARKERS: [&str; 7] = [
+        "安全验证",
+        "验证码",
+        "人机验证",
+        "请先登录",
+        "just a moment",
+        "attention required",
+        "access denied",
+    ];
+    let title = normalize(title);
+    MARKERS.iter().any(|marker| title.contains(marker))
+}
+
+/// 是不是同一个页面：路径相同，且主机相同或只差一层子域。
+fn same_page(original: &Url, landed: &Url) -> bool {
+    if normalize_path(original.path()) != normalize_path(landed.path()) {
+        return false;
+    }
+    let left = normalize_host(original);
+    let right = normalize_host(landed);
+    left == right || left.ends_with(&format!(".{right}")) || right.ends_with(&format!(".{left}"))
+}
+
+/// 主机归一：小写、去尾点、去 `www.` / `m.` / `mobile.` 前缀。
+fn normalize_host(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    ["www.", "mobile.", "m."]
+        .iter()
+        .find_map(|prefix| host.strip_prefix(prefix))
+        .unwrap_or(host)
+        .to_owned()
+}
+
+fn normalize_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
 /// 登录墙最直接的信号：标题就是地址本身（知乎拦截页给的正是 `host/path`）。
 ///
 /// 只比 `host + path` 与完整 URL 两种形态，不做「标题里是否含域名」这类模糊匹配，
 /// 否则正常标题里带域名的文章会被误判成需要登录。
-pub fn is_login_wall(url: &Url, title: &str) -> bool {
+fn is_login_wall(url: &Url, title: &str) -> bool {
     let title = normalize(title);
     if title.is_empty() {
         return false;
@@ -255,5 +369,126 @@ mod tests {
 
         assert!(parse_scrape("null").is_none());
         assert!(parse_scrape("{}").is_some());
+    }
+
+    #[test]
+    fn cosmetic_url_difference_is_the_same_page() {
+        let cases = [
+            // 尾斜杠
+            (
+                "https://example.com/posts/1",
+                "https://example.com/posts/1/",
+            ),
+            // 跟踪参数
+            (
+                "https://example.com/posts/1",
+                "https://example.com/posts/1?utm_source=wechat",
+            ),
+            // http → https
+            ("http://example.com/posts/1", "https://example.com/posts/1"),
+            // www / m 前缀
+            (
+                "https://www.example.com/posts/1",
+                "https://example.com/posts/1",
+            ),
+            (
+                "https://m.example.com/posts/1",
+                "https://example.com/posts/1",
+            ),
+            // 子域与主域之间跳转但路径相同
+            (
+                "https://zhuanlan.zhihu.com/p/687654321",
+                "https://zhihu.com/p/687654321",
+            ),
+        ];
+        for (original, landed) in cases {
+            assert_eq!(
+                classify_landing(&url(original), &url(landed), "一篇正常文章"),
+                Landing::Same,
+                "{original} → {landed}"
+            );
+        }
+    }
+
+    #[test]
+    fn signin_and_challenge_pages_are_login_walls() {
+        let original = url("https://zhuanlan.zhihu.com/p/687654321");
+        let cases = [
+            (
+                "https://www.zhihu.com/signin?next=%2Fp%2F687654321",
+                "知乎 - 有问题，就会有答案",
+            ),
+            (
+                "https://zhihu.com/account/unhuman?type=U4E3Z1",
+                "安全验证 · 知乎",
+            ),
+            ("https://example.com/login", "登录"),
+            ("https://example.com/x", "Just a moment..."),
+        ];
+        for (landed, title) in cases {
+            assert_eq!(
+                classify_landing(&original, &url(landed), title),
+                Landing::LoginWall,
+                "{landed} / {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn url_shaped_title_is_a_login_wall_even_without_redirect() {
+        let original = url("https://zhuanlan.zhihu.com/p/687654321");
+        assert_eq!(
+            classify_landing(&original, &original, "zhuanlan.zhihu.com/p/687654321"),
+            Landing::LoginWall
+        );
+    }
+
+    #[test]
+    fn homepage_redirect_is_foreign() {
+        let original = url("https://zhuanlan.zhihu.com/p/687654321");
+        assert_eq!(
+            classify_landing(
+                &original,
+                &url("https://www.zhihu.com/"),
+                "知乎 - 有问题，就会有答案"
+            ),
+            Landing::Foreign
+        );
+        assert_eq!(
+            classify_landing(&original, &url("https://example.com/"), "Example Domain"),
+            Landing::Foreign
+        );
+    }
+
+    #[test]
+    fn homepage_is_recognised() {
+        for value in [
+            "https://zhihu.com/",
+            "https://example.com",
+            "https://example.com/index.html",
+            "https://example.com/home/",
+        ] {
+            assert!(is_homepage(&url(value)), "{value}");
+        }
+        for value in [
+            "https://zhuanlan.zhihu.com/p/687654321",
+            "https://example.com/homework",
+        ] {
+            assert!(!is_homepage(&url(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn ordinary_titles_are_not_blocked() {
+        let original = url("https://zhuanlan.zhihu.com/p/687654321");
+        // 同地址时先命中 `Same`，所以标题里带「登录」「验证码」也不影响判断。
+        for title in ["登录鉴权设计", "验证码识别的三种方案", "如何绕过人机验证"]
+        {
+            assert_eq!(
+                classify_landing(&original, &original, title),
+                Landing::Same,
+                "{title}"
+            );
+        }
     }
 }

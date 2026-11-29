@@ -184,18 +184,17 @@ fn source_upgrade_keeps_user_edits_and_list_order() {
     // URL 推导 → 网页元数据：来源更高，整条替换。
     assert!(
         captures
-            .upgrade_link_labels(
-                &created.id,
-                &labels,
-                "https://example.com/posts/hello",
-                LabelSource::HttpMeta,
-                false,
-            )
+            .upgrade_link_labels(&created.id, &labels, LabelSource::HttpMeta, false)
             .unwrap()
     );
     let updated = captures.get(&created.id).unwrap().unwrap();
     assert_eq!(updated.title.as_deref(), Some("Hello World"));
     assert_eq!(updated.label_source, Some(LabelSource::HttpMeta));
+    // 补全只写标签：地址是用户的输入，不能被落地页（登录页 / 站点首页）盖掉。
+    assert_eq!(
+        updated.url.as_deref(),
+        Some("https://example.com/posts/hello")
+    );
     // 补全不改变列表排序依据，否则旧记录会被顶到顶部。
     assert_eq!(updated.updated_at, created.updated_at);
 
@@ -210,13 +209,7 @@ fn source_upgrade_keeps_user_edits_and_list_order() {
     };
     assert!(
         !captures
-            .upgrade_link_labels(
-                &created.id,
-                &second,
-                "https://example.com/posts/hello",
-                LabelSource::Webview,
-                false,
-            )
+            .upgrade_link_labels(&created.id, &second, LabelSource::Webview, false)
             .unwrap()
     );
     let after = captures.get(&created.id).unwrap().unwrap();
@@ -239,13 +232,7 @@ fn source_upgrade_fills_empty_labels() {
     };
     assert!(
         captures
-            .upgrade_link_labels(
-                &created.id,
-                &labels,
-                "https://example.com/a",
-                LabelSource::Webview,
-                false
-            )
+            .upgrade_link_labels(&created.id, &labels, LabelSource::Webview, false)
             .unwrap()
     );
     assert_eq!(
@@ -274,13 +261,7 @@ fn manual_labels_are_never_replaced() {
     };
     assert!(
         !captures
-            .upgrade_link_labels(
-                &created.id,
-                &labels,
-                "https://example.com/manual",
-                LabelSource::Webview,
-                true,
-            )
+            .upgrade_link_labels(&created.id, &labels, LabelSource::Webview, true)
             .unwrap()
     );
     assert_eq!(

@@ -23,6 +23,11 @@ pub struct WebMetadata {
     pub title: Option<String>,
     pub description: Option<String>,
     pub canonical_url: Option<String>,
+    /// 跟随重定向后的最终地址。
+    ///
+    /// 元数据是从这个地址解析出来的，可能已经不是入参那一条：登录页、站点首页都会
+    /// 以 200 返回合法 HTML。没有这个字段，调用方就无法判断标题属于谁。
+    pub final_url: Option<Url>,
     /// 页面正文的首段纯文本；描述缺失时用它补摘要。
     pub excerpt: Option<String>,
 }
@@ -32,6 +37,7 @@ pub async fn fetch_web_metadata(url: &Url) -> Option<WebMetadata> {
     let (html, final_url) = fetch_html(url).await?;
     let mut metadata = extract_metadata(&html, &final_url);
     metadata.excerpt = extract_text(&html).as_deref().and_then(text_excerpt);
+    metadata.final_url = Some(final_url);
     Some(metadata)
 }
 
@@ -209,6 +215,8 @@ fn extract_metadata(html: &str, base_url: &Url) -> WebMetadata {
         title: open_graph_title.or(page_title),
         description: open_graph_description.or(page_description),
         canonical_url,
+        // 由 `fetch_web_metadata` 拿到最终地址后补上，解析阶段还看不到。
+        final_url: None,
         // 正文摘要由调用方在拿到 HTML 后统一补，元数据解析只负责标签。
         excerpt: None,
     }

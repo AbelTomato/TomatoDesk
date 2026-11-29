@@ -190,6 +190,7 @@ mod tests {
             title: title.map(str::to_owned),
             description: description.map(str::to_owned),
             canonical_url: None,
+            final_url: None,
             excerpt: excerpt.map(str::to_owned),
         }
     }

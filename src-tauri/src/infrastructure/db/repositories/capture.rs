@@ -250,23 +250,26 @@ impl CaptureRepository {
 
     /// 按来源升级链接标签：只有新来源严格高于现有来源才写，`manual` 永不覆盖。
     ///
+    /// 只写 `title` / `summary` / `label_source`，**不碰 `url`**：地址是用户存下来的东西，
+    /// 也是这条记录的标识。补全看到的是站点重定向后的落地页（登录页、站点首页），
+    /// 拿它覆盖原地址会把记录改得不可恢复；要跟随重定向得另开一个受控方法。
+    ///
     /// `allow_same` 让回填脚本能重写同一层的记录（例如把 `--source url --force`
     /// 应用到已标成 `url` 的历史数据）。不更新 `updated_at`，避免补全把旧记录顶到列表顶部。
     pub fn upgrade_link_labels(
         &self,
         id: &str,
         labels: &LinkLabels,
-        url: &str,
         source: LabelSource,
         allow_same: bool,
     ) -> DbResult<bool> {
         let rank = source.rank();
         let sql = format!(
-            "UPDATE captures SET title = ?2, summary = ?3, url = ?4, label_source = ?5
+            "UPDATE captures SET title = ?2, summary = ?3, label_source = ?4
              WHERE id = ?1 AND kind = 'link'
                AND (label_source IS NULL
-                    OR ({SOURCE_RANK_SQL}) < ?6
-                    OR (?7 = 1 AND ({SOURCE_RANK_SQL}) = ?6))"
+                    OR ({SOURCE_RANK_SQL}) < ?5
+                    OR (?6 = 1 AND ({SOURCE_RANK_SQL}) = ?5))"
         );
         self.database.with_connection(|connection| {
             let changed = connection.execute(
@@ -275,7 +278,6 @@ impl CaptureRepository {
                     id,
                     labels.title,
                     labels.summary,
-                    url,
                     source.as_str(),
                     rank,
                     allow_same
