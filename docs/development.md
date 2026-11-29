@@ -48,13 +48,19 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- 
 # 确认后写库：先用 VACUUM INTO 备份到库文件旁的 backup/
 cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply
 
-# 额外联网抓页面标题与描述，默认只按 URL 推导
+# 额外联网抓页面标题与描述，来源记为 http_meta；抓不到时退回 URL 推导并记为 url
 cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply --fetch
+
+# 重写同来源的记录（例如把历史 url 来源的 7 条重新处理一次）
+cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply --fetch --force
 ```
 
 - `--db <path>` 显式指定库文件；缺省按 `APPDATA` + identifier 找默认数据目录，路径不存在时直接报错，不会新建空库。
-- `--limit <n>` 限制本次扫描条数，便于先小批量试。
-- 只补空着的一侧：已有标题或摘要原样保留，只写 `title` / `summary`，不动 `note` / `body` / `archived_at` / `created_at` / `updated_at`，因此列表顺序不变；`captures_fts` 由 `AFTER UPDATE` 触发器自动同步。
+- `--source <url|http_meta>` 指定写入标签的来源，缺省在 `--fetch` 时为 `http_meta`、否则为 `url`；`--source http_meta` 必须配合 `--fetch`。
+- `--force` 才允许重写同来源的记录；默认只升级更高来源或补缺失字段。
+- 标签按来源单向升级（`webview > site_api > http_meta > clipboard > url`），`manual`（用户改过标题）永不被覆盖。同来源且不缺字段时默认只补空着的一侧，标题或摘要已有内容就原样保留。
+- 只写 `title` / `summary` / `label_source`，不动 `note` / `body` / `archived_at` / `created_at` / `updated_at`，因此列表顺序不变；`captures_fts` 由 `AFTER UPDATE` 触发器自动同步。
+- 脚本没有 Tauri 运行时，开不了内嵌浏览器，因此产不出 `webview` 来源：需要登录会话的站点请在随手记详情里点「用浏览器抓取」。
 - 库文件被占用时最多等 5 秒（`Database` 的 `busy_timeout`），仍失败说明应用还在写，退出应用后重跑。
 
 ## 构建 Windows 安装包
