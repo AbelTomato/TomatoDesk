@@ -3,3 +3,9 @@ src-tauri/target
 src-tauri/gen
 node_modules
 pnpm-lock.yaml
+
+# 手写的工作文档：编号步骤里嵌套代码块，Prettier 的 Markdown 打印器
+# 会把围栏块移出列表项、把续行缩进改成 7 空格，读起来反而更乱。
+# 这两类文档保持人工排版，不参与格式检查。
+docs/execution-plans
+docs/development-logs

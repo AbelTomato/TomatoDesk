@@ -41,7 +41,8 @@ docs: record v0.1.0 release verification results
 - 一个提交只做一件事；功能改动与无关的格式化不要混在一起，纯格式化单独用 `style:`。
 - 代码与其直接相关的文档（实施计划、开发日志）放在同一提交或紧随其后的提交。
 - 不提交构建产物和本地文件：`artifacts/`、`dist/`、`node_modules/`、`*.log`。
-- 换行符交给 Git 处理（`core.autocrlf=true`），不要为 CRLF/LF 差异单独制造提交。
+- 换行符由 `.gitattributes` 固定为 LF（`* text=auto eol=lf`），不要依赖本机 `core.autocrlf`：它会把工作区检出成 CRLF，而 Prettier 要求 LF，`pnpm format:check` 就会对每个文件报错。个人 git 配置不应影响格式检查的结果。
+- 已统一的换行符不要反复调整，也不要为纯 CRLF/LF 差异单独制造提交。
 - 只暂存本任务涉及的文件，不要用 `git add -A` 扫入无关改动。
 
 ## 提交前检查

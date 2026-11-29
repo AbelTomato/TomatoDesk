@@ -1,0 +1,17 @@
+# 统一以 LF 存储与检出。
+#
+# 这台仓库在 Windows 上开发，`core.autocrlf=true` 会把工作区检出成 CRLF，
+# 而 Prettier 默认要求 LF，于是 `pnpm format:check` 无论代码是否规范都会失败。
+# 把 eol 固定在属性文件里，个人 git 配置就不再影响格式检查的结果。
+
+* text=auto eol=lf
+
+# 二进制文件不做换行转换，避免被 text=auto 误判后改写字节。
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.woff  binary
+*.woff2 binary
