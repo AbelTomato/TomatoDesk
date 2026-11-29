@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { Button, cn } from "../../components/ui";
 import type { CaptureBody, CaptureSummary, Tag } from "../../lib/api";
 import { formatDate } from "../../lib/format";
-import { getCaptureLabel, kindLabels } from "./shared";
+import { getCaptureLabel, kindLabels, labelSourceLabels } from "./shared";
 
 interface CaptureDetailProps {
   capture: CaptureSummary | null;
@@ -14,12 +14,15 @@ interface CaptureDetailProps {
   selectedTags: Tag[];
   tagSaving: boolean;
   mutating: boolean;
+  enrichBusy: boolean;
   newTagName: string;
   onNewTagNameChange: (value: string) => void;
   onOpenLink: () => void;
   onToggleArchived: () => void;
   onToggleTag: (tagId: string) => void;
   onAddTag: (event: FormEvent<HTMLFormElement>) => void;
+  onRetryEnrich: () => void;
+  onOpenLogin: () => void;
 }
 
 /** 随手记详情：正文按需加载，归档是「收起来」而不是删除，所以只有归档 / 取消归档两态。 */
@@ -32,12 +35,15 @@ function CaptureDetail({
   selectedTags,
   tagSaving,
   mutating,
+  enrichBusy,
   newTagName,
   onNewTagNameChange,
   onOpenLink,
   onToggleArchived,
   onToggleTag,
   onAddTag,
+  onRetryEnrich,
+  onOpenLogin,
 }: CaptureDetailProps) {
   return (
     <section className="min-w-0 overflow-y-auto bg-card px-5 py-6 sm:px-7" aria-label="随手记详情">
@@ -59,6 +65,15 @@ function CaptureDetail({
               </Button>
             ) : null}
           </div>
+
+          {capture.kind === "link" ? (
+            <EnrichStatus
+              capture={capture}
+              busy={enrichBusy}
+              onRetry={onRetryEnrich}
+              onOpenLogin={onOpenLogin}
+            />
+          ) : null}
 
           <div className="mt-6 space-y-5">
             <div>
@@ -193,6 +208,70 @@ function CaptureDetail({
         </div>
       )}
     </section>
+  );
+}
+
+function EnrichStatus({
+  capture,
+  busy,
+  onRetry,
+  onOpenLogin,
+}: {
+  capture: CaptureSummary;
+  busy: boolean;
+  onRetry: () => void;
+  onOpenLogin: () => void;
+}) {
+  if (capture.enrichState === "need_login") {
+    return (
+      <div className="callout callout-warning mt-5 px-3.5 py-3">
+        <p className="text-sm">这个站点需要登录才能读到真实标题</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          登录窗口使用独立会话，和主窗口互不影响；登录状态只留在本机，不写进数据库。登录后关掉窗口会自动重试一次。
+        </p>
+        <div className="mt-2.5 flex flex-wrap gap-2">
+          <Button size="sm" onClick={onOpenLogin}>
+            打开登录窗口
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>
+            {busy ? "重试中…" : "重试"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (capture.enrichState === "failed") {
+    return (
+      <div className="callout callout-warning mt-5 px-3.5 py-3">
+        <p className="text-sm">未能抓取 · 可重试</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          当前标题仍是链接推导值。站点可能需要登录、超时，或页面本身不给标题。
+        </p>
+        <Button className="mt-2.5" size="sm" variant="outline" disabled={busy} onClick={onRetry}>
+          {busy ? "重试中…" : "重试"}
+        </Button>
+      </div>
+    );
+  }
+
+  if (capture.enrichState === "pending") {
+    return (
+      <p className="mt-5 font-mono text-xs text-muted-foreground" role="status">
+        正在后台抓取标题…
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground">
+      <span>标题来源：{capture.labelSource ? labelSourceLabels[capture.labelSource] : "未知"}</span>
+      {capture.labelSource === "url" ? (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>
+          {busy ? "抓取中…" : "用浏览器抓取"}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 

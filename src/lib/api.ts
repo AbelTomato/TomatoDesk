@@ -33,6 +33,12 @@ export interface MigrationNotice {
 export type CaptureKind = "note" | "link";
 export type CaptureSort = "updated" | "created";
 
+/** 标题来源：可信度从低到高，后台补全只能向上升级。 */
+export type LabelSource = "url" | "clipboard" | "http_meta" | "site_api" | "webview" | "manual";
+
+/** 补全状态：失败与「需要登录」都要在界面上可见，不能静默退回兜底值。 */
+export type EnrichState = "skipped" | "pending" | "resolved" | "failed" | "need_login";
+
 /** 列表行：不含正文，首屏只传索引字段。 */
 export interface CaptureSummary {
   id: string;
@@ -46,12 +52,18 @@ export interface CaptureSummary {
   repoId: string | null;
   /** 归档时间；null 表示未归档。 */
   archivedAt: string | null;
+  /** 标题的来源；笔记类为 null。 */
+  labelSource: LabelSource | null;
+  enrichState: EnrichState;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface Capture extends CaptureSummary {
   body: string | null;
+  /** 最近一次尝试补全的时间；从未尝试时为 null。 */
+  enrichAttemptedAt: string | null;
+  enrichFailures: number;
 }
 
 export interface CapturePage {
@@ -693,6 +705,16 @@ export function restoreCapture(id: string): Promise<Capture> {
 export async function searchCaptures(query: string): Promise<CaptureSummary[]> {
   const mocked = await preview((data) => data.search(query));
   return mocked ?? call("search_captures", { input: { query } });
+}
+
+/** 重新抓一次标题；返回时状态已改成 pending，结果通过事件推回来。 */
+export function retryCaptureEnrich(id: string): Promise<Capture> {
+  return call("retry_capture_enrich", { input: { id } });
+}
+
+/** 打开可见的登录窗口，用户自己登录；关窗后后端会自动重试一次。 */
+export function openCaptureLogin(id: string): Promise<void> {
+  return call<void>("open_capture_login", { input: { id } });
 }
 
 export async function listTags(): Promise<Tag[]> {

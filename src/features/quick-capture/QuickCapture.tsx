@@ -185,7 +185,7 @@ function QuickCapture() {
               />
             </label>
             <p className="text-xs leading-5 text-muted-foreground">
-              保存后先用站点和路径命名，网页标题会在后台自动补全。
+              保存后先用站点和路径命名，网页标题会在后台补全；需要登录的站点会在随手记里提示登录一次。
             </p>
           </>
         ) : (

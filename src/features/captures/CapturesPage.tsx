@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-import { Button, ListItem, ListItemMeta, ListItemTitle, Tabs } from "../../components/ui";
+import { Badge, Button, ListItem, ListItemMeta, ListItemTitle, Tabs } from "../../components/ui";
 import {
   archiveCapture,
   countCaptures,
@@ -13,7 +13,9 @@ import {
   getCaptureTags,
   listCapturesPage,
   listTags,
+  openCaptureLogin,
   restoreCapture,
+  retryCaptureEnrich,
   searchCaptures,
   setCaptureTags,
   type CaptureBody,
@@ -26,7 +28,7 @@ import {
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
 import CaptureDetail from "./CaptureDetail";
-import { describeCapture, getCaptureLabel, kindLabels } from "./shared";
+import { describeCapture, describeEnrichState, getCaptureLabel, kindLabels } from "./shared";
 
 type ArchivedFilter = "active" | "archived" | "all";
 type KindFilter = "all" | CaptureKind;
@@ -58,6 +60,8 @@ function CapturesPage() {
   const [mutating, setMutating] = useState(false);
   const [tagSaving, setTagSaving] = useState(false);
   const [newTagName, setNewTagName] = useState("");
+  /** 正在请求后台补全标题，避免连点重复开窗口。 */
+  const [enrichBusy, setEnrichBusy] = useState(false);
   const requestId = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -167,12 +171,11 @@ function CapturesPage() {
     loadedIdsRef.current = new Set(captures.map((capture) => capture.id));
   }, [captures]);
 
-  // 链接抓取完成后替换那一行的标题与摘要；用户已经改过标题时后端不会写入，事件也不会发。
+  // 链接抓取结束后替换那一行：成功与失败都只刷新单行，避免整页重载丢掉翻页进度。
   useEffect(() => {
     if (!isTauri() || searching) return;
     let disposed = false;
-    const listener = getCurrentWindow().listen<string>("capture-enriched", (event) => {
-      const id = event.payload;
+    const refreshRow = (id: string) => {
       if (disposed || !loadedIdsRef.current.has(id)) return;
       void getCapture(id)
         .then((updated) => {
@@ -184,13 +187,16 @@ function CapturesPage() {
         .catch(() => {
           // 单行刷新失败不值得打扰用户，下次刷新列表还会拿到最新值。
         });
-    });
-    void listener.then((stop) => {
-      if (disposed) stop();
-    });
+    };
+    const listeners = Promise.all([
+      getCurrentWindow().listen<string>("capture-enriched", (event) => refreshRow(event.payload)),
+      getCurrentWindow().listen<string>("capture-enrich-failed", (event) =>
+        refreshRow(event.payload),
+      ),
+    ]).then((stops) => () => stops.forEach((stop) => stop()));
     return () => {
       disposed = true;
-      void listener.then((stop) => stop()).catch(() => {});
+      void listeners.then((stop) => stop()).catch(() => {});
     };
   }, [searching]);
 
@@ -367,6 +373,36 @@ function CapturesPage() {
     }
   }
 
+  /** 重试抓取：命令返回时状态已变成 pending，后续结果由事件推回来。 */
+  async function retrySelectedEnrich() {
+    if (!selectedCapture || enrichBusy || !isTauri()) return;
+    setEnrichBusy(true);
+    setError(null);
+    try {
+      const updated = await retryCaptureEnrich(selectedCapture.id);
+      setCaptures((current) =>
+        current.map((capture) =>
+          capture.id === updated.id ? { ...capture, ...updated } : capture,
+        ),
+      );
+    } catch (enrichError) {
+      setError(enrichError instanceof Error ? enrichError.message : "重新抓取失败，请重试。");
+    } finally {
+      setEnrichBusy(false);
+    }
+  }
+
+  /** 登录墙站点：打开可见窗口让用户自己登录，关窗后后端自动重试一次。 */
+  async function openSelectedLogin() {
+    if (!selectedCapture || !isTauri()) return;
+    setError(null);
+    try {
+      await openCaptureLogin(selectedCapture.id);
+    } catch (loginError) {
+      setError(loginError instanceof Error ? loginError.message : "打开登录窗口失败，请重试。");
+    }
+  }
+
   const archivedTabs = useMemo(
     () => [
       { id: "active", label: "未归档", count: counts.active },
@@ -484,28 +520,32 @@ function CapturesPage() {
           ) : null}
 
           <div className="divide-y divide-border">
-            {visibleCaptures.map((capture) => (
-              <ListItem
-                key={capture.id}
-                active={capture.id === selectedId}
-                flush
-                className="px-4 py-3"
-                aria-current={capture.id === selectedId ? "true" : undefined}
-                onClick={() => setSelectedId(capture.id)}
-              >
-                <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
-                <p className="line-clamp-1 text-sm text-muted-foreground">
-                  {describeCapture(capture)}
-                </p>
-                <ListItemMeta>
-                  <span>{kindLabels[capture.kind]}</span>
-                  {capture.archivedAt ? <span>已归档</span> : null}
-                  <time className="ml-auto" dateTime={capture.updatedAt}>
-                    {formatDate(capture.updatedAt)}
-                  </time>
-                </ListItemMeta>
-              </ListItem>
-            ))}
+            {visibleCaptures.map((capture) => {
+              const enrichHint = describeEnrichState(capture);
+              return (
+                <ListItem
+                  key={capture.id}
+                  active={capture.id === selectedId}
+                  flush
+                  className="px-4 py-3"
+                  aria-current={capture.id === selectedId ? "true" : undefined}
+                  onClick={() => setSelectedId(capture.id)}
+                >
+                  <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
+                  <p className="line-clamp-1 text-sm text-muted-foreground">
+                    {describeCapture(capture)}
+                  </p>
+                  <ListItemMeta>
+                    <span>{kindLabels[capture.kind]}</span>
+                    {enrichHint ? <Badge tone={enrichHint.tone}>{enrichHint.text}</Badge> : null}
+                    {capture.archivedAt ? <span>已归档</span> : null}
+                    <time className="ml-auto" dateTime={capture.updatedAt}>
+                      {formatDate(capture.updatedAt)}
+                    </time>
+                  </ListItemMeta>
+                </ListItem>
+              );
+            })}
           </div>
 
           {!initialLoading && !error ? (
@@ -536,12 +576,15 @@ function CapturesPage() {
           selectedTags={selectedTags}
           tagSaving={tagSaving}
           mutating={mutating}
+          enrichBusy={enrichBusy}
           newTagName={newTagName}
           onNewTagNameChange={setNewTagName}
           onOpenLink={() => void openSelectedLink()}
           onToggleArchived={() => void toggleArchived()}
           onToggleTag={(tagId) => void toggleTag(tagId)}
           onAddTag={addTag}
+          onRetryEnrich={() => void retrySelectedEnrich()}
+          onOpenLogin={() => void openSelectedLogin()}
         />
       </div>
     </div>
