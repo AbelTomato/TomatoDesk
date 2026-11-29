@@ -1,9 +1,9 @@
 use super::{Database, DbError, MANUAL_SOURCE_ID};
 use crate::domain::{
-    CaptureKind, CapturePageQuery, CaptureSort, CaptureSummary, EmailTls, GithubRelease,
-    GithubThread, GithubThreadComment, InboxAction, InboxPageQuery, InboxRuleAction,
+    CaptureKind, CapturePageQuery, CaptureSort, CaptureSummary, EmailTls, EnrichState,
+    GithubRelease, GithubThread, GithubThreadComment, InboxAction, InboxPageQuery, InboxRuleAction,
     InboxRuleFilter, InboxRuleForm, InboxRulePreview, InboxScope, InboxSourceKind, InboxTab,
-    KeysetCursor, NewCapture, NewInboxMessage, NewSyncRun, NewTask, ReadBackAction,
+    KeysetCursor, LabelSource, NewCapture, NewInboxMessage, NewSyncRun, NewTask, ReadBackAction,
     ReadBackErrorKind, SyncRunStatus, TaskPageQuery, TaskStatus, ThreadKind, ThreadQuery,
     ThreadRelationship, ThreadState, ThreadSummary, TriageOutcome,
 };
@@ -21,6 +21,24 @@ fn capture(title: &str, body: &str) -> NewCapture {
         note: None,
         body: Some(body.into()),
         repo_id: None,
+        label_source: None,
+        enrich_state: EnrichState::Skipped,
+    }
+}
+
+/// 链接记录的测试构造：标题来自哪一层由 `source` 决定。
+fn link(url: &str, title: Option<&str>, summary: Option<&str>, source: LabelSource) -> NewCapture {
+    NewCapture {
+        kind: CaptureKind::Link,
+        source: "quick_capture".into(),
+        url: Some(url.into()),
+        title: title.map(str::to_owned),
+        summary: summary.map(str::to_owned),
+        note: None,
+        body: None,
+        repo_id: None,
+        label_source: Some(source),
+        enrich_state: EnrichState::Pending,
     }
 }
 
@@ -82,7 +100,7 @@ fn migrations_are_idempotent_and_captures_support_crud() {
             )
         })
         .unwrap();
-    assert_eq!(migration_count, 9);
+    assert_eq!(migration_count, 10);
     let captures = db.captures();
     let created = captures
         .create(capture("First title", "first body"))
@@ -147,83 +165,72 @@ fn fts_tracks_capture_insert_update_and_delete() {
 }
 
 #[test]
-fn conditional_link_metadata_update_keeps_user_edits() {
+fn source_upgrade_keeps_user_edits_and_list_order() {
     let db = Database::in_memory().unwrap();
     let captures = db.captures();
     let created = captures
-        .create(NewCapture {
-            kind: CaptureKind::Link,
-            source: "quick_capture".into(),
-            url: Some("https://example.com/posts/hello".into()),
-            title: Some("posts / hello · example.com".into()),
-            summary: Some("example.com · posts / hello".into()),
-            note: None,
-            body: None,
-            repo_id: None,
-        })
+        .create(link(
+            "https://example.com/posts/hello",
+            Some("posts / hello · example.com"),
+            Some("example.com · posts / hello"),
+            LabelSource::Url,
+        ))
         .unwrap();
 
     let labels = LinkLabels {
         title: "Hello World".into(),
         summary: "example.com — 摘要".into(),
     };
+    // URL 推导 → 网页元数据：来源更高，整条替换。
     assert!(
         captures
-            .update_link_metadata(
+            .upgrade_link_labels(
                 &created.id,
                 &labels,
                 "https://example.com/posts/hello",
-                created.title.as_deref(),
-                created.summary.as_deref(),
+                LabelSource::HttpMeta,
+                false,
             )
             .unwrap()
     );
     let updated = captures.get(&created.id).unwrap().unwrap();
     assert_eq!(updated.title.as_deref(), Some("Hello World"));
+    assert_eq!(updated.label_source, Some(LabelSource::HttpMeta));
     // 补全不改变列表排序依据，否则旧记录会被顶到顶部。
     assert_eq!(updated.updated_at, created.updated_at);
 
+    // 用户手动改标题后归 manual，后台再抓到更好的来源也不能覆盖。
     let mut edited = updated.clone();
     edited.title = Some("我自己的标题".into());
+    edited.label_source = Some(LabelSource::Manual);
     captures.update(&edited).unwrap();
     let second = LinkLabels {
         title: "Hello World Again".into(),
         summary: "再次抓到的摘要".into(),
     };
-    // 期望值仍是入库时的兜底标签：用户改过标题后，后到的抓取结果不能再覆盖。
     assert!(
         !captures
-            .update_link_metadata(
+            .upgrade_link_labels(
                 &created.id,
                 &second,
                 "https://example.com/posts/hello",
-                created.title.as_deref(),
-                created.summary.as_deref(),
+                LabelSource::Webview,
+                false,
             )
             .unwrap()
     );
-    assert_eq!(
-        captures.get(&created.id).unwrap().unwrap().title.as_deref(),
-        Some("我自己的标题")
-    );
+    let after = captures.get(&created.id).unwrap().unwrap();
+    assert_eq!(after.title.as_deref(), Some("我自己的标题"));
+    assert_eq!(after.label_source, Some(LabelSource::Manual));
 }
 
-/// 旧记录可能没有标题和摘要，`IS` 要让 NULL 与 NULL 也算相等，否则永远补不上。
+/// 旧记录可能没有标题和摘要：来源升级要能把这些空字段补上。
 #[test]
-fn conditional_link_metadata_update_accepts_empty_labels() {
+fn source_upgrade_fills_empty_labels() {
     let db = Database::in_memory().unwrap();
     let captures = db.captures();
     let created = captures
-        .create(NewCapture {
-            kind: CaptureKind::Link,
-            source: "quick_capture".into(),
-            url: Some("https://example.com/a".into()),
-            title: None,
-            summary: None,
-            note: None,
-            body: None,
-            repo_id: None,
-        })
+        .create(link("https://example.com/a", None, None, LabelSource::Url))
         .unwrap();
 
     let labels = LinkLabels {
@@ -232,12 +239,12 @@ fn conditional_link_metadata_update_accepts_empty_labels() {
     };
     assert!(
         captures
-            .update_link_metadata(
+            .upgrade_link_labels(
                 &created.id,
                 &labels,
                 "https://example.com/a",
-                created.title.as_deref(),
-                created.summary.as_deref(),
+                LabelSource::Webview,
+                false
             )
             .unwrap()
     );
@@ -247,42 +254,86 @@ fn conditional_link_metadata_update_accepts_empty_labels() {
     );
 }
 
+/// `manual` 免疫：无论新来源多高都不能覆盖。
+#[test]
+fn manual_labels_are_never_replaced() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let created = captures
+        .create(link(
+            "https://example.com/manual",
+            Some("我自己写的"),
+            Some("摘要"),
+            LabelSource::Manual,
+        ))
+        .unwrap();
+
+    let labels = LinkLabels {
+        title: "抓到的标题".into(),
+        summary: "抓到的摘要".into(),
+    };
+    assert!(
+        !captures
+            .upgrade_link_labels(
+                &created.id,
+                &labels,
+                "https://example.com/manual",
+                LabelSource::Webview,
+                true,
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        captures.get(&created.id).unwrap().unwrap().title.as_deref(),
+        Some("我自己写的")
+    );
+}
+
 #[test]
 fn backfill_scan_finds_links_with_missing_labels_only() {
     let db = Database::in_memory().unwrap();
     let captures = db.captures();
     let blank = captures
-        .create(NewCapture {
-            kind: CaptureKind::Link,
-            source: "quick_capture".into(),
-            url: Some("https://example.com/a".into()),
-            title: None,
-            summary: Some("   ".into()),
-            note: None,
-            body: None,
-            repo_id: None,
-        })
+        .create(link(
+            "https://example.com/a",
+            None,
+            Some("   "),
+            LabelSource::Url,
+        ))
         .unwrap();
     captures
-        .create(NewCapture {
-            kind: CaptureKind::Link,
-            source: "quick_capture".into(),
-            url: Some("https://example.com/b".into()),
-            title: Some("已有标题".into()),
-            summary: Some("已有摘要".into()),
-            note: None,
-            body: None,
-            repo_id: None,
-        })
+        .create(link(
+            "https://example.com/b",
+            Some("已有标题"),
+            Some("已有摘要"),
+            LabelSource::Url,
+        ))
         .unwrap();
     // 普通笔记没有 URL，标题为空也不在回填范围内。
     captures.create(capture("", "笔记正文")).unwrap();
 
-    let rows = captures.list_incomplete_links(None).unwrap();
+    // 同来源的完整记录不该被重复处理。
+    let rows = captures
+        .list_link_label_candidates(LabelSource::Url, false, None)
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, blank.id);
     // 纯空白摘要也算缺失；limit 只影响本次扫描量。
-    assert_eq!(captures.list_incomplete_links(Some(1)).unwrap().len(), 1);
+    assert_eq!(
+        captures
+            .list_link_label_candidates(LabelSource::Url, false, Some(1))
+            .unwrap()
+            .len(),
+        1
+    );
+    // 更高的来源可以升级所有链接，包括已有完整标签的记录。
+    assert_eq!(
+        captures
+            .list_link_label_candidates(LabelSource::Webview, false, None)
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -290,23 +341,20 @@ fn backfill_fills_only_missing_sides_and_keeps_order() {
     let db = Database::in_memory().unwrap();
     let captures = db.captures();
     let created = captures
-        .create(NewCapture {
-            kind: CaptureKind::Link,
-            source: "quick_capture".into(),
-            url: Some("https://example.com/posts/hello".into()),
+        .create(link(
+            "https://example.com/posts/hello",
             // 用户已经改过标题，回填只能补空着的摘要。
-            title: Some("我自己改的标题".into()),
-            summary: None,
-            note: Some("备注不动".into()),
-            body: None,
-            repo_id: None,
-        })
+            Some("我自己改的标题"),
+            None,
+            LabelSource::Manual,
+        ))
         .unwrap();
     let labels = LinkLabels {
         title: "hello world · example.com".into(),
         summary: "example.com · posts / hello".into(),
     };
 
+    // manual 不进候选集，但补空字段的写入本身仍只动空着的一侧。
     assert!(
         captures
             .fill_missing_link_labels(&created.id, &labels)
@@ -315,11 +363,8 @@ fn backfill_fills_only_missing_sides_and_keeps_order() {
     let filled = captures.get(&created.id).unwrap().unwrap();
     assert_eq!(filled.title.as_deref(), Some("我自己改的标题"));
     assert_eq!(filled.summary.as_deref(), Some(labels.summary.as_str()));
-    assert_eq!(filled.note.as_deref(), Some("备注不动"));
     // 回填不写 updated_at，旧记录不会被顶到列表顶部。
     assert_eq!(filled.updated_at, created.updated_at);
-    // 两侧都齐了以后不再命中扫描，也不会再写一次。
-    assert!(captures.list_incomplete_links(None).unwrap().is_empty());
     assert!(
         !captures
             .fill_missing_link_labels(&created.id, &labels)
@@ -327,6 +372,63 @@ fn backfill_fills_only_missing_sides_and_keeps_order() {
     );
     // 搜索索引由 AFTER UPDATE 触发器同步，不需要手动 rebuild。
     assert_eq!(captures.search("example").unwrap().len(), 1);
+}
+
+/// 补全状态要能被界面读到：失败累加、成功清零、attempted_at 落库。
+#[test]
+fn enrich_state_tracks_attempts_and_failures() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let created = captures
+        .create(link("https://example.com/x", None, None, LabelSource::Url))
+        .unwrap();
+    assert_eq!(created.enrich_state, EnrichState::Pending);
+    assert_eq!(created.enrich_failures, 0);
+
+    captures
+        .set_enrich_state(&created.id, EnrichState::Failed)
+        .unwrap();
+    captures
+        .set_enrich_state(&created.id, EnrichState::NeedLogin)
+        .unwrap();
+    let after_failures = captures.get(&created.id).unwrap().unwrap();
+    assert_eq!(after_failures.enrich_state, EnrichState::NeedLogin);
+    assert_eq!(after_failures.enrich_failures, 0, "need_login 不算失败");
+    assert!(after_failures.enrich_attempted_at.is_some());
+
+    captures
+        .set_enrich_state(&created.id, EnrichState::Failed)
+        .unwrap();
+    captures
+        .set_enrich_state(&created.id, EnrichState::Failed)
+        .unwrap();
+    assert_eq!(
+        captures.get(&created.id).unwrap().unwrap().enrich_failures,
+        2
+    );
+
+    captures
+        .set_enrich_state(&created.id, EnrichState::Resolved)
+        .unwrap();
+    let resolved = captures.get(&created.id).unwrap().unwrap();
+    assert_eq!(resolved.enrich_failures, 0);
+    assert_eq!(resolved.enrich_state, EnrichState::Resolved);
+}
+
+/// 笔记类没有链接标签：来源为空、状态 skipped，不会进补全队列。
+#[test]
+fn notes_stay_out_of_the_enrich_queue() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let note = captures.create(capture("标题", "正文")).unwrap();
+    assert!(note.label_source.is_none());
+    assert_eq!(note.enrich_state, EnrichState::Skipped);
+    assert!(
+        captures
+            .list_link_label_candidates(LabelSource::Webview, true, None)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1402,7 +1504,7 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(9),
+        Some(10),
         "opening a v5 database lands on the latest version"
     );
     assert_eq!(database.tasks().counts().unwrap().all, 0);
@@ -1418,6 +1520,110 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     assert_eq!(reopened.migrated_to(), None, "nothing left to migrate");
     assert_eq!(reopened.tasks().counts().unwrap().all, 1);
     drop(reopened);
+    std::fs::remove_dir_all(temp_dir).unwrap();
+}
+
+/// 0009 之前的库没有来源标记：0010 要把历史链接标成 `url`，
+/// 标题缺失的留 `pending`，笔记不参与补全。
+#[test]
+fn opening_a_v9_database_marks_existing_label_sources() {
+    let temp_dir = std::env::temp_dir().join(format!("tomatodesk-v9-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let database_path = temp_dir.join("tomatodesk.sqlite3");
+
+    {
+        let connection = rusqlite::Connection::open(&database_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 );",
+            )
+            .unwrap();
+        let legacy = [
+            (
+                1,
+                "initial_schema",
+                include_str!("../../../migrations/0001_initial.sql"),
+            ),
+            (
+                2,
+                "item_body",
+                include_str!("../../../migrations/0002_item_body.sql"),
+            ),
+            (
+                3,
+                "repo_workspace",
+                include_str!("../../../migrations/0003_repo_workspace.sql"),
+            ),
+            (
+                4,
+                "thread_comments",
+                include_str!("../../../migrations/0004_thread_comments.sql"),
+            ),
+            (
+                5,
+                "capture_module",
+                include_str!("../../../migrations/0005_capture_module.sql"),
+            ),
+            (
+                6,
+                "tasks",
+                include_str!("../../../migrations/0006_tasks.sql"),
+            ),
+            (
+                7,
+                "inbox_module",
+                include_str!("../../../migrations/0007_inbox_module.sql"),
+            ),
+            (
+                8,
+                "inbox_read_back",
+                include_str!("../../../migrations/0008_inbox_read_back.sql"),
+            ),
+            (
+                9,
+                "inbox_v06",
+                include_str!("../../../migrations/0009_inbox_v06.sql"),
+            ),
+        ];
+        for (version, name, sql) in legacy {
+            connection.execute_batch(sql).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations(version, name) VALUES (?1, ?2)",
+                    (version, name),
+                )
+                .unwrap();
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO captures(id, kind, source, url, title, summary) VALUES
+                     ('link-titled', 'link', 'quick_capture',
+                      'https://zhuanlan.zhihu.com/p/1', 'p / 1 · zhihu.com', 'zhihu.com'),
+                     ('link-empty', 'link', 'quick_capture',
+                      'https://example.com/a', NULL, NULL),
+                     ('note-1', 'note', 'quick_capture', NULL, '笔记', '摘要');",
+            )
+            .unwrap();
+    }
+
+    let database = Database::open(&database_path).unwrap();
+    let titled = database.captures().get("link-titled").unwrap().unwrap();
+    assert_eq!(titled.label_source, Some(LabelSource::Url));
+    assert_eq!(titled.enrich_state, EnrichState::Resolved);
+
+    let empty = database.captures().get("link-empty").unwrap().unwrap();
+    assert_eq!(empty.label_source, Some(LabelSource::Url));
+    assert_eq!(empty.enrich_state, EnrichState::Pending);
+
+    let note = database.captures().get("note-1").unwrap().unwrap();
+    assert!(note.label_source.is_none());
+    assert_eq!(note.enrich_state, EnrichState::Skipped);
+
+    drop(database);
     std::fs::remove_dir_all(temp_dir).unwrap();
 }
 

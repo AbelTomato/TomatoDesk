@@ -1,9 +1,11 @@
 use reqwest::Url;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::{
+    application,
     domain::{
-        Capture, CaptureBody, CaptureCounts, CaptureKind, CapturePage, CaptureSummary, NewCapture,
+        Capture, CaptureBody, CaptureCounts, CaptureKind, CapturePage, CaptureSummary, EnrichState,
+        LabelSource, NewCapture,
     },
     infrastructure::{db::Database, web_metadata::fetch_web_text},
 };
@@ -26,6 +28,16 @@ pub(super) fn create_capture_in(
         CaptureKind::Note if input.body.is_none() => (None, input.note),
         _ => (input.note, input.body),
     };
+    // 显式建链接时标题由调用方给定，视为人工来源；没给标题就还是 URL 推导值。
+    let has_title = input
+        .title
+        .as_deref()
+        .is_some_and(|title| !title.trim().is_empty());
+    let (label_source, enrich_state) = match input.kind {
+        CaptureKind::Link if has_title => (Some(LabelSource::Manual), EnrichState::Skipped),
+        CaptureKind::Link => (Some(LabelSource::Url), EnrichState::Skipped),
+        CaptureKind::Note => (None, EnrichState::Skipped),
+    };
     database
         .captures()
         .create(NewCapture {
@@ -37,6 +49,8 @@ pub(super) fn create_capture_in(
             note,
             body,
             repo_id: input.repo_id,
+            label_source,
+            enrich_state,
         })
         .map_err(Into::into)
 }
@@ -76,12 +90,21 @@ pub(super) fn update_capture_in(
             id: input.id.clone(),
         },
     )?;
+    // 用户改过标题或摘要就归人工所有：后台补全不能再覆盖，也不该继续提示「未能抓取」。
+    let labels_edited = capture.title != input.title || capture.summary != input.summary;
     capture.kind = input.kind;
     capture.source = input.source;
     capture.url = input.url;
     capture.title = input.title;
     capture.summary = input.summary;
     capture.note = input.note;
+    if capture.kind == CaptureKind::Note {
+        capture.label_source = None;
+        capture.enrich_state = EnrichState::Skipped;
+    } else if labels_edited {
+        capture.label_source = Some(LabelSource::Manual);
+        capture.enrich_state = EnrichState::Skipped;
+    }
 
     if !database
         .captures()
@@ -244,4 +267,43 @@ pub fn search_captures(
     input: Option<serde_json::Value>,
 ) -> CommandResult<Vec<CaptureSummary>> {
     search_captures_in(&database, parse_input(input)?)
+}
+
+/// 重新抓一次标题：登录墙站点在用户登录后走这条路径。
+///
+/// 立即把状态改成 pending 并返回，抓取结果通过 `capture-enriched` /
+/// `capture-enrich-failed` 事件推给界面。
+#[tauri::command]
+pub fn retry_capture_enrich(
+    app: AppHandle,
+    database: State<'_, Database>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<Capture> {
+    let input = parse_input::<IdInput>(input)?.validate()?;
+    let capture = get_capture_in(&database, IdInput { id: input.id })?;
+    if capture.kind != CaptureKind::Link {
+        return Err(CommandError::validation("只有链接类随手记需要抓取标题"));
+    }
+    let url = application::captures::capture_link_url(&capture)
+        .ok_or_else(|| CommandError::validation("这条随手记没有可抓取的链接"))?;
+
+    application::captures::retry_link_enrichment(&database, &app, &capture, url)
+        .map_err(CommandError::from)?;
+    get_capture_in(&database, IdInput { id: capture.id })
+}
+
+/// 打开可见的登录窗口，用户在窗口里自行登录；关闭窗口后自动重试一次抓取。
+#[tauri::command]
+pub fn open_capture_login(
+    app: AppHandle,
+    database: State<'_, Database>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<()> {
+    let input = parse_input::<IdInput>(input)?.validate()?;
+    let capture = get_capture_in(&database, IdInput { id: input.id })?;
+    let url = application::captures::capture_link_url(&capture)
+        .ok_or_else(|| CommandError::validation("这条随手记没有可抓取的链接"))?;
+
+    application::captures::open_login_window(database.inner().clone(), app, &capture, url)
+        .map_err(CommandError::internal)
 }

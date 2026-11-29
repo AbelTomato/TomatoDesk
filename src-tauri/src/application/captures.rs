@@ -5,21 +5,42 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::Semaphore;
 
 use crate::{
-    domain::{Capture, CaptureKind, NewCapture, excerpt},
+    domain::{Capture, CaptureKind, EnrichState, LabelSource, NewCapture, excerpt},
     infrastructure::{
+        browser_fetch,
         db::{Database, DbResult},
-        link_label::{labels_from_url, labels_with_metadata},
-        web_metadata::fetch_web_metadata,
+        link_label::{LinkLabels, labels_from_url, labels_with_metadata},
+        web_metadata::{WebMetadata, fetch_web_metadata},
     },
+    platform,
 };
 
-/// 后台抓取最多同时跑两个：连续收集时不应该把网络和内存一起打满。
+/// 后台 HTTP 抓取最多同时跑两个：连续收集时不应该把网络和内存一起打满。
 const MAX_CONCURRENT_ENRICH: usize = 2;
+/// 隐藏窗口全局只开一个：每个 profile 占 7–15 MB，多开只会互相拖慢。
+const MAX_CONCURRENT_BROWSER: usize = 1;
+
+/// 抓到了可读的标签。
+const ENRICHED_EVENT: &str = "capture-enriched";
+/// 抓取失败或需要登录，界面据此把状态显示出来并提供重试。
+const ENRICH_FAILED_EVENT: &str = "capture-enrich-failed";
 
 /// 入库结果：记录已经可以读，链接类再带一个待补全的地址。
 pub(crate) struct Captured {
     pub capture: Capture,
     pub pending_link: Option<Url>,
+}
+
+/// 一次补全的结果，决定要不要通知界面刷新那一行。
+enum EnrichOutcome {
+    /// 标签或状态已落库。
+    Done,
+    /// 站点要求登录，等用户点开可见窗口。
+    NeedLogin,
+    /// 抓不到：超时、网络失败或拦截页。
+    Failed,
+    /// 用户已接管标题，后台不再动它。
+    Skipped,
 }
 
 /// 随手记入库不等网页抓取：链接先用站点与路径兜底，标题与摘要交给后台补全。
@@ -42,6 +63,9 @@ pub(crate) fn capture_clipboard_content(
             note,
             body: None,
             repo_id: None,
+            // 兜底标签来自 URL；补全成功后按来源升级，不会把用户改过的标题改回去。
+            label_source: Some(LabelSource::Url),
+            enrich_state: EnrichState::Pending,
         })?;
         return Ok(Captured {
             capture,
@@ -60,6 +84,8 @@ pub(crate) fn capture_clipboard_content(
         note: None,
         body: Some(value),
         repo_id: None,
+        label_source: None,
+        enrich_state: EnrichState::Skipped,
     })?;
     Ok(Captured {
         capture,
@@ -67,42 +93,212 @@ pub(crate) fn capture_clipboard_content(
     })
 }
 
-/// 后台补全刚存下的链接：抓取成功的标题与描述覆盖兜底值，然后通知界面刷新那一行。
-///
-/// 抓取失败、超时、404 一律静默返回，保留入库时的兜底标签；用户已经改过标题或摘要时
-/// 条件更新不生效，补全不会覆盖用户输入。
+/// 后台补全刚存下的链接。
 pub(crate) fn enrich_link_capture(database: Database, app: AppHandle, capture: Capture, url: Url) {
-    tauri::async_runtime::spawn(async move {
-        let Ok(_permit) = enrich_slots().acquire().await else {
-            return;
-        };
-        let Some(metadata) = fetch_web_metadata(&url).await else {
-            return;
-        };
-        let stored_url = metadata
-            .canonical_url
-            .clone()
-            .unwrap_or_else(|| url.to_string());
-        let page_url = Url::parse(&stored_url).unwrap_or(url);
-        let labels = labels_with_metadata(&page_url, &metadata);
+    spawn_enrichment(database, app, capture.id, url, None);
+}
 
-        let Ok(true) = database.captures().update_link_metadata(
-            &capture.id,
+/// 用户点「重试」：先把状态改回 pending 让界面立刻有反馈，再派发一次补全。
+pub(crate) fn retry_link_enrichment(
+    database: &Database,
+    app: &AppHandle,
+    capture: &Capture,
+    url: Url,
+) -> DbResult<()> {
+    database
+        .captures()
+        .set_enrich_state(&capture.id, EnrichState::Pending)?;
+    spawn_enrichment(database.clone(), app.clone(), capture.id.clone(), url, None);
+    Ok(())
+}
+
+/// 打开可见的登录窗口；用户关掉窗口后，如果记录仍在等登录就自动重试一次。
+///
+/// 只重试一次：登录失败或站点仍拦截时状态会重新落成 `need_login`，由用户决定是否再来。
+pub(crate) fn open_login_window(
+    database: Database,
+    app: AppHandle,
+    capture: &Capture,
+    url: Url,
+) -> Result<(), String> {
+    let capture_id = capture.id.clone();
+    let retry_app = app.clone();
+    let retry_url = url.clone();
+    platform::open_browser_login(&app, &url, move || {
+        spawn_enrichment(
+            database.clone(),
+            retry_app.clone(),
+            capture_id.clone(),
+            retry_url.clone(),
+            Some(EnrichState::NeedLogin),
+        );
+    })
+    .map_err(|error| format!("打开登录窗口失败：{error}"))
+}
+
+/// 从记录里取可抓取的链接；只接受 http / https。
+pub(crate) fn capture_link_url(capture: &Capture) -> Option<Url> {
+    capture
+        .url
+        .as_deref()
+        .and_then(|value| Url::parse(value).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+/// 派发一次补全；`only_if` 用于登录窗口关闭后的「只在仍等登录时重试一次」。
+fn spawn_enrichment(
+    database: Database,
+    app: AppHandle,
+    capture_id: String,
+    url: Url,
+    only_if: Option<EnrichState>,
+) {
+    tauri::async_runtime::spawn(async move {
+        if let Some(expected) = only_if {
+            let Ok(Some(capture)) = database.captures().get(&capture_id) else {
+                return;
+            };
+            if capture.enrich_state != expected {
+                return;
+            }
+        }
+
+        match enrich_capture(&database, &app, &capture_id, &url).await {
+            EnrichOutcome::Done => {
+                let _ = app.emit(ENRICHED_EVENT, capture_id);
+            }
+            EnrichOutcome::NeedLogin | EnrichOutcome::Failed => {
+                let _ = app.emit(ENRICH_FAILED_EVENT, capture_id);
+            }
+            EnrichOutcome::Skipped => {}
+        }
+    });
+}
+
+/// 分层抓取：先走便宜的 HTTP + meta，拿不到真标题再开隐藏窗口。
+///
+/// 登录墙站点对无会话的 HTTP 一律 403，只有 WebView 带着用户自己的 cookie 才给内容；
+/// 反过来，大多数博客用 HTTP 就够，不必为一条链接开窗口。
+async fn enrich_capture(
+    database: &Database,
+    app: &AppHandle,
+    capture_id: &str,
+    url: &Url,
+) -> EnrichOutcome {
+    if let Some((labels, stored_url)) = http_labels(url).await {
+        return apply_labels(
+            database,
+            capture_id,
             &labels,
             &stored_url,
-            capture.title.as_deref(),
-            capture.summary.as_deref(),
-        ) else {
-            return;
-        };
-        let _ = app.emit("capture-enriched", capture.id);
-    });
+            LabelSource::HttpMeta,
+        );
+    }
+
+    let Ok(_permit) = browser_slots().acquire().await else {
+        return EnrichOutcome::Failed;
+    };
+    match browser_fetch::fetch_page(app, url).await {
+        Ok(page) => {
+            if page.title.trim().is_empty() {
+                mark(database, capture_id, EnrichState::Failed)
+            } else if browser_fetch::is_login_wall(&page.url, &page.title) {
+                // 拦截页的标题就是地址本身；不能当成功写库。
+                mark(database, capture_id, EnrichState::NeedLogin)
+            } else {
+                let metadata = WebMetadata {
+                    title: Some(page.title),
+                    description: page.description,
+                    canonical_url: None,
+                    excerpt: None,
+                };
+                let labels = labels_with_metadata(&page.url, &metadata);
+                apply_labels(
+                    database,
+                    capture_id,
+                    &labels,
+                    page.url.as_str(),
+                    LabelSource::Webview,
+                )
+            }
+        }
+        Err(_) => mark(database, capture_id, EnrichState::Failed),
+    }
+}
+
+/// 第一层抓取：HTTP 直接取页面 `meta` / `og`。标题为空或是拦截页时视为没命中。
+async fn http_labels(url: &Url) -> Option<(LinkLabels, String)> {
+    let _permit = enrich_slots().acquire().await.ok()?;
+    let metadata = fetch_web_metadata(url).await?;
+    let title = metadata.title.as_deref().map(str::trim).unwrap_or_default();
+    if title.is_empty() || browser_fetch::is_login_wall(url, title) {
+        return None;
+    }
+
+    let stored_url = metadata
+        .canonical_url
+        .clone()
+        .unwrap_or_else(|| url.to_string());
+    let page_url = Url::parse(&stored_url).unwrap_or_else(|_| url.clone());
+    let labels = labels_with_metadata(&page_url, &metadata);
+    Some((labels, stored_url))
+}
+
+/// 按来源升级写入；`manual` 或更高来源已经占位时不覆盖。
+fn apply_labels(
+    database: &Database,
+    capture_id: &str,
+    labels: &LinkLabels,
+    url: &str,
+    source: LabelSource,
+) -> EnrichOutcome {
+    match database
+        .captures()
+        .upgrade_link_labels(capture_id, labels, url, source, false)
+    {
+        Ok(true) => {
+            let _ = database
+                .captures()
+                .set_enrich_state(capture_id, EnrichState::Resolved);
+            EnrichOutcome::Done
+        }
+        // 同层来源重复抓取（例如连续两次重试）：标签不变，但状态要落成 resolved。
+        Ok(false) => match database.captures().get(capture_id) {
+            Ok(Some(capture)) if capture.label_source == Some(LabelSource::Manual) => {
+                let _ = database
+                    .captures()
+                    .set_enrich_state(capture_id, EnrichState::Skipped);
+                EnrichOutcome::Skipped
+            }
+            Ok(Some(_)) => {
+                let _ = database
+                    .captures()
+                    .set_enrich_state(capture_id, EnrichState::Resolved);
+                EnrichOutcome::Done
+            }
+            _ => EnrichOutcome::Failed,
+        },
+        Err(_) => mark(database, capture_id, EnrichState::Failed),
+    }
+}
+
+fn mark(database: &Database, capture_id: &str, state: EnrichState) -> EnrichOutcome {
+    let _ = database.captures().set_enrich_state(capture_id, state);
+    match state {
+        EnrichState::NeedLogin => EnrichOutcome::NeedLogin,
+        _ => EnrichOutcome::Failed,
+    }
 }
 
 /// 并发上限是进程级的：抓取任务由命令层按需派发，不值得为它建一个 worker。
 fn enrich_slots() -> &'static Semaphore {
     static SLOTS: OnceLock<Semaphore> = OnceLock::new();
     SLOTS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_ENRICH))
+}
+
+fn browser_slots() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_BROWSER))
 }
 
 fn parse_web_url(value: &str) -> Option<Url> {

@@ -77,6 +77,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../../migrations/0009_inbox_v06.sql"),
         message: None,
     },
+    Migration {
+        version: 10,
+        name: "capture_label_source",
+        sql: include_str!("../../../migrations/0010_capture_label_source.sql"),
+        message: None,
+    },
 ];
 
 /// 本次启动执行了迁移时留下的痕迹，供前端提示。

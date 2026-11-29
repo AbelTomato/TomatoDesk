@@ -36,6 +36,102 @@ impl FromStr for CaptureKind {
     }
 }
 
+/// 链接标题与摘要的来源。声明顺序就是可信度顺序：只能向上升级，`manual` 永不被覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelSource {
+    /// URL 推导：站点、路径与查询词，最低可信度。
+    Url,
+    /// 剪贴板里的 HTML 锚文本。
+    Clipboard,
+    /// 通用 HTTP 抓取的 `meta` / `og` 标签。
+    HttpMeta,
+    /// 站点适配器（oEmbed / 公开 API）。
+    SiteApi,
+    /// 内嵌浏览器的登录会话读到的页面标题。
+    Webview,
+    /// 用户自己改的标题，永不被后台覆盖。
+    Manual,
+}
+
+impl LabelSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Url => "url",
+            Self::Clipboard => "clipboard",
+            Self::HttpMeta => "http_meta",
+            Self::SiteApi => "site_api",
+            Self::Webview => "webview",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// 与 SQL 里的 `CASE` 保持一致：数字越大越可信，未知取值按不可覆盖处理。
+    pub fn rank(self) -> i64 {
+        self as i64
+    }
+}
+
+impl FromStr for LabelSource {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "url" => Ok(Self::Url),
+            "clipboard" => Ok(Self::Clipboard),
+            "http_meta" => Ok(Self::HttpMeta),
+            "site_api" => Ok(Self::SiteApi),
+            "webview" => Ok(Self::Webview),
+            "manual" => Ok(Self::Manual),
+            _ => Err(format!("unknown label source: {value}")),
+        }
+    }
+}
+
+/// 链接补全的状态；失败与「需要登录」都要能被界面看到，不能静默退回兜底值。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrichState {
+    /// 不是链接，或用户已接管标题，不需要补全。
+    #[default]
+    Skipped,
+    /// 已入队，等待后台抓取。
+    Pending,
+    /// 已拿到可信标签（哪怕是 URL 推导）。
+    Resolved,
+    /// 抓取失败或超时，可重试。
+    Failed,
+    /// 站点要求登录，等用户点开可见窗口登录。
+    NeedLogin,
+}
+
+impl EnrichState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::Pending => "pending",
+            Self::Resolved => "resolved",
+            Self::Failed => "failed",
+            Self::NeedLogin => "need_login",
+        }
+    }
+}
+
+impl FromStr for EnrichState {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "skipped" => Ok(Self::Skipped),
+            "pending" => Ok(Self::Pending),
+            "resolved" => Ok(Self::Resolved),
+            "failed" => Ok(Self::Failed),
+            "need_login" => Ok(Self::NeedLogin),
+            _ => Err(format!("unknown enrich state: {value}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureSort {
@@ -68,6 +164,10 @@ pub struct CaptureSummary {
     pub repo_id: Option<String>,
     /// 归档时间；`None` 表示未归档。
     pub archived_at: Option<String>,
+    /// 标题的来源；笔记类为 `None`。
+    pub label_source: Option<LabelSource>,
+    /// 补全状态，列表用来提示「抓取中 / 需要登录 / 未能抓取」。
+    pub enrich_state: EnrichState,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -84,6 +184,8 @@ impl From<&Capture> for CaptureSummary {
             note: capture.note.clone(),
             repo_id: capture.repo_id.clone(),
             archived_at: capture.archived_at.clone(),
+            label_source: capture.label_source,
+            enrich_state: capture.enrich_state,
             created_at: capture.created_at.clone(),
             updated_at: capture.updated_at.clone(),
         }
@@ -141,6 +243,12 @@ pub struct Capture {
     pub body: Option<String>,
     pub repo_id: Option<String>,
     pub archived_at: Option<String>,
+    pub label_source: Option<LabelSource>,
+    pub enrich_state: EnrichState,
+    /// 最近一次尝试补全的时间；从未尝试时为 `None`。
+    pub enrich_attempted_at: Option<String>,
+    /// 连续失败次数，供后续做按站点退避；成功一次即清零。
+    pub enrich_failures: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -156,6 +264,9 @@ pub struct NewCapture {
     pub note: Option<String>,
     pub body: Option<String>,
     pub repo_id: Option<String>,
+    /// 调用方明确知道标题来自哪一层时传入；普通笔记留 `None`。
+    pub label_source: Option<LabelSource>,
+    pub enrich_state: EnrichState,
 }
 
 /// 列表摘要统一截断长度，与迁移里的 `substr(..., 1, 200)` 保持一致。

@@ -1,4 +1,4 @@
-//! 历史链接记录回填：只补缺失的标题与摘要。
+//! 历史链接记录回填：按来源升级或补齐缺失的标题与摘要。
 //!
 //! 默认 dry-run，只打印将要发生的变更；`--apply` 才写库，写前先做整库备份。
 //! 命名规则与随手记的即时保存、后台补全共用 `link_label`，避免回填结果与日常写入不一致。
@@ -12,10 +12,10 @@ use std::{
 
 use reqwest::Url;
 use tomatodesk_lib::{
-    domain::Capture,
+    domain::{Capture, EnrichState, LabelSource},
     infrastructure::{
         db::Database,
-        link_label::{labels_from_url, labels_with_metadata},
+        link_label::{LinkLabels, labels_from_url, labels_with_metadata},
         web_metadata::fetch_web_metadata,
     },
 };
@@ -24,14 +24,17 @@ const PROD_IDENTIFIER: &str = "com.tomatodesk.app";
 const DEV_IDENTIFIER: &str = "com.tomatodesk.app.dev";
 
 const USAGE: &str = "\
-用法：backfill_capture_labels [--db <path>] [--dev] [--apply] [--fetch] [--limit <n>]
+用法：backfill_capture_labels [--db <path>] [--dev] [--apply] [--fetch]
+                              [--source <url|http_meta>] [--force] [--limit <n>]
 
 默认 dry-run，只打印将要发生的变更；--apply 才写库。
-  --db <path>  指定数据库文件，缺省用应用的默认数据目录
-  --dev        使用开发版（com.tomatodesk.app.dev）的数据目录
-  --apply      真正写库，写前用 VACUUM INTO 备份到库文件旁的 backup/
-  --fetch      额外联网抓取页面标题与描述，默认只按 URL 推导
-  --limit <n>  本次最多处理多少条
+  --db <path>       指定数据库文件，缺省用应用的默认数据目录
+  --dev             使用开发版（com.tomatodesk.app.dev）的数据目录
+  --apply           真正写库，写前用 VACUUM INTO 备份到库文件旁的 backup/
+  --fetch           额外联网抓取页面标题与描述，默认只按 URL 推导
+  --source <name>   写入标签的来源：url（默认）或 http_meta（需配合 --fetch）
+  --force           允许重写同来源的记录，默认只升级更高来源或补缺失字段
+  --limit <n>       本次最多处理多少条
 ";
 
 struct Options {
@@ -39,6 +42,8 @@ struct Options {
     dev: bool,
     apply: bool,
     fetch: bool,
+    source: Option<LabelSource>,
+    force: bool,
     limit: Option<usize>,
 }
 
@@ -50,6 +55,8 @@ impl Options {
             dev: false,
             apply: false,
             fetch: false,
+            source: None,
+            force: false,
             limit: None,
         };
         let mut args = args.into_iter();
@@ -62,6 +69,11 @@ impl Options {
                 "--dev" => options.dev = true,
                 "--apply" => options.apply = true,
                 "--fetch" => options.fetch = true,
+                "--force" => options.force = true,
+                "--source" => {
+                    let value = args.next().ok_or("--source 需要一个来源名")?;
+                    options.source = Some(parse_source(&value)?);
+                }
                 "--limit" => {
                     let value = args.next().ok_or("--limit 需要一个整数")?;
                     let limit = value
@@ -79,7 +91,19 @@ impl Options {
         if options.db.is_some() && options.dev {
             return Err("--db 与 --dev 只能选一个".into());
         }
+        if options.source == Some(LabelSource::HttpMeta) && !options.fetch {
+            return Err("--source http_meta 需要同时加 --fetch".into());
+        }
         Ok(Some(options))
+    }
+
+    /// 实际写入的来源：没指定时，联网抓取用 `http_meta`，纯离线用 `url`。
+    fn resolved_source(&self) -> LabelSource {
+        self.source.unwrap_or(if self.fetch {
+            LabelSource::HttpMeta
+        } else {
+            LabelSource::Url
+        })
     }
 
     fn database_path(&self) -> Result<PathBuf, String> {
@@ -95,6 +119,17 @@ impl Options {
         Ok(PathBuf::from(app_data)
             .join(identifier)
             .join("tomatodesk.sqlite3"))
+    }
+}
+
+/// 脚本只产出离线可得的两种来源；`webview` 需要应用的 WebView，只能由界面里重试。
+fn parse_source(value: &str) -> Result<LabelSource, String> {
+    match value {
+        "url" => Ok(LabelSource::Url),
+        "http_meta" => Ok(LabelSource::HttpMeta),
+        other => Err(format!(
+            "未知来源 {other}，可选：url、http_meta（webview 只能在应用内重试）"
+        )),
     }
 }
 
@@ -134,9 +169,13 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         println!("已备份到 {}", target.display());
     }
 
-    let rows = database.captures().list_incomplete_links(options.limit)?;
+    let source = options.resolved_source();
+    let rows =
+        database
+            .captures()
+            .list_link_label_candidates(source, options.force, options.limit)?;
     if rows.is_empty() {
-        println!("没有需要补全的链接记录。");
+        println!("没有需要补全或升级的链接记录。");
         return Ok(());
     }
 
@@ -151,7 +190,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         None
     };
 
-    let mut filled = 0usize;
+    let mut written = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
 
@@ -165,30 +204,30 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             eprintln!("跳过 {}：URL 无法解析（{url_text}）", capture.id);
             continue;
         };
-        let labels = match runtime.as_ref() {
-            Some(runtime) => runtime
-                .block_on(fetch_web_metadata(&url))
-                .map(|metadata| labels_with_metadata(&url, &metadata))
-                .unwrap_or_else(|| labels_from_url(&url)),
-            None => labels_from_url(&url),
+        let (labels, actual_source) = labels_for(&runtime, &url);
+        let Some(change) = plan(capture, &labels, actual_source, options.force) else {
+            skipped += 1;
+            continue;
         };
-        let title = fill_gap(capture.title.as_deref(), &labels.title);
-        let summary = fill_gap(capture.summary.as_deref(), &labels.summary);
 
         if !options.apply {
-            filled += 1;
-            println!("将补全 {}", describe(capture, title, summary));
+            written += 1;
+            println!("将处理 {}", describe(capture, &change));
             continue;
         }
-        match database
-            .captures()
-            .fill_missing_link_labels(&capture.id, &labels)
-        {
+        match apply(
+            &database,
+            capture,
+            &labels,
+            url_text,
+            actual_source,
+            options.force,
+        ) {
             Ok(true) => {
-                filled += 1;
-                println!("已补全 {}", describe(capture, title, summary));
+                written += 1;
+                println!("已处理 {}", describe(capture, &change));
             }
-            // 读到写之间已被应用补上：不算失败，也不再打印。
+            // 读到写之间已被应用补全：不算失败，也不再打印。
             Ok(false) => skipped += 1,
             Err(error) => {
                 failed += 1;
@@ -197,12 +236,12 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let verb = if options.apply { "补全" } else { "可补全" };
+    let verb = if options.apply { "处理" } else { "可处理" };
     println!(
-        "扫描 {} 条，{verb} {filled} 条，跳过 {skipped} 条，失败 {failed} 条",
+        "扫描 {} 条，{verb} {written} 条，跳过 {skipped} 条，失败 {failed} 条",
         rows.len()
     );
-    if !options.apply && filled > 0 {
+    if !options.apply && written > 0 {
         println!("未写库；确认无误后加 --apply 执行。");
     }
     if failed > 0 {
@@ -211,24 +250,135 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// 只列出本次真正会变化的字段，避免输出里出现「保留原值」的噪音。
-fn describe(capture: &Capture, title: Option<&str>, summary: Option<&str>) -> String {
-    let mut parts = vec![capture.id.clone()];
-    if let Some(title) = title {
-        parts.push(format!("标题 {title:?}"));
+/// 取本次要写入的标签与实际来源；联网失败时退回 URL 推导，来源也退回 `url`。
+fn labels_for(runtime: &Option<tokio::runtime::Runtime>, url: &Url) -> (LinkLabels, LabelSource) {
+    let Some(runtime) = runtime else {
+        return (labels_from_url(url), LabelSource::Url);
+    };
+    match runtime.block_on(fetch_web_metadata(url)) {
+        Some(metadata) => {
+            let stored_url = metadata
+                .canonical_url
+                .as_deref()
+                .and_then(|value| Url::parse(value).ok())
+                .unwrap_or_else(|| url.clone());
+            (
+                labels_with_metadata(&stored_url, &metadata),
+                LabelSource::HttpMeta,
+            )
+        }
+        None => (labels_from_url(url), LabelSource::Url),
     }
-    if let Some(summary) = summary {
-        parts.push(format!("摘要 {summary:?}"));
-    }
-    parts.join("  ")
 }
 
-/// 已有非空值返回 `None`（保留原样），缺失才返回要写入的标签。
-fn fill_gap<'a>(current: Option<&str>, label: &'a str) -> Option<&'a str> {
-    match current {
-        Some(value) if !value.trim().is_empty() => None,
-        _ => Some(label),
+/// 本次真正会变化的字段；`None` 表示这条记录不用动。
+struct Change {
+    title: Option<String>,
+    summary: Option<String>,
+    /// 处理后记录的来源；只补缺失字段时保持原来源。
+    source: LabelSource,
+}
+
+/// 与仓储层同一套规则：来源更高才整条升级，同来源只在 `--force` 时重写，否则只补空字段。
+fn plan(
+    capture: &Capture,
+    labels: &LinkLabels,
+    source: LabelSource,
+    force: bool,
+) -> Option<Change> {
+    let current = capture.label_source;
+    let upgrade = match current {
+        None => true,
+        Some(current) => {
+            source.rank() > current.rank() || (force && source.rank() == current.rank())
+        }
+    };
+
+    if upgrade {
+        let title =
+            (capture.title.as_deref() != Some(labels.title.as_str())).then(|| labels.title.clone());
+        let summary = (capture.summary.as_deref() != Some(labels.summary.as_str()))
+            .then(|| labels.summary.clone());
+        // 同来源、内容也一致：没有可写的字段，不必算作一次处理。
+        if title.is_none() && summary.is_none() && current == Some(source) {
+            return None;
+        }
+        return Some(Change {
+            title,
+            summary,
+            source,
+        });
     }
+
+    let title = is_missing(capture.title.as_deref()).then(|| labels.title.clone());
+    let summary = is_missing(capture.summary.as_deref()).then(|| labels.summary.clone());
+    if title.is_none() && summary.is_none() {
+        return None;
+    }
+    Some(Change {
+        title,
+        summary,
+        source: current.unwrap_or(source),
+    })
+}
+
+fn is_missing(value: Option<&str>) -> bool {
+    value.map(str::trim).is_none_or(str::is_empty)
+}
+
+/// 先尝试按来源升级；来源不够（或同层未加 --force）时只补空字段。
+///
+/// 任一写入成功都把状态落成 `resolved`，避免记录停留在 pending 让界面一直显示「抓取中」。
+fn apply(
+    database: &Database,
+    capture: &Capture,
+    labels: &LinkLabels,
+    url: &str,
+    source: LabelSource,
+    force: bool,
+) -> Result<bool, tomatodesk_lib::infrastructure::db::DbError> {
+    let upgraded =
+        database
+            .captures()
+            .upgrade_link_labels(&capture.id, labels, url, source, force)?;
+    let filled = if upgraded {
+        false
+    } else {
+        database
+            .captures()
+            .fill_missing_link_labels(&capture.id, labels)?
+    };
+    if upgraded || filled {
+        database
+            .captures()
+            .set_enrich_state(&capture.id, EnrichState::Resolved)?;
+    }
+    Ok(upgraded || filled)
+}
+
+/// 只列出本次真正会变化的字段，避免输出里出现「保留原值」的噪音。
+fn describe(capture: &Capture, change: &Change) -> String {
+    let mut lines = vec![format!(
+        "{}  来源 {} → {}",
+        capture.id,
+        capture.label_source.map(LabelSource::as_str).unwrap_or("-"),
+        change.source.as_str()
+    )];
+    if let Some(title) = &change.title {
+        lines.push(format!(
+            "    标题 {:?} → {:?}",
+            capture.title.as_deref().unwrap_or(""),
+            title
+        ));
+    }
+    if let Some(summary) = &change.summary {
+        lines.push(format!(
+            "    摘要 {:?} → {:?}",
+            capture.summary.as_deref().unwrap_or(""),
+            summary
+        ));
+    }
+    lines.join("\n")
 }
 
 fn backup_path(database: &Path) -> PathBuf {
@@ -244,9 +394,38 @@ fn backup_path(database: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tomatodesk_lib::domain::{CaptureKind, LabelSource};
 
     fn parse(args: &[&str]) -> Result<Option<Options>, String> {
         Options::parse(args.iter().map(|arg| (*arg).to_string()))
+    }
+
+    fn capture(title: Option<&str>, summary: Option<&str>, source: Option<LabelSource>) -> Capture {
+        Capture {
+            id: "capture-1".into(),
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/posts/hello".into()),
+            title: title.map(str::to_owned),
+            summary: summary.map(str::to_owned),
+            note: None,
+            body: None,
+            repo_id: None,
+            archived_at: None,
+            label_source: source,
+            enrich_state: EnrichState::Resolved,
+            enrich_attempted_at: None,
+            enrich_failures: 0,
+            created_at: "2026-11-01T00:00:00Z".into(),
+            updated_at: "2026-11-01T00:00:00Z".into(),
+        }
+    }
+
+    fn labels() -> LinkLabels {
+        LinkLabels {
+            title: "Hello".into(),
+            summary: "example.com · hello".into(),
+        }
     }
 
     /// 默认必须是离线 dry-run：不带参数跑一次不该联网，也不该写库。
@@ -257,17 +436,36 @@ mod tests {
         assert!(!options.apply);
         assert!(!options.fetch);
         assert!(!options.dev);
+        assert!(!options.force);
         assert!(options.limit.is_none());
+        assert_eq!(options.resolved_source(), LabelSource::Url);
     }
 
     #[test]
     fn parses_flags_and_limit() {
-        let options = parse(&["--apply", "--fetch", "--dev", "--limit", "20"])
-            .unwrap()
-            .unwrap();
+        let options = parse(&[
+            "--apply",
+            "--fetch",
+            "--dev",
+            "--source",
+            "http_meta",
+            "--force",
+            "--limit",
+            "20",
+        ])
+        .unwrap()
+        .unwrap();
 
-        assert!(options.apply && options.fetch && options.dev);
+        assert!(options.apply && options.fetch && options.dev && options.force);
         assert_eq!(options.limit, Some(20));
+        assert_eq!(options.resolved_source(), LabelSource::HttpMeta);
+    }
+
+    /// 带 --fetch 但不指定来源时，标签确实来自网页元数据。
+    #[test]
+    fn fetch_defaults_to_http_meta_source() {
+        let options = parse(&["--fetch"]).unwrap().unwrap();
+        assert_eq!(options.resolved_source(), LabelSource::HttpMeta);
     }
 
     #[test]
@@ -282,15 +480,65 @@ mod tests {
         assert!(parse(&["--limit"]).is_err());
     }
 
+    /// 不联网却把来源标成 http_meta 会污染来源记录。
+    #[test]
+    fn rejects_http_meta_without_fetch() {
+        assert!(parse(&["--source", "http_meta"]).is_err());
+    }
+
+    #[test]
+    fn rejects_sources_that_need_the_app() {
+        assert!(parse(&["--source", "webview"]).is_err());
+        assert!(parse(&["--source"]).is_err());
+    }
+
     #[test]
     fn help_skips_execution() {
         assert!(parse(&["--help"]).unwrap().is_none());
     }
 
     #[test]
-    fn blank_values_are_treated_as_missing() {
-        assert_eq!(fill_gap(None, "x"), Some("x"));
-        assert_eq!(fill_gap(Some("  "), "x"), Some("x"));
-        assert_eq!(fill_gap(Some("已有"), "x"), None);
+    fn higher_source_upgrades_existing_labels() {
+        let capture = capture(
+            Some("hello · example.com"),
+            Some("旧摘要"),
+            Some(LabelSource::Url),
+        );
+        let change = plan(&capture, &labels(), LabelSource::HttpMeta, false).unwrap();
+
+        assert_eq!(change.title.as_deref(), Some("Hello"));
+        assert_eq!(change.summary.as_deref(), Some("example.com · hello"));
+        assert_eq!(change.source, LabelSource::HttpMeta);
+    }
+
+    /// 同来源默认不动已有内容，只补缺失的一侧。
+    #[test]
+    fn same_source_only_fills_missing_sides() {
+        let capture = capture(Some("hello · example.com"), None, Some(LabelSource::Url));
+        let change = plan(&capture, &labels(), LabelSource::Url, false).unwrap();
+
+        assert!(change.title.is_none());
+        assert_eq!(change.summary.as_deref(), Some("example.com · hello"));
+        assert_eq!(change.source, LabelSource::Url);
+    }
+
+    /// --force 才能重写同来源的记录，这是把历史 7 条重新处理一次的入口。
+    #[test]
+    fn force_rewrites_same_source() {
+        let capture = capture(Some("旧标题"), Some("旧摘要"), Some(LabelSource::Url));
+        let change = plan(&capture, &labels(), LabelSource::Url, true).unwrap();
+
+        assert_eq!(change.title.as_deref(), Some("Hello"));
+    }
+
+    #[test]
+    fn identical_labels_are_not_a_change() {
+        let capture = capture(
+            Some("Hello"),
+            Some("example.com · hello"),
+            Some(LabelSource::Url),
+        );
+        assert!(plan(&capture, &labels(), LabelSource::Url, false).is_none());
+        assert!(plan(&capture, &labels(), LabelSource::Url, true).is_none());
     }
 }

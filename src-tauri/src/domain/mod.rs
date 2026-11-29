@@ -8,7 +8,7 @@ mod task;
 
 pub use capture::{
     Capture, CaptureBody, CaptureCounts, CaptureCursor, CaptureKind, CapturePage, CapturePageQuery,
-    CaptureSort, CaptureSummary, NewCapture, SUMMARY_MAX_CHARS, excerpt,
+    CaptureSort, CaptureSummary, EnrichState, LabelSource, NewCapture, SUMMARY_MAX_CHARS, excerpt,
 };
 pub use cursor::KeysetCursor;
 pub use github::{

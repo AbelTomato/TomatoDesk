@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::{
     domain::{
         Capture, CaptureBody, CaptureCounts, CaptureCursor, CaptureKind, CapturePage,
-        CapturePageQuery, CaptureSort, CaptureSummary, NewCapture,
+        CapturePageQuery, CaptureSort, CaptureSummary, EnrichState, LabelSource, NewCapture,
     },
     infrastructure::{
         db::{Database, DbError, DbResult},
@@ -25,6 +25,10 @@ type RawCapture = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    i64,
     String,
     String,
 );
@@ -39,18 +43,34 @@ type RawSummary = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    String,
     String,
     String,
 );
 
-const CAPTURE_FIELDS: &str = "id, kind, source, url, title, summary, note, body, repo_id, archived_at, created_at, updated_at";
-const SUMMARY_FIELDS: &str =
-    "id, kind, source, url, title, summary, note, repo_id, archived_at, created_at, updated_at";
+const CAPTURE_FIELDS: &str =
+    "id, kind, source, url, title, summary, note, body, repo_id, archived_at,
+     label_source, enrich_state, enrich_attempted_at, enrich_failures, created_at, updated_at";
+const SUMMARY_FIELDS: &str = "id, kind, source, url, title, summary, note, repo_id, archived_at,
+     label_source, enrich_state, created_at, updated_at";
 const SEARCH_SUMMARY_FIELDS: &str = "captures.id, captures.kind, captures.source, captures.url,
                                      captures.title, captures.summary, captures.note,
-                                     captures.repo_id, captures.archived_at, captures.created_at,
-                                     captures.updated_at";
+                                     captures.repo_id, captures.archived_at,
+                                     captures.label_source, captures.enrich_state,
+                                     captures.created_at, captures.updated_at";
 const SEARCH_LIMIT: u32 = 100;
+
+/// `label_source` 的可信度排序，必须与 `LabelSource` 的声明顺序一致。
+/// 未知取值（含 `manual`）落到 99，任何升级都覆盖不了。
+const SOURCE_RANK_SQL: &str = "CASE label_source
+        WHEN 'url' THEN 0
+        WHEN 'clipboard' THEN 1
+        WHEN 'http_meta' THEN 2
+        WHEN 'site_api' THEN 3
+        WHEN 'webview' THEN 4
+        ELSE 99
+    END";
 
 pub struct CaptureRepository {
     database: Database,
@@ -70,8 +90,9 @@ impl CaptureRepository {
         let id = Uuid::new_v4().to_string();
         self.database.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO captures(id, kind, source, url, title, summary, note, body, repo_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO captures(id, kind, source, url, title, summary, note, body, repo_id,
+                                      label_source, enrich_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     id,
                     capture.kind.as_str(),
@@ -81,7 +102,9 @@ impl CaptureRepository {
                     capture.summary,
                     capture.note,
                     capture.body,
-                    capture.repo_id
+                    capture.repo_id,
+                    capture.label_source.map(LabelSource::as_str),
+                    capture.enrich_state.as_str()
                 ],
             )?;
             get_capture(connection, &id)?.ok_or(DbError::NotFound("capture"))
@@ -206,7 +229,8 @@ impl CaptureRepository {
             let changed = connection.execute(
                 "UPDATE captures
                  SET kind = ?2, source = ?3, url = ?4, title = ?5, summary = ?6,
-                     note = ?7, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     note = ?7, label_source = ?8, enrich_state = ?9,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                  WHERE id = ?1",
                 params![
                     capture.id,
@@ -215,62 +239,53 @@ impl CaptureRepository {
                     capture.url,
                     capture.title,
                     capture.summary,
-                    capture.note
+                    capture.note,
+                    capture.label_source.map(LabelSource::as_str),
+                    capture.enrich_state.as_str()
                 ],
             )?;
             Ok(changed > 0)
         })
     }
 
-    /// 后台补全链接标签：只有当前 title / summary 仍是入库时写入的兜底值才覆盖，
-    /// 用户改过任意一个就放弃，改标题不该被后台悄悄改回去。
+    /// 按来源升级链接标签：只有新来源严格高于现有来源才写，`manual` 永不覆盖。
     ///
-    /// `IS` 提供 NULL 安全比较；不更新 `updated_at`，避免补全把旧记录顶到列表顶部。
-    pub fn update_link_metadata(
+    /// `allow_same` 让回填脚本能重写同一层的记录（例如把 `--source url --force`
+    /// 应用到已标成 `url` 的历史数据）。不更新 `updated_at`，避免补全把旧记录顶到列表顶部。
+    pub fn upgrade_link_labels(
         &self,
         id: &str,
         labels: &LinkLabels,
         url: &str,
-        expected_title: Option<&str>,
-        expected_summary: Option<&str>,
+        source: LabelSource,
+        allow_same: bool,
     ) -> DbResult<bool> {
+        let rank = source.rank();
+        let sql = format!(
+            "UPDATE captures SET title = ?2, summary = ?3, url = ?4, label_source = ?5
+             WHERE id = ?1 AND kind = 'link'
+               AND (label_source IS NULL
+                    OR ({SOURCE_RANK_SQL}) < ?6
+                    OR (?7 = 1 AND ({SOURCE_RANK_SQL}) = ?6))"
+        );
         self.database.with_connection(|connection| {
             let changed = connection.execute(
-                "UPDATE captures SET title = ?2, summary = ?3, url = ?4
-                 WHERE id = ?1 AND title IS ?5 AND summary IS ?6",
+                &sql,
                 params![
                     id,
                     labels.title,
                     labels.summary,
                     url,
-                    expected_title,
-                    expected_summary
+                    source.as_str(),
+                    rank,
+                    allow_same
                 ],
             )?;
             Ok(changed > 0)
         })
     }
 
-    /// 历史回填用：标题或摘要缺失的链接记录，按创建时间从旧到新。
-    ///
-    /// 空字符串与纯空白都算缺失；空标题、空摘要分开判断，只补缺的那一侧。
-    /// `limit` 为空表示不限量，调用方是离线脚本，不会同时有别的大量写入。
-    pub fn list_incomplete_links(&self, limit: Option<usize>) -> DbResult<Vec<Capture>> {
-        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
-        self.database.with_connection(|connection| {
-            let mut statement = connection.prepare(&format!(
-                "SELECT {CAPTURE_FIELDS} FROM captures
-                 WHERE kind = 'link' AND url IS NOT NULL
-                   AND (title IS NULL OR trim(title) = '' OR summary IS NULL OR trim(summary) = '')
-                 ORDER BY created_at ASC, id ASC
-                 LIMIT ?1"
-            ))?;
-            let rows = statement.query_map([limit], raw_capture)?;
-            rows.map(|row| decode_capture(row?)).collect()
-        })
-    }
-
-    /// 回填历史链接：只写空的那一侧，已有内容与 `updated_at` 都不动。
+    /// 只补空着的一侧，不改变来源标记：标签仍来自原来的层级。
     ///
     /// 判断写在 `WHERE` 里而不是先读后写：读到写之间即使被应用补全或用户编辑，
     /// 这一条也不会被覆盖，`updated_at` 不变也就不会把旧记录顶到列表顶部。
@@ -285,6 +300,58 @@ impl CaptureRepository {
                 params![id, labels.title, labels.summary],
             )?;
             Ok(changed > 0)
+        })
+    }
+
+    /// 记录一次补全结果：同时更新状态、尝试时间与连续失败次数。
+    ///
+    /// 只有 `failed` 累加计数；`resolved` 与 `need_login` 说明网络这一层已经通了，
+    /// 清零可以让后续按站点退避不被登录墙拖累。
+    /// 不改 `updated_at`：补全属于后台维护，不该影响列表排序。
+    pub fn set_enrich_state(&self, id: &str, state: EnrichState) -> DbResult<bool> {
+        self.database.with_connection(|connection| {
+            let changed = connection.execute(
+                "UPDATE captures
+                 SET enrich_state = ?2,
+                     enrich_attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     enrich_failures = CASE
+                         WHEN ?2 = 'failed' THEN enrich_failures + 1
+                         WHEN ?2 IN ('resolved', 'need_login') THEN 0
+                         ELSE enrich_failures
+                     END
+                 WHERE id = ?1",
+                params![id, state.as_str()],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// 回填脚本的候选集：标签缺失、来源更低，或 `allow_same` 时同层的记录。
+    ///
+    /// `manual` 永远排除；按创建时间从旧到新处理，`limit` 为空表示不限量。
+    pub fn list_link_label_candidates(
+        &self,
+        source: LabelSource,
+        allow_same: bool,
+        limit: Option<usize>,
+    ) -> DbResult<Vec<Capture>> {
+        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
+        let sql = format!(
+            "SELECT {CAPTURE_FIELDS} FROM captures
+             WHERE kind = 'link' AND url IS NOT NULL
+               AND (label_source IS NULL OR label_source <> 'manual')
+               AND (title IS NULL OR trim(title) = ''
+                    OR summary IS NULL OR trim(summary) = ''
+                    OR ({SOURCE_RANK_SQL}) < ?1
+                    OR (?2 = 1 AND ({SOURCE_RANK_SQL}) = ?1))
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?3"
+        );
+        self.database.with_connection(|connection| {
+            let mut statement = connection.prepare(&sql)?;
+            let rows =
+                statement.query_map(params![source.rank(), allow_same, limit], raw_capture)?;
+            rows.map(|row| decode_capture(row?)).collect()
         })
     }
 
@@ -394,6 +461,10 @@ fn raw_capture(row: &Row<'_>) -> rusqlite::Result<RawCapture> {
         row.get(9)?,
         row.get(10)?,
         row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
     ))
 }
 
@@ -410,6 +481,8 @@ fn raw_summary(row: &Row<'_>) -> rusqlite::Result<RawSummary> {
         row.get(8)?,
         row.get(9)?,
         row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
     ))
 }
 
@@ -425,8 +498,15 @@ fn decode_capture(row: RawCapture) -> DbResult<Capture> {
         body: row.7,
         repo_id: row.8,
         archived_at: row.9,
-        created_at: row.10,
-        updated_at: row.11,
+        label_source: row
+            .10
+            .map(|value| parse_value(value, "label source"))
+            .transpose()?,
+        enrich_state: parse_value(row.11, "enrich state")?,
+        enrich_attempted_at: row.12,
+        enrich_failures: row.13,
+        created_at: row.14,
+        updated_at: row.15,
     })
 }
 
@@ -441,8 +521,13 @@ fn decode_summary(row: RawSummary) -> DbResult<CaptureSummary> {
         note: row.6,
         repo_id: row.7,
         archived_at: row.8,
-        created_at: row.9,
-        updated_at: row.10,
+        label_source: row
+            .9
+            .map(|value| parse_value(value, "label source"))
+            .transpose()?,
+        enrich_state: parse_value(row.10, "enrich state")?,
+        created_at: row.11,
+        updated_at: row.12,
     })
 }
 
