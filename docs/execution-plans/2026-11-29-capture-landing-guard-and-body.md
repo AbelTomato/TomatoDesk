@@ -104,12 +104,20 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
    HTTP 分支同样校验 `canonical_url`：`LoginWall` / `Foreign` 一律视为本次 HTTP 结果
    不可信、返回 `None` 交给浏览器层复判；`Same` 才用 canonical 生成标签。
    正文长度阈值属 P1（步骤 10），这里不动正文链路。
-4. [ ] **审计**：`backfill_capture_labels` 增加 `--report-tainted`，只读打印
+4. [x] **审计**：`backfill_capture_labels` 增加 `--report-tainted`，只读打印
    url 命中上述敏感路径、或 `label_source = 'webview'` 但 url 与标题明显不符的记录，
    不写库、不联网。
-5. [ ] **日志**：`enrich_capture` 每个分支输出一行 `eprintln!`，含 capture id、原始 URL、
+   实现时补了一件事：`Database::open` 会跑迁移，那本身就是写操作，所以新增
+   `open_read_only`（`SQLITE_OPEN_READ_ONLY`，不建目录、不跑迁移）。否则「不写库」
+   只是句空话。`--report-tainted` 与 `--apply` / `--fetch` 互斥，避免只读模式被写成
+   带副作用的模式。
+5. [x] **日志**：`enrich_capture` 每个分支输出一行日志，含 capture id、原始 URL、
    最终 URL、分类结果、耗时。超过 5 秒的抓取单独标一行慢请求。
-6. [ ] **文案**：`need_login` 的提示从「需要登录才能读到真实标题」改为
+   偏离计划的一点：不写 `eprintln!`，写 `<数据目录>/capture-enrich.log`。登录窗口那一轮
+   已经证明这条链路上的 stderr 到不了终端（同一进程的 libpng 警告能打出来，登录路径
+   一行都没有），只打暗处等于没加。为此把 `platform` 里原有的 `login_log` 抽成通用的
+   `append_log`，登录与补全各写各的文件。
+6. [x] **文案**：`need_login` 的提示从「需要登录才能读到真实标题」改为
    「需要登录或通过验证」，覆盖 `unhuman` 这一类。同时改掉详情页「用浏览器抓取」
    这个会误导的按钮名——它只重跑抓取，不开窗口，应叫「重新抓取」。
 7. [x] **常驻登录入口**：`SettingsPage` 新增「网页抓取」区块，一个输入框加一个按钮，
@@ -301,3 +309,20 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
   最终地址丢掉了，元数据可能来自登录页或首页却毫无标记——那是同一类 bug 的 HTTP 版本。
   验证：`clippy --all-targets -D warnings` 干净，`cargo test` 153 + 12 通过
   （新增 6 个分类测试）。未实机验证；已污染的记录不会自动恢复。
+- 2026-11-29（P0 步骤 4–6 完成）：P0 收尾。
+  审计：`backfill_capture_labels --report-tainted`，三条判定——地址命中登录/验证路径
+  （复用 `browser_fetch::auth_path_marker`，返回命中的标记词而不是布尔值）、
+  标题退化成地址本身（同地址下 `classify_landing` 只剩这一条会返回 `LoginWall`）、
+  `webview` 来源且地址是站点首页。与 `--apply` / `--fetch` 互斥。
+  数据库侧新增 `Database::open_read_only` 与 `CaptureRepository::list_link_captures`：
+  前者保证「不写库」是真的（`open` 会跑迁移），后者绕开候选集的来源过滤——污染记录的
+  来源恰好是 `webview`，用候选集查询反而查不到。
+  日志：`enrich_capture` 拆成 wrapper + `resolve_labels`，每个分支一行写
+  `<数据目录>/capture-enrich.log`；`http_labels` 改为返回 `HttpProbe`，把「为什么没命中」
+  （标题为空 / 请求失败 / 登录墙 / 被踢回首页 / 名额不可用）带到日志里。
+  文案：「需要登录才能读到真实标题」→「需要登录或通过验证」，说明里补上「通过验证」；
+  「用浏览器抓取」→「重新抓取」。
+  实测：对生产库跑审计，7 条链接记录命中 3 条，与截图里被污染的三条完全一致
+  （两条 `zhihu.com/signin`、一条 `account/unhuman`），判定依据与来源状态都对得上。
+  验证：`clippy --all-targets -D warnings` 干净，`cargo test` 153 + 16 通过
+  （新增 4 个审计测试），前端 `tsc` / `lint` / `format:check` / `vitest 24` / `build` 通过。
