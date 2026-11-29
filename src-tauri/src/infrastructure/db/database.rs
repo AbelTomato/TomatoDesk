@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OpenFlags, Transaction};
 
 use super::{
     CaptureRepository, DbError, DbResult, GithubReleaseRepository, GithubRepoRepository,
@@ -121,6 +121,21 @@ impl Database {
         };
         database.migrate()?;
         Ok(database)
+    }
+
+    /// 只读打开：给离线审计脚本用。
+    ///
+    /// 与 [`open`](Self::open) 的区别是不建目录、不跑迁移——那些都是写操作。
+    /// 库版本比程序旧时查询会失败，这也比「审计顺手改了库」要好。
+    pub fn open_read_only(path: impl AsRef<Path>) -> DbResult<Self> {
+        let connection =
+            Connection::open_with_flags(path.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            path: Some(path.as_ref().to_path_buf()),
+            notice: Arc::new(Mutex::new(MigrationNotice::default())),
+        })
     }
 
     pub fn in_memory() -> DbResult<Self> {

@@ -225,9 +225,9 @@ function EnrichStatus({
   if (capture.enrichState === "need_login") {
     return (
       <div className="callout callout-warning mt-5 px-3.5 py-3">
-        <p className="text-sm">这个站点需要登录才能读到真实标题</p>
+        <p className="text-sm">这个站点需要登录或通过验证</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          登录窗口使用独立会话，和主窗口互不影响；登录状态只留在本机，不写进数据库。登录后关掉窗口会自动重试一次。
+          登录窗口使用独立会话，和主窗口互不影响；登录状态只留在本机，不写进数据库。登录或通过验证后关掉窗口，会自动重试一次。
         </p>
         <div className="mt-2.5 flex flex-wrap gap-2">
           <Button size="sm" onClick={onOpenLogin}>
@@ -268,7 +268,7 @@ function EnrichStatus({
       <span>标题来源：{capture.labelSource ? labelSourceLabels[capture.labelSource] : "未知"}</span>
       {capture.labelSource === "url" ? (
         <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>
-          {busy ? "抓取中…" : "用浏览器抓取"}
+          {busy ? "抓取中…" : "重新抓取"}
         </Button>
       ) : null}
     </div>

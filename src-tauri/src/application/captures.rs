@@ -1,4 +1,7 @@
-use std::sync::OnceLock;
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use reqwest::Url;
 use tauri::{AppHandle, Emitter};
@@ -19,6 +22,8 @@ use crate::{
 const MAX_CONCURRENT_ENRICH: usize = 2;
 /// 隐藏窗口全局只开一个：每个 profile 占 7–15 MB，多开只会互相拖慢。
 const MAX_CONCURRENT_BROWSER: usize = 1;
+/// 超过这个耗时单独记一行，方便看出慢在 HTTP 还是慢在窗口。
+const SLOW_ENRICH: Duration = Duration::from_secs(5);
 
 /// 抓到了可读的标签。
 const ENRICHED_EVENT: &str = "capture-enriched";
@@ -41,6 +46,17 @@ enum EnrichOutcome {
     Failed,
     /// 用户已接管标题，后台不再动它。
     Skipped,
+}
+
+impl EnrichOutcome {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::NeedLogin => "need_login",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
 }
 
 /// 随手记入库不等网页抓取：链接先用站点与路径兜底，标题与摘要交给后台补全。
@@ -183,61 +199,160 @@ fn spawn_enrichment(
 ///
 /// 登录墙站点对无会话的 HTTP 一律 403，只有 WebView 带着用户自己的 cookie 才给内容；
 /// 反过来，大多数博客用 HTTP 就够，不必为一条链接开窗口。
+///
+/// 每条都留一行诊断：库里 `enrich_failures` 只有一个计数，分不清是超时、
+/// 窗口建不出来，还是被判成登录墙——而那三种的处理方式完全不同。
 async fn enrich_capture(
     database: &Database,
     app: &AppHandle,
     capture_id: &str,
     url: &Url,
 ) -> EnrichOutcome {
-    if let Some(labels) = http_labels(url).await {
-        return apply_labels(database, capture_id, &labels, LabelSource::HttpMeta);
+    let started = Instant::now();
+    let outcome = resolve_labels(database, app, capture_id, url, started).await;
+
+    let elapsed = started.elapsed();
+    log_enrich(
+        app,
+        capture_id,
+        format!("结束 {} 耗时={}ms", outcome.as_str(), elapsed.as_millis()),
+    );
+    if elapsed >= SLOW_ENRICH {
+        log_enrich(
+            app,
+            capture_id,
+            format!("慢请求 耗时={}ms", elapsed.as_millis()),
+        );
     }
+    outcome
+}
+
+async fn resolve_labels(
+    database: &Database,
+    app: &AppHandle,
+    capture_id: &str,
+    url: &Url,
+    started: Instant,
+) -> EnrichOutcome {
+    log_enrich(app, capture_id, format!("开始 url={url}"));
+
+    let missed = match http_labels(url).await {
+        HttpProbe::Hit(labels) => {
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "HTTP 命中 标题={:?} 耗时={}ms",
+                    labels.title,
+                    started.elapsed().as_millis()
+                ),
+            );
+            return apply_labels(database, capture_id, &labels, LabelSource::HttpMeta);
+        }
+        HttpProbe::Miss(reason) => reason,
+    };
+    log_enrich(
+        app,
+        capture_id,
+        format!(
+            "HTTP 未命中：{missed} 耗时={}ms",
+            started.elapsed().as_millis()
+        ),
+    );
 
     let Ok(_permit) = browser_slots().acquire().await else {
+        log_enrich(app, capture_id, "浏览器名额不可用");
         return EnrichOutcome::Failed;
     };
     match browser_fetch::fetch_page(app, url).await {
-        Ok(page) if page.title.trim().is_empty() => mark(database, capture_id, EnrichState::Failed),
+        Ok(page) if page.title.trim().is_empty() => {
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "浏览器空标题 落地={} 耗时={}ms",
+                    page.url,
+                    started.elapsed().as_millis()
+                ),
+            );
+            mark(database, capture_id, EnrichState::Failed)
+        }
         // 落地页不是同一条内容时一律不写标签：宁可显示「未能抓取」让用户手动改，
         // 也不能把登录页或站点首页的文案写进记录——那一步没有回退路径。
-        Ok(page) => match browser_fetch::classify_landing(url, &page.url, &page.title) {
-            Landing::Same => {
-                let metadata = WebMetadata {
-                    title: Some(page.title),
-                    description: page.description,
-                    canonical_url: None,
-                    final_url: None,
-                    excerpt: None,
-                };
-                let labels = labels_with_metadata(&page.url, &metadata);
-                apply_labels(database, capture_id, &labels, LabelSource::Webview)
+        Ok(page) => {
+            let landing = browser_fetch::classify_landing(url, &page.url, &page.title);
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "浏览器 落地={} 分类={landing:?} 标题={:?} 耗时={}ms",
+                    page.url,
+                    page.title,
+                    started.elapsed().as_millis()
+                ),
+            );
+            match landing {
+                Landing::Same => {
+                    let metadata = WebMetadata {
+                        title: Some(page.title),
+                        description: page.description,
+                        canonical_url: None,
+                        final_url: None,
+                        excerpt: None,
+                    };
+                    let labels = labels_with_metadata(&page.url, &metadata);
+                    apply_labels(database, capture_id, &labels, LabelSource::Webview)
+                }
+                Landing::LoginWall => mark(database, capture_id, EnrichState::NeedLogin),
+                Landing::Foreign => mark(database, capture_id, EnrichState::Failed),
             }
-            Landing::LoginWall => mark(database, capture_id, EnrichState::NeedLogin),
-            Landing::Foreign => mark(database, capture_id, EnrichState::Failed),
-        },
-        Err(_) => mark(database, capture_id, EnrichState::Failed),
+        }
+        Err(error) => {
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "浏览器失败 {error:?} 耗时={}ms",
+                    started.elapsed().as_millis()
+                ),
+            );
+            mark(database, capture_id, EnrichState::Failed)
+        }
     }
+}
+
+/// 第一层 HTTP 的结果：命中就带标签，没命中要说明为什么没命中。
+enum HttpProbe {
+    Hit(LinkLabels),
+    /// 原因只进日志，不写库——它是一次诊断，不是记录的状态。
+    Miss(&'static str),
 }
 
 /// 第一层抓取：HTTP 直接取页面 `meta` / `og`。标题为空或落地页不是同一条时视为没命中。
 ///
 /// HTTP 同样跟随重定向，所以要看 `final_url`：元数据可能来自登录页或站点首页。
-async fn http_labels(url: &Url) -> Option<LinkLabels> {
-    let _permit = enrich_slots().acquire().await.ok()?;
-    let metadata = fetch_web_metadata(url).await?;
+async fn http_labels(url: &Url) -> HttpProbe {
+    let Ok(_permit) = enrich_slots().acquire().await else {
+        return HttpProbe::Miss("抓取名额不可用");
+    };
+    let Some(metadata) = fetch_web_metadata(url).await else {
+        return HttpProbe::Miss("HTTP 请求失败");
+    };
     let title = metadata.title.as_deref().map(str::trim).unwrap_or_default();
     if title.is_empty() {
-        return None;
+        return HttpProbe::Miss("标题为空");
     }
 
     let landed = metadata.final_url.as_ref().unwrap_or(url);
     match browser_fetch::classify_landing(url, landed, title) {
         // 登录墙交给带会话的浏览器层复判，这里不写标签。
-        Landing::LoginWall => return None,
+        Landing::LoginWall => return HttpProbe::Miss("落地页是登录墙"),
         // 被踢回首页：标题是站点介绍，写进去就是污染，也不值得再开窗口。
-        Landing::Foreign if browser_fetch::is_homepage(landed) => return None,
+        Landing::Foreign if browser_fetch::is_homepage(landed) => {
+            return HttpProbe::Miss("被踢回站点首页");
+        }
         // 站点自己搬了地址：标题仍然属于这条链接，标签按原地址生成。
-        Landing::Foreign => return Some(labels_with_metadata(url, &metadata)),
+        Landing::Foreign => return HttpProbe::Hit(labels_with_metadata(url, &metadata)),
         Landing::Same => {}
     }
 
@@ -250,7 +365,12 @@ async fn http_labels(url: &Url) -> Option<LinkLabels> {
             browser_fetch::classify_landing(url, canonical, title) == Landing::Same
         });
     let page_url = canonical.unwrap_or_else(|| url.clone());
-    Some(labels_with_metadata(&page_url, &metadata))
+    HttpProbe::Hit(labels_with_metadata(&page_url, &metadata))
+}
+
+/// 诊断日志带上前缀，几条记录并发时能分清谁是谁。
+fn log_enrich(app: &AppHandle, capture_id: &str, message: impl std::fmt::Display) {
+    platform::log_enrich(app, &format!("{capture_id} {message}"));
 }
 
 /// 按来源升级写入；`manual` 或更高来源已经占位时不覆盖。只写标签，不改地址。

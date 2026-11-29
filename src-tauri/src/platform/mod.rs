@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -30,6 +30,8 @@ const BROWSER_PROFILE_DIR: &str = "browser-profile";
 const BLANK_PAGE: &str = "about:blank";
 /// 登录窗口的诊断日志。终端里的 stderr 实测会丢，写文件才是可靠通道。
 const LOGIN_LOG_FILE: &str = "login.log";
+/// 随手记补全的诊断日志，与登录分开：两条链路的问题排查方式完全不同。
+const ENRICH_LOG_FILE: &str = "capture-enrich.log";
 /// 改诊断代码时上调，用来确认跑的确实是新二进制。
 const LOGIN_DIAG_VERSION: u32 = 4;
 
@@ -253,27 +255,42 @@ fn watch_login_page<R: Runtime>(window: WebviewWindow<R>, target: Url, log_dir: 
     });
 }
 
-/// 登录诊断日志：一行一条，带毫秒时间戳，直接 append 到应用数据目录下的 `login.log`。
+/// 单份诊断日志的上限：这两份日志是常开的，不设上限会随使用无限增长。
+/// 诊断的价值集中在最近几百行，超了就重开一份，比让文件长到几十兆更实用。
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
+/// 诊断日志：一行一条，带毫秒时间戳，直接 append 到应用数据目录下。
 ///
-/// 之所以写文件而不是只打终端：实测 `cargo run` 下窗口侧完全收不到 stderr，
-/// 唯一的线索就是这块白板，只能靠落盘把过程留下来。
-fn login_log(dir: &Path, message: &str) {
+/// 之所以写文件而不是只打终端：实测 `cargo run` 下窗口侧与后台任务都收不到 stderr，
+/// 出问题时唯一的线索就是这块白板或一次静默失败，只能靠落盘把过程留下来。
+fn append_log(dir: &Path, file: &str, message: &str) {
+    let path = dir.join(file);
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_MAX_BYTES) {
+        let _ = fs::write(&path, "");
+    }
     let stamp = chrono::Local::now().format("%H:%M:%S%.3f");
     let line = format!("{stamp} {message}\n");
-    let _ = std::fs::create_dir_all(dir)
-        .and_then(|()| {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join(LOGIN_LOG_FILE))
-        })
+    let _ = fs::create_dir_all(dir)
+        .and_then(|()| OpenOptions::new().create(true).append(true).open(&path))
         .and_then(|mut file| file.write_all(line.as_bytes()));
+}
+
+fn login_log(dir: &Path, message: &str) {
+    append_log(dir, LOGIN_LOG_FILE, message);
 }
 
 /// 供命令层复用：记录一次「收到请求」，这样能区分「前端没调」和「后端没走通」。
 pub(crate) fn log_login_entry<R: Runtime>(app: &AppHandle<R>, message: &str) {
     if let Ok(dir) = app.path().app_data_dir() {
         login_log(&dir, message);
+    }
+}
+
+/// 补全链路的诊断。没有它，「抓取失败」在库里只有一个计数器，
+/// 分不清是超时、窗口建不出来，还是被判定成登录墙。
+pub(crate) fn log_enrich<R: Runtime>(app: &AppHandle<R>, message: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        append_log(&dir, ENRICH_LOG_FILE, message);
     }
 }
 

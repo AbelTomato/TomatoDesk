@@ -14,6 +14,7 @@ use reqwest::Url;
 use tomatodesk_lib::{
     domain::{Capture, EnrichState, LabelSource},
     infrastructure::{
+        browser_fetch::{self, Landing},
         db::Database,
         link_label::{LinkLabels, labels_from_url, labels_with_metadata},
         web_metadata::fetch_web_metadata,
@@ -26,6 +27,7 @@ const DEV_IDENTIFIER: &str = "com.tomatodesk.app.dev";
 const USAGE: &str = "\
 用法：backfill_capture_labels [--db <path>] [--dev] [--apply] [--fetch]
                               [--source <url|http_meta>] [--force] [--limit <n>]
+                              [--report-tainted]
 
 默认 dry-run，只打印将要发生的变更；--apply 才写库。
   --db <path>       指定数据库文件，缺省用应用的默认数据目录
@@ -35,6 +37,7 @@ const USAGE: &str = "\
   --source <name>   写入标签的来源：url（默认）或 http_meta（需配合 --fetch）
   --force           允许重写同来源的记录，默认只升级更高来源或补缺失字段
   --limit <n>       本次最多处理多少条
+  --report-tainted  只读审计：列出地址可能被补全改写的记录，不写库、不联网
 ";
 
 struct Options {
@@ -45,6 +48,7 @@ struct Options {
     source: Option<LabelSource>,
     force: bool,
     limit: Option<usize>,
+    report_tainted: bool,
 }
 
 impl Options {
@@ -58,6 +62,7 @@ impl Options {
             source: None,
             force: false,
             limit: None,
+            report_tainted: false,
         };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -70,6 +75,7 @@ impl Options {
                 "--apply" => options.apply = true,
                 "--fetch" => options.fetch = true,
                 "--force" => options.force = true,
+                "--report-tainted" => options.report_tainted = true,
                 "--source" => {
                     let value = args.next().ok_or("--source 需要一个来源名")?;
                     options.source = Some(parse_source(&value)?);
@@ -93,6 +99,14 @@ impl Options {
         }
         if options.source == Some(LabelSource::HttpMeta) && !options.fetch {
             return Err("--source http_meta 需要同时加 --fetch".into());
+        }
+        // 审计是只读模式，和设备上「看一眼有没有被改过」的用途绑死：
+        // 允许与写库参数同时出现，就等于给了它悄悄改数据的机会。
+        if options.report_tainted && options.apply {
+            return Err("--report-tainted 只读，不能与 --apply 同时使用".into());
+        }
+        if options.report_tainted && options.fetch {
+            return Err("--report-tainted 只读，不能与 --fetch 同时使用".into());
         }
         Ok(Some(options))
     }
@@ -161,7 +175,15 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         return Err(format!("数据库不存在：{}，请用 --db 指定正确路径", path.display()).into());
     }
 
-    let database = Database::open(&path)?;
+    // 审计用只读连接打开：连迁移都不跑，才配得上「不写库」这句话。
+    let database = if options.report_tainted {
+        Database::open_read_only(&path)?
+    } else {
+        Database::open(&path)?
+    };
+    if options.report_tainted {
+        return report_tainted(&database);
+    }
     if options.apply {
         println!("提示：执行前请先退出 TomatoDesk，避免与应用争用写锁。");
         let target = backup_path(&path);
@@ -373,6 +395,71 @@ fn describe(capture: &Capture, change: &Change) -> String {
     lines.join("\n")
 }
 
+/// 只读审计：列出地址可能被补全改写的记录。
+///
+/// 这些记录的原地址已经被覆盖，库里没有任何依据能推回去，所以这里既不写库也不联网。
+/// 它的价值是把「还有哪些记录被改过」变成可见的——已污染的数据只能靠外部线索重存，
+/// 但至少能确认范围，不必逐条翻列表去猜。
+fn report_tainted(database: &Database) -> Result<(), Box<dyn Error>> {
+    let captures = database.captures().list_link_captures()?;
+    let tainted: Vec<(&Capture, String)> = captures
+        .iter()
+        .filter_map(|capture| taint_reason(capture).map(|reason| (capture, reason)))
+        .collect();
+
+    println!("只读审计：不写库、不联网。原地址一旦被覆盖，库里推不回来。\n");
+    for (index, (capture, reason)) in tainted.iter().enumerate() {
+        println!("{}. {}", index + 1, capture.id);
+        println!("   地址    {}", capture.url.as_deref().unwrap_or("-"));
+        println!("   标题    {}", capture.title.as_deref().unwrap_or("-"));
+        println!(
+            "   来源    {} · {}",
+            capture.label_source.map(LabelSource::as_str).unwrap_or("-"),
+            capture.enrich_state.as_str()
+        );
+        println!("   判定    {reason}");
+        println!("   处理    按浏览器历史找回后重存，或删除这条\n");
+    }
+
+    if tainted.is_empty() {
+        println!(
+            "扫描 {} 条链接记录，没有发现疑似被改写的地址。",
+            captures.len()
+        );
+    } else {
+        println!(
+            "扫描 {} 条链接记录，其中 {} 条疑似被改写。判定依据是地址形态，误判请人工确认。",
+            captures.len(),
+            tainted.len()
+        );
+    }
+    Ok(())
+}
+
+/// 一条记录为什么可疑；`None` 表示从库里看不出问题。
+///
+/// 污染的机制是「地址被写成落地页」，所以线索也只在地址上：命中登录/验证路径、
+/// 标题退化成地址本身，或被踢回站点首页。前两条与来源无关，第三条只对
+/// `webview` 来源成立——`url` 与 `http_meta` 来源本身不会把地址写成首页。
+fn taint_reason(capture: &Capture) -> Option<String> {
+    let url = Url::parse(capture.url.as_deref()?).ok()?;
+
+    if let Some(marker) = browser_fetch::auth_path_marker(&url) {
+        return Some(format!("地址落在登录或验证页（路径含 {marker}）"));
+    }
+
+    let title = capture.title.as_deref().unwrap_or_default();
+    // 同一地址下 `classify_landing` 只剩「标题就是地址」这一条会返回 LoginWall，
+    // 正好是当时拦截页留下的痕迹。
+    if browser_fetch::classify_landing(&url, &url, title) == Landing::LoginWall {
+        return Some("标题就是地址本身，当时命中的是拦截页".into());
+    }
+    if capture.label_source == Some(LabelSource::Webview) && browser_fetch::is_homepage(&url) {
+        return Some("地址是站点首页，补全时被踢回了首页".into());
+    }
+    None
+}
+
 fn backup_path(database: &Path) -> PathBuf {
     let directory = database
         .parent()
@@ -532,5 +619,72 @@ mod tests {
         );
         assert!(plan(&capture, &labels(), LabelSource::Url, false).is_none());
         assert!(plan(&capture, &labels(), LabelSource::Url, true).is_none());
+    }
+
+    fn link(url: &str, title: &str, source: Option<LabelSource>) -> Capture {
+        let mut capture = capture(Some(title), Some("摘要"), source);
+        capture.url = Some(url.into());
+        capture
+    }
+
+    #[test]
+    fn report_tainted_is_read_only() {
+        let options = parse(&["--report-tainted"]).unwrap().unwrap();
+
+        assert!(options.report_tainted);
+        assert!(!options.apply && !options.fetch);
+    }
+
+    /// 审计和写库/联网互斥：让它能顺手写数据，就等于给了它悄悄改变结论的机会。
+    #[test]
+    fn report_tainted_rejects_write_flags() {
+        assert!(parse(&["--report-tainted", "--apply"]).is_err());
+        assert!(parse(&["--report-tainted", "--fetch"]).is_err());
+    }
+
+    #[test]
+    fn detects_records_whose_url_was_replaced() {
+        let signin = link(
+            "https://www.zhihu.com/signin?next=%2Fp%2F687654321",
+            "知乎 - 有问题，就会有答案",
+            Some(LabelSource::Webview),
+        );
+        assert!(taint_reason(&signin).unwrap().contains("signin"));
+
+        let unhuman = link(
+            "https://zhihu.com/account/unhuman?type=U4E3Z1",
+            "安全验证 · 知乎",
+            Some(LabelSource::Webview),
+        );
+        assert!(taint_reason(&unhuman).unwrap().contains("unhuman"));
+
+        let homepage = link(
+            "https://www.zhihu.com/",
+            "知乎 - 有问题，就会有答案",
+            Some(LabelSource::Webview),
+        );
+        assert!(taint_reason(&homepage).unwrap().contains("首页"));
+
+        // 拦截页没改地址、只把标题换成地址本身，这条也得查出来。
+        let bare_title = link(
+            "https://zhuanlan.zhihu.com/p/687654321",
+            "zhuanlan.zhihu.com/p/687654321",
+            Some(LabelSource::Url),
+        );
+        assert!(taint_reason(&bare_title).unwrap().contains("拦截页"));
+    }
+
+    /// 用户自己存的首页书签不该被当成污染，否则报告会失去可信度。
+    #[test]
+    fn healthy_links_are_not_flagged() {
+        let article = link(
+            "https://example.com/posts/hello",
+            "Hello",
+            Some(LabelSource::Webview),
+        );
+        assert!(taint_reason(&article).is_none());
+
+        let bookmark = link("https://example.com/", "Example", Some(LabelSource::Url));
+        assert!(taint_reason(&bookmark).is_none());
     }
 }

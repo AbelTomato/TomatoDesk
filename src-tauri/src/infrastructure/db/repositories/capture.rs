@@ -126,6 +126,23 @@ impl CaptureRepository {
         })
     }
 
+    /// 审计用：所有带链接的记录，不看来源、不看补全状态。
+    ///
+    /// 不能复用候选集查询——那个按来源过滤，而污染记录的来源恰好是 `webview`，
+    /// 正是需要被查出来的那批。
+    pub fn list_link_captures(&self) -> DbResult<Vec<Capture>> {
+        let sql = format!(
+            "SELECT {CAPTURE_FIELDS} FROM captures
+             WHERE kind = 'link' AND url IS NOT NULL
+             ORDER BY created_at ASC, id ASC"
+        );
+        self.database.with_connection(|connection| {
+            let mut statement = connection.prepare(&sql)?;
+            let rows = statement.query_map([], raw_capture)?;
+            rows.map(|row| decode_capture(row?)).collect()
+        })
+    }
+
     /// 键集分页：一次多取一行用于判断是否还有下一页，避免额外的 count 查询。
     pub fn page(&self, query: &CapturePageQuery) -> DbResult<CapturePage> {
         let limit = query.limit.clamp(1, 200);

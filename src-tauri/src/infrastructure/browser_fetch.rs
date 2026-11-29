@@ -237,9 +237,20 @@ pub fn is_homepage(url: &Url) -> bool {
 }
 
 /// 拦截页路径：按整段比对，`/blog/login-design` 这类正经文章不会命中。
-///
-/// 段内只取第一个 `.` 之前的部分，这样 `login.php` / `signin.aspx` 也能认出来。
 fn looks_like_auth_path(path: &str) -> bool {
+    auth_path_marker_in(path).is_some()
+}
+
+/// 地址是否落在登录 / 验证页，返回命中的标记词。
+///
+/// 审计脚本用它解释「这条记录为什么可疑」——只回一个布尔值，用户没法判断
+/// 该不该信这条结论。
+pub fn auth_path_marker(url: &Url) -> Option<&'static str> {
+    auth_path_marker_in(url.path())
+}
+
+/// 段内只取第一个 `.` 之前的部分，这样 `login.php` / `signin.aspx` 也能认出来。
+fn auth_path_marker_in(path: &str) -> Option<&'static str> {
     const MARKERS: [&str; 10] = [
         "signin",
         "login",
@@ -252,10 +263,10 @@ fn looks_like_auth_path(path: &str) -> bool {
         "verify",
         "challenge",
     ];
-    path.split('/').any(|segment| {
+    path.split('/').find_map(|segment| {
         let segment = segment.to_ascii_lowercase();
-        let stem = segment.split('.').next().unwrap_or(&segment);
-        MARKERS.contains(&stem)
+        let stem = segment.split('.').next().unwrap_or_default();
+        MARKERS.iter().copied().find(|marker| *marker == stem)
     })
 }
 
