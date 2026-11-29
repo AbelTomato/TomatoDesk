@@ -35,6 +35,7 @@ pub fn run() {
             commands::create_capture,
             commands::get_capture,
             commands::get_capture_body,
+            commands::fetch_capture_body,
             commands::list_captures_page,
             commands::count_captures,
             commands::update_capture,

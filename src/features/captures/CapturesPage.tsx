@@ -8,6 +8,7 @@ import {
   archiveCapture,
   countCaptures,
   createTag,
+  fetchCaptureBody,
   getCapture,
   getCaptureBody,
   getCaptureTags,
@@ -62,6 +63,10 @@ function CapturesPage() {
   const [newTagName, setNewTagName] = useState("");
   /** 正在请求后台补全标题，避免连点重复开窗口。 */
   const [enrichBusy, setEnrichBusy] = useState(false);
+  /** 正在用浏览器读全文：按钮要立刻有反馈，结果等事件回来。 */
+  const [bodyBusy, setBodyBusy] = useState(false);
+  /** 正文没读到时的提示；与 `bodyError` 分开，后者是请求本身出错。 */
+  const [bodyNotice, setBodyNotice] = useState<string | null>(null);
   const requestId = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -234,12 +239,17 @@ function CapturesPage() {
       setDetailBody(null);
       setBodyError(null);
       setBodyLoading(false);
+      setBodyBusy(false);
+      setBodyNotice(null);
       return;
     }
     let disposed = false;
     setBodyLoading(true);
     setBodyError(null);
     setDetailBody(null);
+    // 换一条记录就丢掉上一条的「读取中」，否则新记录会显示成正在读全文。
+    setBodyBusy(false);
+    setBodyNotice(null);
     void getCaptureBody(selectedId)
       .then((body) => {
         if (!disposed) setDetailBody(body);
@@ -253,6 +263,39 @@ function CapturesPage() {
       });
     return () => {
       disposed = true;
+    };
+  }, [selectedId]);
+
+  // 正文由后台抓完后回填：只认当前选中的那条，切换记录时不把旧结果盖上来。
+  useEffect(() => {
+    if (!isTauri() || !selectedId) return;
+    let disposed = false;
+    const ready = getCurrentWindow().listen<string>("capture-body-ready", (event) => {
+      if (disposed || event.payload !== selectedId) return;
+      void getCaptureBody(selectedId)
+        .then((next) => {
+          if (!disposed) setDetailBody(next);
+        })
+        .catch(() => {
+          // 抓取本身成功了，回读失败只让面板空一格；下次打开详情会再取一次。
+        })
+        .finally(() => {
+          if (!disposed) setBodyBusy(false);
+        });
+    });
+    const failed = getCurrentWindow().listen<string>("capture-body-failed", (event) => {
+      if (disposed || event.payload !== selectedId) return;
+      setBodyBusy(false);
+      setBodyNotice(
+        "没能读到正文。登录墙站点需要先在「设置 · 网页抓取」里登录，或直接打开原链接。",
+      );
+    });
+    const listeners = Promise.all([ready, failed]).then(
+      (stops) => () => stops.forEach((stop) => stop()),
+    );
+    return () => {
+      disposed = true;
+      void listeners.then((stop) => stop()).catch(() => {});
     };
   }, [selectedId]);
 
@@ -400,6 +443,21 @@ function CapturesPage() {
       await openCaptureLogin(selectedCapture.id);
     } catch (loginError) {
       setError(loginError instanceof Error ? loginError.message : "打开登录窗口失败，请重试。");
+    }
+  }
+
+  /** 用浏览器读全文：命令立刻返回，正文由事件回填，不阻塞面板。 */
+  async function readBodyWithBrowser() {
+    if (!selectedCapture || bodyBusy || !isTauri()) return;
+    setBodyBusy(true);
+    setBodyNotice(null);
+    setBodyError(null);
+    try {
+      setDetailBody(await fetchCaptureBody(selectedCapture.id));
+    } catch (readError) {
+      // 派发失败（例如链接无效）不会有事件回来，这里必须自己把按钮放开。
+      setBodyBusy(false);
+      setError(readError instanceof Error ? readError.message : "读取正文失败，请重试。");
     }
   }
 
@@ -572,6 +630,8 @@ function CapturesPage() {
           body={detailBody}
           bodyLoading={bodyLoading}
           bodyError={bodyError}
+          bodyNotice={bodyNotice}
+          bodyBusy={bodyBusy}
           tags={tags}
           selectedTags={selectedTags}
           tagSaving={tagSaving}
@@ -585,6 +645,7 @@ function CapturesPage() {
           onAddTag={addTag}
           onRetryEnrich={() => void retrySelectedEnrich()}
           onOpenLogin={() => void openSelectedLogin()}
+          onReadBody={() => void readBodyWithBrowser()}
         />
       </div>
     </div>

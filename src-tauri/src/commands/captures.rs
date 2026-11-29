@@ -150,6 +150,10 @@ pub(super) fn search_captures_in(
 
 /// 详情正文按需加载：本地有就返回，链接类为空时回源抓一次并写回缓存，
 /// 笔记类只返回本地正文，不触发网络请求。
+///
+/// 这里是打开面板的快路径，只走 HTTP；拿到的文本过短视为拦截段落丢弃，
+/// 不写回——写进去之后就不会再回源，用户看到的是假正文。
+/// 需要带会话读全文时走 `fetch_capture_body`。
 pub(super) async fn get_capture_body_in(
     database: &Database,
     input: IdInput,
@@ -182,6 +186,9 @@ pub(super) async fn get_capture_body_in(
     let Some(text) = fetch_web_text(&url).await else {
         return Ok(body);
     };
+    if !application::captures::is_usable_body(&text) {
+        return Ok(body);
+    }
     database
         .captures()
         .set_body(&body.id, &text)
@@ -235,6 +242,41 @@ pub async fn get_capture_body(
     input: Option<serde_json::Value>,
 ) -> CommandResult<CaptureBody> {
     get_capture_body_in(&database, parse_input(input)?).await
+}
+
+/// 用浏览器读全文：立即返回当前正文，抓取在后台完成。
+///
+/// 不做成同步返回结果：带会话的抓取要建窗口、等渲染，十几秒都可能，详情页不该为此卡住。
+/// 结果通过 `capture-body-ready` / `capture-body-failed` 事件推回。
+#[tauri::command]
+pub async fn fetch_capture_body(
+    app: AppHandle,
+    database: State<'_, Database>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<CaptureBody> {
+    let input = parse_input::<IdInput>(input)?.validate()?;
+    let body = database
+        .captures()
+        .get_body(&input.id)
+        .map_err(CommandError::from)?
+        .ok_or_else(|| CommandError::not_found("capture"))?;
+
+    let has_body = body
+        .body
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    if body.kind == CaptureKind::Link && !has_body {
+        let fetchable = body
+            .url
+            .as_deref()
+            .and_then(|value| Url::parse(value).ok())
+            .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+        if !fetchable {
+            return Err(CommandError::validation("这条随手记没有可读取的链接"));
+        }
+        application::captures::spawn_body_fetch(database.inner().clone(), app, body.id.clone());
+    }
+    Ok(body)
 }
 
 #[tauri::command]

@@ -5,6 +5,9 @@
 //! 用户在可见登录窗口里登录后，隐藏窗口复用同一份会话。
 //!
 //! 标题事件会多次触发且可能早于 SPA 渲染，所以要等标题静默 800 ms 再读；总耗时上限 20 秒。
+//!
+//! 正文走同一套窗口（`fetch_article`）：登录墙站点只有带上用户自己的会话才给正文，
+//! 纯 HTTP 永远拿不到。正文比标题更容易被异步渲染改写，所以额外等长度稳定。
 
 use std::{
     sync::{Arc, Mutex},
@@ -20,6 +23,10 @@ use tokio::sync::oneshot;
 const TITLE_SETTLE: Duration = Duration::from_millis(800);
 const TITLE_POLL: Duration = Duration::from_millis(200);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
+/// 正文抓取的总预算。标题已经付过 800 ms 静默的钱，正文不需要再等满 20 秒。
+const ARTICLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 正文稳定判定：每 300 ms 读一次长度，连续两次相同即收。
+const CONTENT_POLL: Duration = Duration::from_millis(300);
 /// 读 `og:description` 的额外等待；拿不到描述不影响标题。
 const SCRAPE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -30,6 +37,8 @@ pub struct BrowserPage {
     pub url: Url,
     pub title: String,
     pub description: Option<String>,
+    /// 正文纯文本；只有 `fetch_article` 会填，抓标题时保持 `None`。
+    pub content: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +60,29 @@ struct TitleState {
 /// 调用方负责串行化（全局并发 1）：同一时刻开两个隐藏窗口既抢内存，也会让
 /// 标题事件互相干扰。
 pub async fn fetch_page(app: &AppHandle, url: &Url) -> Result<BrowserPage, BrowserFetchError> {
+    let (window, state) = open_hidden_window(app, url)?;
+    let result = read_page(&window, &state, url).await;
+    // 无论成功失败都要关窗：留着隐藏窗口会占住 profile 和几十兆内存。
+    let _ = window.close();
+    result
+}
+
+/// 用同一套隐藏窗口读正文。
+///
+/// 与 `fetch_page` 的唯一区别是抽取脚本与稳定判定：标题靠事件，正文靠轮询长度。
+/// 窗口、profile、并发约束完全复用，所以正文抓取和标题补全排的是同一个队。
+pub async fn fetch_article(app: &AppHandle, url: &Url) -> Result<BrowserPage, BrowserFetchError> {
+    let (window, state) = open_hidden_window(app, url)?;
+    let result = read_article(&window, &state, url).await;
+    let _ = window.close();
+    result
+}
+
+/// 建隐藏窗口并挂上标题回调；两种抓取共用。
+fn open_hidden_window(
+    app: &AppHandle,
+    url: &Url,
+) -> Result<(WebviewWindow, Arc<Mutex<TitleState>>), BrowserFetchError> {
     let state = Arc::new(Mutex::new(TitleState::default()));
     let window = {
         let state = Arc::clone(&state);
@@ -62,11 +94,7 @@ pub async fn fetch_page(app: &AppHandle, url: &Url) -> Result<BrowserPage, Brows
         })
         .map_err(|_| BrowserFetchError::Unavailable)?
     };
-
-    let result = read_page(&window, &state, url).await;
-    // 无论成功失败都要关窗：留着隐藏窗口会占住 profile 和几十兆内存。
-    let _ = window.close();
-    result
+    Ok((window, state))
 }
 
 async fn read_page(
@@ -74,10 +102,11 @@ async fn read_page(
     state: &Arc<Mutex<TitleState>>,
     fallback_url: &Url,
 ) -> Result<BrowserPage, BrowserFetchError> {
-    let title = wait_for_stable_title(state)
+    let deadline = Instant::now() + TOTAL_TIMEOUT;
+    let title = wait_for_stable_title(state, deadline)
         .await
         .ok_or(BrowserFetchError::Timeout)?;
-    let scraped = scrape(window).await;
+    let scraped = scrape(window, SCRAPE_SCRIPT).await;
     let final_url = window.url().unwrap_or_else(|_| fallback_url.clone());
 
     // 优先用 JS 读到的 `document.title`：标题事件可能停在中间态，JS 读的是当下值。
@@ -96,14 +125,75 @@ async fn read_page(
         url: final_url,
         title,
         description,
+        content: None,
     })
+}
+
+/// 读正文：先等标题稳定（它决定这一页是不是我们要的那条），再等正文长度稳定。
+///
+/// 标题拿不到就直接超时——没有标题的页面既无法判断落地页归属，也基本不会是文章。
+async fn read_article(
+    window: &WebviewWindow,
+    state: &Arc<Mutex<TitleState>>,
+    fallback_url: &Url,
+) -> Result<BrowserPage, BrowserFetchError> {
+    let deadline = Instant::now() + ARTICLE_TIMEOUT;
+    let title = wait_for_stable_title(state, deadline)
+        .await
+        .ok_or(BrowserFetchError::Timeout)?;
+    let scraped = wait_for_stable_content(window, deadline).await;
+    let final_url = window.url().unwrap_or_else(|_| fallback_url.clone());
+
+    // 标题同样以 JS 当下值为准；正文脚本一次往返就把两者都带回来了。
+    let title = scraped
+        .as_ref()
+        .map(|scraped| scraped.title.trim())
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or(title);
+    let content = scraped
+        .map(|scraped| scraped.content.trim().to_owned())
+        .filter(|value| !value.is_empty());
+
+    Ok(BrowserPage {
+        url: final_url,
+        title,
+        description: None,
+        content,
+    })
+}
+
+/// 轮询正文长度，连续两次相同就收；到点还没稳定就带上最后一次结果。
+///
+/// 只比长度不比值：正文是整段追加渲染的，长度不变基本意味着加载停了；
+/// 而每轮都取全文再比较，300 ms 一次往返会白白搬运几十 KB。
+/// 空正文不算稳定——那通常意味着还没渲染出 `article`，继续等。
+async fn wait_for_stable_content(window: &WebviewWindow, deadline: Instant) -> Option<Scraped> {
+    let mut last_len: Option<usize> = None;
+    loop {
+        let scraped = scrape(window, ARTICLE_SCRIPT).await;
+        let len = scraped
+            .as_ref()
+            .map(|scraped| scraped.content.trim().chars().count())
+            .unwrap_or_default();
+        if len > 0 && last_len == Some(len) {
+            return scraped;
+        }
+        last_len = Some(len);
+        if Instant::now() >= deadline {
+            return scraped.filter(|scraped| !scraped.content.trim().is_empty());
+        }
+        tokio::time::sleep(CONTENT_POLL).await;
+    }
 }
 
 /// 轮询标题状态，等到「非空且 800 ms 没再变」为止。
 ///
 /// 超时也把最后一次读到的标题带出去：有些页面全程不改标题，至少还能用它判断登录墙。
-async fn wait_for_stable_title(state: &Arc<Mutex<TitleState>>) -> Option<String> {
-    let deadline = Instant::now() + TOTAL_TIMEOUT;
+async fn wait_for_stable_title(
+    state: &Arc<Mutex<TitleState>>,
+    deadline: Instant,
+) -> Option<String> {
     loop {
         tokio::time::sleep(TITLE_POLL).await;
         let snapshot = state
@@ -124,12 +214,15 @@ async fn wait_for_stable_title(state: &Arc<Mutex<TitleState>>) -> Option<String>
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Scraped {
     #[serde(default)]
     title: String,
     #[serde(default)]
     description: String,
+    /// 正文纯文本；标题脚本不返回这个字段，缺省为空串。
+    #[serde(default)]
+    content: String,
 }
 
 /// `eval_with_callback` 在 Windows 上返回 JSON 序列化后的求值结果。
@@ -147,11 +240,11 @@ fn parse_scrape(raw: &str) -> Option<Scraped> {
     serde_json::from_str(raw).ok()
 }
 
-async fn scrape(window: &WebviewWindow) -> Option<Scraped> {
+async fn scrape(window: &WebviewWindow, script: &str) -> Option<Scraped> {
     let (sender, receiver) = oneshot::channel();
     let sender = Arc::new(Mutex::new(Some(sender)));
     window
-        .eval_with_callback(SCRAPE_SCRIPT, move |result| {
+        .eval_with_callback(script, move |result| {
             if let Ok(mut slot) = sender.lock()
                 && let Some(sender) = slot.take()
             {
@@ -183,6 +276,39 @@ const SCRAPE_SCRIPT: &str = r#"(() => {
     });
   } catch (error) {
     return JSON.stringify({ title: "", description: "" });
+  }
+})()"#;
+
+/// 正文抽取：`article` → `main` → `[role=main]` → `body` 逐级退让，只取块级文本。
+///
+/// 用 `innerText` 而不是 `textContent`：前者受 CSS 影响，能排除折叠的评论区与推荐位，
+/// 比 HTTP 版 `scraper` 的抽取干净。代价是它依赖布局，所以调用方要等长度稳定。
+const ARTICLE_SCRIPT: &str = r#"(() => {
+  const LIMIT = 20000;
+  const BLOCKS = "h1,h2,h3,h4,p,li,blockquote,pre";
+  try {
+    let content = "";
+    for (const root of ["article", "main", '[role="main"]', "body"]) {
+      const node = document.querySelector(root);
+      if (!node) continue;
+      const lines = Array.from(node.querySelectorAll(BLOCKS))
+        .map((el) => (el.innerText || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      if (lines.length) {
+        content = lines.join("\n");
+        break;
+      }
+    }
+    if (content.length > LIMIT) {
+      // 截断点落在代理对中间会产生孤立代理项，JSON 就解析不出来了。
+      let cut = LIMIT;
+      const code = content.charCodeAt(cut - 1);
+      if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+      content = content.slice(0, cut);
+    }
+    return JSON.stringify({ title: document.title || "", description: "", content });
+  } catch (error) {
+    return JSON.stringify({ title: "", description: "", content: "" });
   }
 })()"#;
 
@@ -373,6 +499,7 @@ mod tests {
         let plain = parse_scrape(r#"{"title":"标题","description":"摘要"}"#).unwrap();
         assert_eq!(plain.title, "标题");
         assert_eq!(plain.description, "摘要");
+        assert!(plain.content.is_empty());
 
         let encoded = parse_scrape(r#""{\"title\":\"标题\",\"description\":\"\"}""#).unwrap();
         assert_eq!(encoded.title, "标题");
@@ -380,6 +507,27 @@ mod tests {
 
         assert!(parse_scrape("null").is_none());
         assert!(parse_scrape("{}").is_some());
+    }
+
+    #[test]
+    fn article_scrape_carries_content_in_both_encodings() {
+        let plain = parse_scrape(r#"{"title":"标题","description":"","content":"第一段\n第二段"}"#)
+            .unwrap();
+        assert_eq!(plain.content, "第一段\n第二段");
+
+        let encoded = parse_scrape(
+            r#""{\"title\":\"标题\",\"description\":\"\",\"content\":\"第一段\\n第二段\"}""#,
+        )
+        .unwrap();
+        assert_eq!(encoded.content, "第一段\n第二段");
+
+        // 标题脚本不返回 content，缺省为空串而不是解析失败。
+        assert!(
+            parse_scrape(r#"{"title":"只有标题"}"#)
+                .unwrap()
+                .content
+                .is_empty()
+        );
     }
 
     #[test]

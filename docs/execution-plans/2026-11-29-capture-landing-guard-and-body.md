@@ -1,6 +1,6 @@
-# 实施计划：抓取落点校验与正文抓取（v0.8.1）
+# 实施计划：抓取落点校验与正文抓取（v0.9.0）
 
-- 状态：待执行（P0 止血优先，P1 功能随后）
+- 状态：已完成（P0 于 22:42 收尾，P1 于 23:10 落地，未实机验证）
 - 创建日期：2026-11-29
 - 最后更新：2026-11-29
 - 关联：`2026-11-29-browser-capture-slice.md`（v0.8.0 首刀，本计划修它暴露的缺陷并接上正文）、`2026-11-28-link-metadata-layering.md`、`docs/design/builtin-browser.md`
@@ -159,7 +159,7 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
 
 ### P1 正文抓取
 
-8. [ ] **`fetch_article`**：`browser_fetch.rs` 新增入口，与 `fetch_page` 共用开窗逻辑，
+8. [x] **`fetch_article`**：`browser_fetch.rs` 新增入口，与 `fetch_page` 共用开窗逻辑，
    但用独立的抽取脚本。`BrowserPage` 增加 `content: Option<String>`，只有
    `fetch_article` 填。
 
@@ -178,9 +178,10 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
 
    用 `innerText` 而非 `textContent`：前者受 CSS 影响，能排除折叠的评论区与推荐位，
    比 HTTP 版 `scraper` 的抽取干净。上限沿用 `MAX_BODY_CHARS = 20_000`。
-9. [ ] **正文稳定判定**：标题 800 ms 静默之后，每 300 ms 读一次 content 长度，
+9. [x] **正文稳定判定**：标题 800 ms 静默之后，每 300 ms 读一次 content 长度，
    连续两次相同即收；总超时从 20 秒压到 10 秒（正文抓取不需要等满标题的预算）。
-10. [ ] **分层正文抓取**：`application/captures.rs` 新增 `read_capture_body`
+   空正文不算稳定——那通常意味着 `article` 还没渲染出来，继续等。
+10. [x] **分层正文抓取**：`application/captures.rs` 新增 `read_capture_body`
 
    ```text
    已有 body 非空                    → 直接返回
@@ -190,10 +191,10 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
 
    200 字符阈值用来剔除「请登录后查看」这类拦截段落，避免把它缓存成正文。
    同时必须在 `enrich_state` 不是 `resolved` 时跳过——标题都没拿到，正文必然也不对。
-11. [ ] **命令与事件**：新增 `fetch_capture_body` 命令（异步，立即返回当前 body），
+11. [x] **命令与事件**：新增 `fetch_capture_body` 命令（异步，立即返回当前 body），
     完成后 `emit("capture-body-ready", id)` / `emit("capture-body-failed", id)`。
     保持 `get_capture_body` 的 HTTP 快路径不变，详情页打开不会被浏览器拖住。
-12. [ ] **前端**：`CaptureDetail.tsx` 在 `kind === "link"` 且 body 为空时显示
+12. [x] **前端**：`CaptureDetail.tsx` 在 `kind === "link"` 且 body 为空时显示
     「用浏览器读全文」，与现有「打开登录窗口 / 重试」并列；监听两个事件刷新正文区。
 
 ## 涉及文件与模块
@@ -209,7 +210,7 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
 | `src/features/captures/CaptureDetail.tsx`                  | need_login 文案、正文按钮、事件监听                              |
 | `src/features/settings/SettingsPage.tsx`                   | 新增「网页抓取」区块：站点地址输入 + 打开登录窗口                 |
 | `src/features/captures/CapturesPage.tsx`                   | 列表角标沿用，不放新状态                                         |
-| `docs/releases/v0.8.1.md`                                  | 发布说明（修复项 + 已知限制：污染记录不可恢复）                  |
+| `docs/releases/v0.9.0.md`                                  | 发布说明（修复项 + 已知限制：污染记录不可恢复）                  |
 
 无数据库迁移。这一点是刻意的：修 bug 不应该顺带改 schema。
 
@@ -250,12 +251,12 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
 
 ## 完成标准
 
-- [ ] 抓取流程任何分支都不再写 `captures.url`，有单测覆盖。
-- [ ] 登录页与验证页不再被写成标题，状态落 `need_login`。
-- [ ] 7 条历史记录里剩余的污染被 `--report-tainted` 全部列出，用户可据此重存。
-- [ ] 登录后的知乎文章能抓到正文，详情页不再「没有可展示的正文」。
-- [ ] 门禁全绿，开发日志与本计划进度已更新。
-- [ ] 未验证项写进发布说明：登录墙站点正文抽取质量、慢站点超时表现。
+- [x] 抓取流程任何分支都不再写 `captures.url`，有单测覆盖。
+- [x] 登录页与验证页不再被写成标题，状态落 `need_login`。
+- [x] 7 条历史记录里剩余的污染被 `--report-tainted` 全部列出，用户可据此重存。
+- [ ] 登录后的知乎文章能抓到正文，详情页不再「没有可展示的正文」。代码链路已通，**未实机验证**（需在应用里登录后点「用浏览器读全文」）。
+- [x] 门禁全绿，开发日志与本计划进度已更新。
+- [x] 未验证项写进发布说明：登录墙站点正文抽取质量、慢站点超时表现。
 
 ## 进度记录
 
@@ -326,3 +327,20 @@ v0.8.0 上线后实测 7 条知乎记录：4 条拿到真标题，3 条被污染
   （两条 `zhihu.com/signin`、一条 `account/unhuman`），判定依据与来源状态都对得上。
   验证：`clippy --all-targets -D warnings` 干净，`cargo test` 153 + 16 通过
   （新增 4 个审计测试），前端 `tsc` / `lint` / `format:check` / `vitest 24` / `build` 通过。
+- 2026-11-29（P1 步骤 8–12 完成）：正文接上浏览器会话。
+  `browser_fetch.rs` 抽出 `open_hidden_window`，`fetch_page` 与新增的 `fetch_article` 共用建窗、
+  profile 与标题回调，只有抽取脚本和稳定判定不同；`BrowserPage` 加 `content: Option<String>`。
+  正文脚本按 `article → main → [role=main] → body` 退让，`innerText` 取块级文本，20 000 字上限
+  （截断点落在代理对中间会产出孤立代理项、让 JSON 解析整个失败，所以 JS 侧回退一位）。
+  `read_article` 先等标题稳定再轮询正文长度，总预算 10 秒、每 300 ms 一轮、连续两次同长即收。
+  `application::captures` 新增 `spawn_body_fetch` / `read_capture_body`：本地已有正文 → HTTP（≥200 字才写）
+  → `browser_slots()` → `fetch_article`，落地页不是 `Same` 一律不写；`is_usable_body` 与
+  `MIN_BODY_CHARS` 提到 `pub(crate)`，`get_capture_body` 的 HTTP 快路径也用它挡拦截段落
+  （这是计划里「`get_capture_body` 加拦截页阈值」那条）。
+  偏离一处：`enrich_state` 只拦 `need_login` / `pending`，不拦 `skipped`——用户手动改标题后状态就是
+  `skipped`，标题与正文是两件事，全拦会让「用浏览器读全文」永远静默失败。
+  事件：`capture-body-ready` / `capture-body-failed`；`Idle` 也发 ready，否则前端按钮会永远停在
+  「正在用浏览器读取…」。
+  验证：`cargo fmt --check` / `clippy --all-targets -D warnings` 干净，`cargo test` 155 + 16 通过
+  （新增 1 个正文解析测试、1 个阈值测试）；前端 `tsc` / `lint` / `format:check` / `vitest 24` /
+  `check:design` / `build` 通过。未实机验证正文抽取质量与慢站点超时。

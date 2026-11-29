@@ -10,6 +10,10 @@ interface CaptureDetailProps {
   body: CaptureBody | null;
   bodyLoading: boolean;
   bodyError: string | null;
+  /** 正文没读到时的提示（后端明确说没拿到，区别于请求报错）。 */
+  bodyNotice: string | null;
+  /** 正在用浏览器读全文。 */
+  bodyBusy: boolean;
   tags: Tag[];
   selectedTags: Tag[];
   tagSaving: boolean;
@@ -23,6 +27,7 @@ interface CaptureDetailProps {
   onAddTag: (event: FormEvent<HTMLFormElement>) => void;
   onRetryEnrich: () => void;
   onOpenLogin: () => void;
+  onReadBody: () => void;
 }
 
 /** 随手记详情：正文按需加载，归档是「收起来」而不是删除，所以只有归档 / 取消归档两态。 */
@@ -31,6 +36,8 @@ function CaptureDetail({
   body,
   bodyLoading,
   bodyError,
+  bodyNotice,
+  bodyBusy,
   tags,
   selectedTags,
   tagSaving,
@@ -44,6 +51,7 @@ function CaptureDetail({
   onAddTag,
   onRetryEnrich,
   onOpenLogin,
+  onReadBody,
 }: CaptureDetailProps) {
   return (
     <section className="min-w-0 overflow-y-auto bg-card px-5 py-6 sm:px-7" aria-label="随手记详情">
@@ -93,12 +101,22 @@ function CaptureDetail({
               ) : body?.body?.trim() ? (
                 <p className="mt-2 text-sm leading-7 whitespace-pre-wrap">{body.body}</p>
               ) : (
-                <p className="mt-2 text-sm text-muted-foreground">
-                  {capture.kind === "link"
-                    ? "没有可显示的正文，可打开原链接查看。"
-                    : "这条随手记没有正文。"}
-                </p>
+                <div className="mt-2 space-y-2">
+                  <p className="text-sm text-muted-foreground">
+                    {capture.kind === "link"
+                      ? "没有可显示的正文，可打开原链接查看。"
+                      : "这条随手记没有正文。"}
+                  </p>
+                  {capture.kind === "link" ? (
+                    <Button size="sm" variant="outline" disabled={bodyBusy} onClick={onReadBody}>
+                      {bodyBusy ? "正在用浏览器读取…" : "用浏览器读全文"}
+                    </Button>
+                  ) : null}
+                </div>
               )}
+              {bodyNotice ? (
+                <p className="mt-2 text-xs leading-5 text-muted-foreground">{bodyNotice}</p>
+              ) : null}
             </div>
 
             {capture.url ? (

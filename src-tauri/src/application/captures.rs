@@ -13,7 +13,7 @@ use crate::{
         browser_fetch::{self, Landing},
         db::{Database, DbResult},
         link_label::{LinkLabels, labels_from_url, labels_with_metadata},
-        web_metadata::{WebMetadata, fetch_web_metadata},
+        web_metadata::{WebMetadata, fetch_web_metadata, fetch_web_text},
     },
     platform,
 };
@@ -24,11 +24,21 @@ const MAX_CONCURRENT_ENRICH: usize = 2;
 const MAX_CONCURRENT_BROWSER: usize = 1;
 /// 超过这个耗时单独记一行，方便看出慢在 HTTP 还是慢在窗口。
 const SLOW_ENRICH: Duration = Duration::from_secs(5);
+/// 正文写回门槛。
+///
+/// 低于这个长度的「正文」基本都是「请登录后查看」这类拦截段落或加载占位，
+/// 缓存进去之后就不会再回源，用户看到的是一段假正文——比空着更糟。
+/// 代价是确实很短的页面会被判成没抓到，此时用户还能打开原链接。
+pub(crate) const MIN_BODY_CHARS: usize = 200;
 
-/// 抓到了可读的标签。
+/// 抓到可读的标签。
 const ENRICHED_EVENT: &str = "capture-enriched";
 /// 抓取失败或需要登录，界面据此把状态显示出来并提供重试。
 const ENRICH_FAILED_EVENT: &str = "capture-enrich-failed";
+/// 正文已写回，详情页据此刷新正文区。
+const BODY_READY_EVENT: &str = "capture-body-ready";
+/// 没拿到可信正文（含需要登录），详情页据此给出提示而不是一直转圈。
+const BODY_FAILED_EVENT: &str = "capture-body-failed";
 
 /// 入库结果：记录已经可以读，链接类再带一个待补全的地址。
 pub(crate) struct Captured {
@@ -154,6 +164,204 @@ pub(crate) fn open_login_window(
         })),
     )
     .map_err(|error| format!("打开登录窗口失败：{error}"))
+}
+
+/// 正文是否够格当正文写回。
+///
+/// 只按长度判断，不做内容识别：拦截段落的措辞会变，长度是唯一稳定的信号。
+pub(crate) fn is_usable_body(text: &str) -> bool {
+    text.trim().chars().count() >= MIN_BODY_CHARS
+}
+
+/// 一次正文抓取的结论，决定要不要发事件、发哪一个。
+enum BodyOutcome {
+    /// 刚抓到并写回。
+    Fetched,
+    /// 已有正文或不是链接类，什么都没做。
+    Idle,
+    /// 站点要求登录，这一轮不抓。
+    NeedLogin,
+    /// 抓了，但没拿到可信正文。
+    Failed,
+}
+
+/// 派发一次正文抓取：先 HTTP，不够长再开隐藏窗口。
+///
+/// 与标题补全分开派发：标题决定这一行怎么显示，正文只在用户显式要求时抓，
+/// 不该因为用户点开详情就开浏览器。
+pub(crate) fn spawn_body_fetch(database: Database, app: AppHandle, capture_id: String) {
+    tauri::async_runtime::spawn(async move {
+        match read_capture_body(&database, &app, &capture_id).await {
+            // `Idle` 也发 ready：前端已经在等结果，静默会让按钮永远停在「读取中」。
+            BodyOutcome::Fetched | BodyOutcome::Idle => {
+                let _ = app.emit(BODY_READY_EVENT, &capture_id);
+            }
+            BodyOutcome::NeedLogin | BodyOutcome::Failed => {
+                let _ = app.emit(BODY_FAILED_EVENT, &capture_id);
+            }
+        }
+    });
+}
+
+/// 分层读正文：本地 > 无会话 HTTP > 带会话的隐藏窗口。
+///
+/// 顺序不能反：大多数博客 HTTP 就够，为一条正文开窗口要付几秒和几十兆内存；
+/// 但登录墙站点对无会话请求一律 403，只有 WebView 带着用户自己的 cookie 才给内容。
+async fn read_capture_body(database: &Database, app: &AppHandle, capture_id: &str) -> BodyOutcome {
+    let started = Instant::now();
+    let outcome = resolve_body(database, app, capture_id, started).await;
+    log_enrich(
+        app,
+        capture_id,
+        format!(
+            "正文结束 {} 耗时={}ms",
+            match outcome {
+                BodyOutcome::Fetched => "fetched",
+                BodyOutcome::Idle => "idle",
+                BodyOutcome::NeedLogin => "need_login",
+                BodyOutcome::Failed => "failed",
+            },
+            started.elapsed().as_millis()
+        ),
+    );
+    outcome
+}
+
+async fn resolve_body(
+    database: &Database,
+    app: &AppHandle,
+    capture_id: &str,
+    started: Instant,
+) -> BodyOutcome {
+    let Ok(Some(body)) = database.captures().get_body(capture_id) else {
+        log_enrich(app, capture_id, "正文跳过：找不到记录");
+        return BodyOutcome::Idle;
+    };
+    // 已有正文就不动：可能是用户之前抓的，也可能是笔记原文。
+    if body
+        .body
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return BodyOutcome::Idle;
+    }
+    if body.kind != CaptureKind::Link {
+        return BodyOutcome::Idle;
+    }
+    let Some(url) = body
+        .url
+        .as_deref()
+        .and_then(|value| Url::parse(value).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+    else {
+        log_enrich(app, capture_id, "正文跳过：没有可抓取的链接");
+        return BodyOutcome::Failed;
+    };
+
+    // 标题都没落定时正文必然也不对；等登录的情况更应该先去登录，而不是再开一个窗口。
+    // `skipped` 不拦：用户手动改过标题时状态就是它，标题与正文是两件事。
+    let state = database
+        .captures()
+        .get(capture_id)
+        .ok()
+        .flatten()
+        .map(|capture| capture.enrich_state);
+    match state {
+        Some(EnrichState::NeedLogin) => {
+            log_enrich(app, capture_id, "正文跳过：标题仍在等登录");
+            return BodyOutcome::NeedLogin;
+        }
+        Some(EnrichState::Pending) => {
+            log_enrich(app, capture_id, "正文跳过：标题还在抓");
+            return BodyOutcome::Idle;
+        }
+        _ => {}
+    }
+    log_enrich(app, capture_id, format!("正文开始 url={url}"));
+
+    // 第一层：无会话 HTTP。够长就直接用，不为一条正文开窗口。
+    match fetch_web_text(&url).await {
+        Some(text) if is_usable_body(&text) => {
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "正文 HTTP 命中 长度={} 耗时={}ms",
+                    text.chars().count(),
+                    started.elapsed().as_millis()
+                ),
+            );
+            return match database.captures().set_body(capture_id, &text) {
+                Ok(_) => BodyOutcome::Fetched,
+                Err(error) => {
+                    log_enrich(app, capture_id, format!("正文写回失败 {error:?}"));
+                    BodyOutcome::Failed
+                }
+            };
+        }
+        Some(text) => log_enrich(
+            app,
+            capture_id,
+            format!(
+                "正文 HTTP 过短 长度={} 改走浏览器",
+                text.trim().chars().count()
+            ),
+        ),
+        None => log_enrich(app, capture_id, "正文 HTTP 未取到内容 改走浏览器"),
+    }
+
+    // 第二层：带会话的隐藏窗口。名额与标题补全共用，串行排队。
+    let Ok(_permit) = browser_slots().acquire().await else {
+        log_enrich(app, capture_id, "正文浏览器名额不可用");
+        return BodyOutcome::Failed;
+    };
+    match browser_fetch::fetch_article(app, &url).await {
+        Ok(page) => {
+            let landing = browser_fetch::classify_landing(&url, &page.url, &page.title);
+            let length = page
+                .content
+                .as_deref()
+                .map(|content| content.chars().count())
+                .unwrap_or_default();
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "正文浏览器 落地={} 分类={landing:?} 长度={length} 耗时={}ms",
+                    page.url,
+                    started.elapsed().as_millis()
+                ),
+            );
+            if landing != Landing::Same {
+                // 落地页不是同一条内容，正文属于别的页面，宁可空着。
+                return match landing {
+                    Landing::LoginWall => BodyOutcome::NeedLogin,
+                    _ => BodyOutcome::Failed,
+                };
+            }
+            let Some(content) = page.content.filter(|content| is_usable_body(content)) else {
+                return BodyOutcome::Failed;
+            };
+            match database.captures().set_body(capture_id, &content) {
+                Ok(_) => BodyOutcome::Fetched,
+                Err(error) => {
+                    log_enrich(app, capture_id, format!("正文写回失败 {error:?}"));
+                    BodyOutcome::Failed
+                }
+            }
+        }
+        Err(error) => {
+            log_enrich(
+                app,
+                capture_id,
+                format!(
+                    "正文浏览器失败 {error:?} 耗时={}ms",
+                    started.elapsed().as_millis()
+                ),
+            );
+            BodyOutcome::Failed
+        }
+    }
 }
 
 /// 从记录里取可抓取的链接；只接受 http / https。
@@ -476,5 +684,15 @@ mod tests {
         assert!(parse_web_url("随手记一条想法").is_none());
         assert!(parse_web_url("mailto:someone@example.com").is_none());
         assert!(parse_web_url("example.com 后面跟空格").is_none());
+    }
+
+    #[test]
+    fn interceptor_paragraph_is_not_usable_body() {
+        assert!(!is_usable_body(""));
+        assert!(!is_usable_body("   \n\t "));
+        assert!(!is_usable_body("请登录后查看全文"));
+        assert!(!is_usable_body(&"字".repeat(MIN_BODY_CHARS - 1)));
+        // 阈值按字符计：中文 200 字是 600 字节，不能被字节数骗过。
+        assert!(is_usable_body(&"字".repeat(MIN_BODY_CHARS)));
     }
 }

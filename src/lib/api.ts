@@ -690,6 +690,15 @@ export async function getCaptureBody(id: string): Promise<CaptureBody> {
   return mocked ?? call("get_capture_body", { input: { id } });
 }
 
+/**
+ * 用浏览器读全文：命令立刻返回当前正文，抓取在后台跑，
+ * 结果通过 `capture-body-ready` / `capture-body-failed` 事件推回。
+ */
+export async function fetchCaptureBody(id: string): Promise<CaptureBody> {
+  const mocked = await preview((data) => data.bodyFor(id));
+  return mocked ?? call("fetch_capture_body", { input: { id } });
+}
+
 export function updateCapture(input: UpdateCaptureInput): Promise<Capture> {
   return call("update_capture", { input });
 }
