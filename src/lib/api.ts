@@ -717,6 +717,11 @@ export function openCaptureLogin(id: string): Promise<void> {
   return call<void>("open_capture_login", { input: { id } });
 }
 
+/** 打开某个站点的登录窗口建立抓取会话；不绑定任何随手记，关窗也不重试。 */
+export function openSiteLogin(url: string): Promise<void> {
+  return call<void>("open_site_login", { input: { url } });
+}
+
 export async function listTags(): Promise<Tag[]> {
   const mocked = await preview((data) => data.tags);
   return mocked ?? call("list_tags");

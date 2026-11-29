@@ -43,6 +43,7 @@ pub fn run() {
             commands::search_captures,
             commands::retry_capture_enrich,
             commands::open_capture_login,
+            commands::open_site_login,
             commands::capture_from_clipboard,
             commands::finish_capture,
             commands::open_capture,

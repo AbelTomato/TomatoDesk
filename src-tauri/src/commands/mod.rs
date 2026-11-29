@@ -1,4 +1,5 @@
 mod app;
+mod browser;
 mod captures;
 mod dto;
 mod email;
@@ -16,6 +17,7 @@ mod updater;
 mod tests;
 
 pub use app::*;
+pub use browser::*;
 pub use captures::*;
 pub use email::*;
 pub use export::*;

@@ -124,15 +124,19 @@ pub(crate) fn open_login_window(
     let capture_id = capture.id.clone();
     let retry_app = app.clone();
     let retry_url = url.clone();
-    platform::open_browser_login(&app, &url, move || {
-        spawn_enrichment(
-            database.clone(),
-            retry_app.clone(),
-            capture_id.clone(),
-            retry_url.clone(),
-            Some(EnrichState::NeedLogin),
-        );
-    })
+    platform::open_browser_login(
+        &app,
+        &url,
+        Some(Box::new(move || {
+            spawn_enrichment(
+                database.clone(),
+                retry_app.clone(),
+                capture_id.clone(),
+                retry_url.clone(),
+                Some(EnrichState::NeedLogin),
+            );
+        })),
+    )
     .map_err(|error| format!("打开登录窗口失败：{error}"))
 }
 
@@ -301,7 +305,10 @@ fn browser_slots() -> &'static Semaphore {
     SLOTS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_BROWSER))
 }
 
-fn parse_web_url(value: &str) -> Option<Url> {
+/// 把一个用户输入的地址解析成可抓取的网页链接：只接受 http / https 且必须有主机名。
+///
+/// 设置页的「登录站点」也复用它，保证「能登录的站点」和「能抓取的链接」是同一套规则。
+pub(crate) fn parse_web_url(value: &str) -> Option<Url> {
     if value.chars().any(char::is_whitespace) {
         return None;
     }

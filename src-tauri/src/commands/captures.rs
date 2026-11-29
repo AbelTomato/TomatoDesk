@@ -293,8 +293,11 @@ pub fn retry_capture_enrich(
 }
 
 /// 打开可见的登录窗口，用户在窗口里自行登录；关闭窗口后自动重试一次抓取。
+///
+/// 与设置页那个入口同一条约束：**必须是 `async`**，否则 `build()` 会在 IPC 回调里
+/// 同步执行，等于在 WebView2 事件回调里再建 WebView2，直接卡死主线程。
 #[tauri::command]
-pub fn open_capture_login(
+pub async fn open_capture_login(
     app: AppHandle,
     database: State<'_, Database>,
     input: Option<serde_json::Value>,
@@ -304,6 +307,11 @@ pub fn open_capture_login(
     let url = application::captures::capture_link_url(&capture)
         .ok_or_else(|| CommandError::validation("这条随手记没有可抓取的链接"))?;
 
-    application::captures::open_login_window(database.inner().clone(), app, &capture, url)
-        .map_err(CommandError::internal)
+    let database = database.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        application::captures::open_login_window(database, app, &capture, url)
+    })
+    .await
+    .map_err(|error| CommandError::internal(format!("打开登录窗口失败：{error}")))?
+    .map_err(CommandError::internal)
 }

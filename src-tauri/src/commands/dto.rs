@@ -178,6 +178,19 @@ impl IdInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenBrowserLoginInput {
+    pub url: String,
+}
+
+impl OpenBrowserLoginInput {
+    pub(super) fn validate(mut self) -> CommandResult<Self> {
+        self.url = required_text("url", self.url, MAX_URL_LENGTH)?;
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchCapturesInput {
     pub query: String,
 }

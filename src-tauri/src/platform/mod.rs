@@ -1,4 +1,11 @@
-use std::{error::Error, path::PathBuf, sync::Mutex};
+use std::{
+    error::Error,
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 use reqwest::Url;
 use tauri::{
@@ -19,6 +26,12 @@ const FETCH_WINDOW_PREFIX: &str = "capture-fetch-";
 const LOGIN_WINDOW: &str = "capture-login";
 /// 浏览器 profile 与主窗口隔离，登录一次后所有抓取复用。
 const BROWSER_PROFILE_DIR: &str = "browser-profile";
+/// 导航没发起时 webview 停在这个地址上。
+const BLANK_PAGE: &str = "about:blank";
+/// 登录窗口的诊断日志。终端里的 stderr 实测会丢，写文件才是可靠通道。
+const LOGIN_LOG_FILE: &str = "login.log";
+/// 改诊断代码时上调，用来确认跑的确实是新二进制。
+const LOGIN_DIAG_VERSION: u32 = 4;
 
 /// 登录窗口关闭后要执行的动作。窗口可能被多次打开，用注册表而不是闭包捕获，
 /// 这样同一个窗口可以服务不同记录。
@@ -105,29 +118,84 @@ pub(crate) fn create_fetch_window<R: Runtime>(
 ///
 /// 登录只发生在用户主动点开的可见窗口里，凭据留在隔离的 browser profile 中，
 /// 不进 SQLite、也不进系统密钥链。
+///
+/// `on_closed` 为 `None` 表示只是建立会话、不关心关窗时机（设置页的「登录站点」），
+/// 此时**保留**已注册的回调——不能顶掉某条记录正在等待的自动重试。
 pub(crate) fn open_browser_login<R: Runtime>(
     app: &AppHandle<R>,
     url: &Url,
-    on_closed: impl FnOnce() + Send + 'static,
+    on_closed: Option<Box<dyn FnOnce() + Send>>,
 ) -> tauri::Result<()> {
-    if let Ok(mut slot) = LOGIN_WINDOW_CLOSED.lock() {
-        *slot = Some(Box::new(on_closed));
+    let log_dir = app.path().app_data_dir()?;
+    login_log(
+        &log_dir,
+        &format!("==== 打开登录窗口 v{LOGIN_DIAG_VERSION} url={url}"),
+    );
+
+    if let Some(on_closed) = on_closed
+        && let Ok(mut slot) = LOGIN_WINDOW_CLOSED.lock()
+    {
+        *slot = Some(on_closed);
     }
 
     // 已有窗口就导航过去，避免关掉再建导致会话页面重新加载。
     if let Some(window) = app.get_webview_window(LOGIN_WINDOW) {
-        let _ = window.navigate(url.clone());
+        login_log(&log_dir, "复用已有窗口，只做导航");
+        let navigated = window.navigate(url.clone());
+        login_log(&log_dir, &format!("复用窗口导航结果 {navigated:?}"));
         show_window(app, LOGIN_WINDOW);
         return Ok(());
     }
 
+    let profile = browser_profile_dir(app)?;
+    login_log(&log_dir, &format!("profile 目录 {}", profile.display()));
+
+    let page_log = log_dir.clone();
+    let title_log = log_dir.clone();
+    let build_log = log_dir.clone();
+    let popup_log = log_dir.clone();
     let window = WebviewWindowBuilder::new(app, LOGIN_WINDOW, WebviewUrl::External(url.clone()))
         .title("登录网站 · TomatoDesk")
         .inner_size(1000.0, 760.0)
         .min_inner_size(720.0, 520.0)
         .center()
-        .data_directory(browser_profile_dir(app)?)
-        .build()?;
+        .data_directory(profile)
+        .on_page_load(move |_window, payload| {
+            login_log(
+                &page_log,
+                &format!("页面事件 {:?} {}", payload.event(), payload.url()),
+            );
+        })
+        .on_document_title_changed(move |_window, title| {
+            login_log(&title_log, &format!("标题变为 {title}"));
+        })
+        // 第三方登录（微信 / QQ / 微博）走的是 `window.open` 弹窗。内嵌 webview 默认
+        // 不宿主新窗口，点了就是「没反应」——先记一笔地址，至少留下可查的线索。
+        // 真正宿主它需要建一个同环境的子窗口并把 opener 接上，属于另一件事。
+        .on_new_window(move |popup_url, _features| {
+            login_log(&popup_log, &format!("站点请求新窗口 {popup_url}"));
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()
+        .map_err(|error| {
+            login_log(&build_log, &format!("创建窗口失败：{error}"));
+            error
+        })?;
+    login_log(&log_dir, "窗口创建成功");
+
+    // builder 里给的初始地址实测有「窗口建好却停在 about:blank」的情况：
+    // 补一次显式导航，代价可以忽略，能覆盖初始导航没生效这一类。
+    match window.navigate(url.clone()) {
+        Ok(()) => login_log(&log_dir, "显式导航已提交"),
+        Err(error) => login_log(&log_dir, &format!("显式导航失败：{error}")),
+    }
+    // 拿不到地址说明 webview 控制器没建起来，这一条比「页面白」更接近根因。
+    match window.url() {
+        Ok(current) => login_log(&log_dir, &format!("建好后当前地址 {current}")),
+        Err(error) => login_log(&log_dir, &format!("建好后读不到地址：{error}")),
+    }
+
+    watch_login_page(window.clone(), url.clone(), log_dir);
 
     window.on_window_event(|event| {
         if !matches!(event, WindowEvent::Destroyed) {
@@ -142,6 +210,96 @@ pub(crate) fn open_browser_login<R: Runtime>(
         }
     });
     Ok(())
+}
+
+/// 自检登录窗口是否真的走到了目标页面。
+///
+/// 实测症状：窗口出现、WebView2 进程齐全、主线程也不卡，但 profile 里没有任何缓存、
+/// 也没有一条网络连接——说明导航压根没发起，用户只是盯着一块白板。
+/// 这里分两拍兜底：8 秒还空白就补一次导航，20 秒仍空白就换成能读的说明页。
+fn watch_login_page<R: Runtime>(window: WebviewWindow<R>, target: Url, log_dir: PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        match window.url() {
+            Ok(current) if current.as_str() != BLANK_PAGE => {
+                login_log(&log_dir, &format!("8 秒检查：已进入 {current}"));
+                return;
+            }
+            Ok(_) => {
+                login_log(
+                    &log_dir,
+                    &format!("8 秒检查：仍是 {BLANK_PAGE}，补一次导航"),
+                );
+                match window.navigate(target.clone()) {
+                    Ok(()) => login_log(&log_dir, "补导航已提交"),
+                    Err(error) => login_log(&log_dir, &format!("补导航失败：{error}")),
+                }
+            }
+            Err(error) => {
+                login_log(&log_dir, &format!("8 秒检查：读不到地址 {error}"));
+                return;
+            }
+        }
+
+        std::thread::sleep(Duration::from_secs(12));
+        match window.url() {
+            Ok(current) if current.as_str() == BLANK_PAGE => {
+                login_log(&log_dir, "20 秒检查：仍空白，改为显示说明页");
+                let _ = window.eval(blank_page_script(&target));
+            }
+            Ok(current) => login_log(&log_dir, &format!("20 秒检查：已进入 {current}")),
+            Err(error) => login_log(&log_dir, &format!("20 秒检查：读不到地址 {error}")),
+        }
+    });
+}
+
+/// 登录诊断日志：一行一条，带毫秒时间戳，直接 append 到应用数据目录下的 `login.log`。
+///
+/// 之所以写文件而不是只打终端：实测 `cargo run` 下窗口侧完全收不到 stderr，
+/// 唯一的线索就是这块白板，只能靠落盘把过程留下来。
+fn login_log(dir: &Path, message: &str) {
+    let stamp = chrono::Local::now().format("%H:%M:%S%.3f");
+    let line = format!("{stamp} {message}\n");
+    let _ = std::fs::create_dir_all(dir)
+        .and_then(|()| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(LOGIN_LOG_FILE))
+        })
+        .and_then(|mut file| file.write_all(line.as_bytes()));
+}
+
+/// 供命令层复用：记录一次「收到请求」，这样能区分「前端没调」和「后端没走通」。
+pub(crate) fn log_login_entry<R: Runtime>(app: &AppHandle<R>, message: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        login_log(&dir, message);
+    }
+}
+
+/// 空白窗口里的说明页。白板最糟的地方是看不出该等还是该关，这里至少把处境讲清楚。
+fn blank_page_script(target: &Url) -> String {
+    let escaped = target
+        .as_str()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>内置浏览器没能打开页面</title>\
+         <body style=\"margin:0;min-height:100vh;display:flex;align-items:center;\
+         justify-content:center;background:#fff;color:#3f3f46;\
+         font:14px/1.7 system-ui,'Microsoft YaHei',sans-serif\">\
+         <div style=\"max-width:560px;padding:32px\">\
+         <h2 style=\"margin:0 0 12px;font-size:18px;font-weight:600\">\
+         内置浏览器没能打开这个页面</h2>\
+         <p style=\"margin:0 0 10px\">窗口已经创建，但页面导航始终没有发生。\
+         这通常出在浏览器内核这一层，不是站点拒绝了访问。</p>\
+         <p style=\"margin:0 0 10px\">目标地址：<code>{escaped}</code></p>\
+         <p style=\"margin:0;color:#71717a\">请把开发控制台里以 [login] 开头的日志一并反馈。</p>\
+         </div></body>"
+    );
+    let literal = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".to_owned());
+    format!("document.open();document.write({literal});document.close();")
 }
 
 pub fn show_notification<R: Runtime>(
