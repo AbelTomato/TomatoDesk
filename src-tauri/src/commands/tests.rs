@@ -967,6 +967,10 @@ fn inbox_commands_ingest_triage_and_convert_exactly_once() {
         inbox::dismiss_inbox_message_in(&database, IdInput { id: ids[0].clone() }).unwrap();
     assert_eq!(dismissed.triage_outcome, Some(TriageOutcome::Dismissed));
     assert!(dismissed.triaged_at.is_some());
+    assert!(
+        dismissed.read_at.is_some(),
+        "dismiss implies read, so the unread badge drops"
+    );
     assert_eq!(
         inbox::count_inbox_messages_in(&database, CountInboxMessagesInput::default())
             .unwrap()
@@ -1000,8 +1004,8 @@ fn inbox_commands_ingest_triage_and_convert_exactly_once() {
             counts.dismissed,
             counts.unread
         ),
-        (3, 1, 1, 1, 3),
-        "three tabs are exclusive and add up to all; unread covers processed rows too"
+        (3, 1, 1, 1, 2),
+        "three tabs are exclusive and add up to all; dismiss clears unread too"
     );
 
     let list_tab = |tab: &str| {

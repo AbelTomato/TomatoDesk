@@ -1293,6 +1293,39 @@ fn inbox_message(external_id: &str, title: &str, updated_at: &str) -> NewInboxMe
     }
 }
 
+/// 忽略隐含已读，远端也要收到「已读」意图；撤销要把它从队列里撤掉。
+#[test]
+fn dismissing_a_github_message_queues_the_remote_read_and_undo_cancels_it() {
+    let db = Database::in_memory().unwrap();
+    let github = db.inbox_sources().ensure_github().unwrap();
+    let message = db
+        .inbox_messages()
+        .ingest(NewInboxMessage {
+            source_id: github.id.clone(),
+            ..inbox_message("9001", "被提及", "2026-11-26T01:00:00.000Z")
+        })
+        .unwrap()
+        .message;
+
+    crate::application::inbox::apply_action(&db, InboxAction::Dismiss, &only(&message.id)).unwrap();
+    let queued = db
+        .inbox_read_back()
+        .due("2100-01-01T00:00:00.000Z", 10)
+        .unwrap();
+    assert_eq!(queued.len(), 1, "dismiss enqueues the remote read");
+    assert_eq!(queued[0].message_id, message.id);
+
+    crate::application::inbox::undo_action(&db, InboxAction::Dismiss, &only(&message.id), &[])
+        .unwrap();
+    assert!(
+        db.inbox_read_back()
+            .due("2100-01-01T00:00:00.000Z", 10)
+            .unwrap()
+            .is_empty(),
+        "undoing a dismiss cancels the queued read"
+    );
+}
+
 #[test]
 fn inbox_repository_dedupes_messages_and_converts_once() {
     let db = Database::in_memory().unwrap();
@@ -1379,6 +1412,10 @@ fn inbox_repository_dedupes_messages_and_converts_once() {
         .message;
     let dismissed = messages.dismiss(&dismissed.id).unwrap().unwrap();
     assert_eq!(dismissed.triage_outcome, Some(TriageOutcome::Dismissed));
+    assert!(
+        dismissed.read_at.is_some(),
+        "dismiss marks the message read so it stops counting as unread"
+    );
 
     let counts = messages.counts(None, None).unwrap();
     assert_eq!(
@@ -1444,8 +1481,8 @@ fn inbox_scope_splits_the_tabs_and_counts_add_up() {
     let all = messages.counts(None, None).unwrap();
     assert_eq!(
         (all.all, all.pending, all.task, all.dismissed, all.unread),
-        (4, 2, 1, 1, 3),
-        "the three outcome buckets add up to all; unread covers processed rows"
+        (4, 2, 1, 1, 2),
+        "the three outcome buckets add up to all; dismiss and read both clear unread"
     );
 
     let manual_only = messages.counts(Some(&manual.id), None).unwrap();
@@ -1457,7 +1494,7 @@ fn inbox_scope_splits_the_tabs_and_counts_add_up() {
             manual_only.dismissed,
             manual_only.unread
         ),
-        (3, 1, 1, 1, 2),
+        (3, 1, 1, 1, 1),
         "counts follow the source filter"
     );
 
@@ -1513,8 +1550,8 @@ fn inbox_scope_splits_the_tabs_and_counts_add_up() {
     });
     assert_eq!(
         ids(&unread),
-        vec![converted.id.clone(), dismissed.id.clone()],
-        "unread is orthogonal to the status axis"
+        vec![converted.id.clone()],
+        "dismiss implies read; only the converted-but-unread message is left"
     );
 
     let everything = page(InboxScope {
@@ -2296,11 +2333,16 @@ fn applying_a_rule_marks_the_message_and_counts_one_hit() {
     assert!(repeat.applied_ids.is_empty());
     assert_eq!(rules.get(&rule.id).unwrap().unwrap().hit_count, 1);
 
-    // 撤销回到待处理，「规则」标记一并清掉；再人工忽略不会留下旧标记。
+    // 撤销回到待处理，「规则」标记一并清掉；忽略时写的已读也一并回退。
     messages
         .undo_action(InboxAction::Dismiss, &only(&message.id), &[])
         .unwrap();
-    assert_eq!(messages.get(&message.id).unwrap().unwrap().triage_by, None);
+    let undone = messages.get(&message.id).unwrap().unwrap();
+    assert_eq!(undone.triage_by, None);
+    assert!(
+        undone.read_at.is_none(),
+        "undoing a dismiss returns the message to unread"
+    );
     messages.dismiss(&message.id).unwrap();
     assert_eq!(messages.get(&message.id).unwrap().unwrap().triage_by, None);
 

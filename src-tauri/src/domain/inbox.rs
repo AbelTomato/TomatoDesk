@@ -173,13 +173,15 @@ impl InboxAction {
         }
     }
 
-    /// 撤销这个动作要执行的动作。忽略与转待办靠清字段回到待处理，没有对应的反向动作；
+    /// 撤销这个动作要执行的动作。忽略与转待办靠清字段回到待处理，没有对应的反向写法；
+    /// 但忽略隐含已读，撤销时要把已读回写队列一起撤掉，所以映射到未读。
     /// 未读与已读互为反向，撤销时也要把已读回写队列跟着改回来。
     pub fn reversed(self) -> Option<Self> {
         match self {
             Self::Read => Some(Self::Unread),
             Self::Unread => Some(Self::Read),
-            Self::Dismiss | Self::Task => None,
+            Self::Dismiss => Some(Self::Unread),
+            Self::Task => None,
         }
     }
 }

@@ -378,13 +378,16 @@ fn apply_in(
                 )?;
                 record(&mut result, id, changed > 0);
             }
+            // 忽略隐含已读：消息移出待处理，不该继续占着未读数。
+            // `COALESCE` 保留原有的已读时间，撤销时再统一清回未读。
             InboxAction::Dismiss => {
                 let changed = connection.execute(
                     "UPDATE inbox_messages
                      SET triaged_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                          triage_outcome = 'dismissed',
                          triage_ref_id = NULL,
-                         triage_by = NULL
+                         triage_by = NULL,
+                         read_at = COALESCE(read_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                      WHERE id = ?1 AND triaged_at IS NULL",
                     [id],
                 )?;
@@ -450,10 +453,11 @@ fn undo_in(
                 [id],
             )?,
             // 清三个字段才算回到待处理；`triage_outcome` 的条件保证只撤销同一种结果。
+            // 忽略时顺带写了 `read_at`，撤销要把它一并清掉，否则消息回到待处理却仍算已读。
             InboxAction::Dismiss => connection.execute(
                 "UPDATE inbox_messages
                  SET triaged_at = NULL, triage_outcome = NULL, triage_ref_id = NULL,
-                     triage_by = NULL
+                     triage_by = NULL, read_at = NULL
                  WHERE id = ?1 AND triage_outcome = 'dismissed'",
                 [id],
             )?,

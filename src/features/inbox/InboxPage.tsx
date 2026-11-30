@@ -144,6 +144,8 @@ function InboxPage({
   const requestId = useRef(0);
   const sampleIndex = useRef(0);
   const appliedInitial = useRef(false);
+  /** 选中项消失前的位置：忽略或删除后落到原位置的下一条，而不是弹回列表顶部。 */
+  const lastSelection = useRef<{ index: number }>({ index: 0 });
 
   /**
    * 计数只随来源与分类变化，不随 Tab 与未读变化：
@@ -347,12 +349,21 @@ function InboxPage({
       messages.some((message) => message.id === initialMessageId)
     ) {
       appliedInitial.current = true;
+      lastSelection.current = {
+        index: messages.findIndex((message) => message.id === initialMessageId),
+      };
       setSelectedId(initialMessageId);
       return;
     }
-    if (!messages.some((message) => message.id === selectedId)) {
-      setSelectedId(messages[0].id);
+    const index = messages.findIndex((message) => message.id === selectedId);
+    if (index >= 0) {
+      lastSelection.current = { index };
+      return;
     }
+    // 选中项不在列表里：它被处理掉了（忽略、删除或不再符合筛选）。
+    // 落到它原来的位置，也就是原来的下一条；越界则退到最后一条。
+    const next = messages[Math.min(lastSelection.current.index, messages.length - 1)];
+    setSelectedId(next.id);
   }, [initialMessageId, messages, selectedId]);
 
   const selectedMessage = messages.find((message) => message.id === selectedId) ?? null;
@@ -492,8 +503,10 @@ function InboxPage({
             case "unread":
               return { ...message, readAt: null };
             case "dismiss":
+              // 忽略隐含已读，和后端保持一致，避免计数刷新前列表还显示未读点。
               return {
                 ...message,
+                readAt: message.readAt ?? now,
                 triagedAt: now,
                 triageOutcome: "dismissed" as const,
                 triageRefId: null,

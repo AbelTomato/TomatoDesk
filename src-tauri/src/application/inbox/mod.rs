@@ -161,11 +161,11 @@ pub(crate) fn to_task(database: &Database, id: &str) -> DbResult<Task> {
         .ok_or(DbError::NotFound("task"))
 }
 
-/// 只对真正变了的消息动队列：`read` 入队（GitHub 或邮件，按来源分派），
+/// 只对真正变了的消息动队列：`read` 与 `dismiss` 入队（忽略隐含已读，远端也要静下来），
 /// `unread` 撤销还没写出去的意图。
 fn sync_read_back(database: &Database, action: InboxAction, ids: &[String]) -> DbResult<()> {
     match action {
-        InboxAction::Read => {
+        InboxAction::Read | InboxAction::Dismiss => {
             for id in ids {
                 if let Some(message) = database.inbox_messages().get(id)? {
                     read_back::enqueue(database, &message)?;
@@ -177,7 +177,7 @@ fn sync_read_back(database: &Database, action: InboxAction, ids: &[String]) -> D
                 read_back::cancel(database, id)?;
             }
         }
-        InboxAction::Dismiss | InboxAction::Task => {}
+        InboxAction::Task => {}
     }
     Ok(())
 }
