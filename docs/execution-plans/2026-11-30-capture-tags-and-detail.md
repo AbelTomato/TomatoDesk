@@ -1,6 +1,6 @@
 # 实施计划：随手记详情页、删除、标签体系与收件箱已读修正
 
-- 状态：阶段 0–5 已完成（阶段 5 仅前端，未实机验收）
+- 状态：阶段 0–5 已完成并随 v0.9.1 发布（未实机验收）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -132,7 +132,7 @@
 - [x] 随手记可删除、可多选批量归档与删除，删除后选中落到相邻项。
 - [x] 详情页可改标题、备注、摘要（及笔记类正文），显式保存，脏状态有拦截。
 - [x] 标签可按多选 AND 筛选，列表行可见标签，标签页可重命名 / 合并 / 删除（未实机验收）。
-- [ ] 开发日志与 `docs/releases` 记录本次变更。
+- [x] 开发日志与 `docs/releases` 记录本次变更（`docs/releases/v0.9.1.md`，随标签 `v0.9.1` 发布）。
 
 ## 进度记录
 
@@ -163,3 +163,4 @@
   - 实现偏离：`renameTag` / `mergeTags` / `deleteTag` 在 preview 模式接了一份就地 mock（`fixtures.tagCountsFor` 等），与阶段 4「写命令不接 mock」不同——标签页的主交互就是这三个操作，不接就走查不了；改名后 `captures[].tags` 与 `captureTags` 一并更新，计数现算。
   - 验证：`tsc --noEmit`、`lint`、`check:design`、`format:check`、`test`（39 项，新增 8 项标签工具用例）、`build` 均通过。构建仍有 chunk > 500 kB 的既有提示。
   - 注意：未实机走查卡片展开、改名撞名合并、删除后计数；无客户端验收，代码未提交。
+- 2026-11-30 15:58：v0.9.1 已发布。发布说明 `docs/releases/v0.9.1.md` 按 v0.9.0 结构写好并逐条对照代码校对；版本号四个文件（`package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）对齐 0.9.1，标签 `v0.9.1` 指向 `d590522`，Release workflow 成功（18m 44s），产物与 `latest.json` 已校验。分支 `feat/capture-tags-detail` 合并后删除。完成标准里「开发日志与 `docs/releases` 记录」已勾选；「忽略后未读数立即减少」仍需实机验收。
