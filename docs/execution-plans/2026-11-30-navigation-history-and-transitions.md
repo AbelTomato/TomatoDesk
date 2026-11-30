@@ -1,6 +1,6 @@
 # 实施计划：导航历史、固定顶栏与页面转场
 
-- 状态：进行中（阶段 1–3 完成，阶段 4–5 未开工）
+- 状态：进行中（阶段 1–4 完成，阶段 5 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -146,12 +146,12 @@
 
 ### 阶段 4：转场
 
-20. [ ] 在 `src/styles/index.css` 增加动画时长与曲线 token，供 Tailwind 与手写 class 共用。
-21. [ ] 覆盖层进入动画按 D6 参数实现；底层保持静止。
-22. [ ] 视图切换：内容区以 `key={route kind + view}` 挂载并播放 160ms 淡入上移。
-23. [ ] 内容替换：`CapturePane` 换条目、`Tabs` 换分组时加 120ms 淡入。
-24. [ ] 全局补 `@media (prefers-reduced-motion: reduce)`，把动画与过渡时长压到 0。
-25. [ ] 动画 commit 独立提交，便于单独回滚。
+20. [x] 在 `src/styles/index.css` 增加动画时长与曲线 token，供 Tailwind 与手写 class 共用。
+21. [x] 覆盖层进入动画按 D6 参数实现；底层保持静止。
+22. [x] 视图切换：内容区以 `key={route kind + view}` 挂载并播放 160ms 淡入上移。
+23. [x] 内容替换：`CapturePane` 换条目、`Tabs` 换分组时加 120ms 淡入。
+24. [x] 全局补 `@media (prefers-reduced-motion: reduce)`，把动画与过渡时长压到 0。
+25. [x] 动画 commit 独立提交，便于单独回滚。
 
 ### 阶段 5：确认弹层
 
@@ -213,7 +213,7 @@
 - [x] 从详情返回列表，滚动位置、筛选与分页进度均保留。
 - [x] 详情页内无任何返回或保存按钮，全部由顶栏承载。
 - [x] 未保存修改在后退时被拦截，取消后停留原地。
-- [ ] 三类转场按 D6 参数生效，`prefers-reduced-motion` 下可关闭。
+- [x] 三类转场按 D6 参数生效，`prefers-reduced-motion` 下可关闭。
 - [ ] `window.confirm` 在 `src/` 中不再出现。
 - [ ] 门禁命令全绿，手工清单 10 条通过。
 - [ ] 开发日志与本文档进度记录同步。
@@ -228,4 +228,6 @@
 - 2026-11-30 22:00：阶段 2（导航栈）完成。`navigation.ts` 放 `Route` / reducer / `sameRoute` / `viewOf` / `routeLabel` / `parseInitialNavigation`（纯函数，无 React）；`useNavigation.ts` 只放上下文与 hook，`NavigationProvider.tsx` 只放组件——分开是为了让 react-refresh 不退化成整页刷新（同工具栏那两个文件的处理）。reducer 的 `push` 对相同路由直接返回原 state，连点不叠层；历史中间 `push` 截断后面的前进条目，与浏览器一致。`jumpTo(index)` 只允许往上退，供面包屑使用，同样过守卫；`reset` 预留。`AppShell` 删掉四个 `useState`，`navigate` → `replace`，`openRepo` / `openThread` / `openRepoThread` / `openInboxMessage` → `push`，`RepoDetail` 的 `onBack` 直接接 `back`。`CapturesPage` 的 `detailOpen` / `selectedId` 拆成「路由里的 `captureId`」与「最近一次选中的 `selectedId`」：路由是 `capture` 且能查到就用它，查不到退回 `selectedId`，删除或归档后由页面主动 `back`。`RepoDetail` 的 `openThreadId` 改为外部传入的 `openThreadId` 属性，`setOpenThreadId` 全部换 `onOpenThread` / `onBack`。`CaptureDetailPage` 用 `useNavigationGuard` 注册「保存中拦下 / 脏草稿弹确认」，`requestBack` 简化为 `back()`。新增 `navigation.test.ts` 覆盖 push 截断、replace 不加深栈、边界 back/forward、相同路由去重、深链接层级展开。
 - 2026-11-30 22:00：阶段 2 验证——`tsc` / `eslint` / `vitest`（57，8 个文件）/ `prettier` / `check:design` / `vite build` 全绿。用 DevTools 协议驱动无头 Chrome 跑 27 项导航走查，全通过：首屏箭头双禁用、进详情后可后退、URL 不随导航改变、后退回列表后前进回到详情、脏状态后退弹确认且取消后原地不动、详情页直接切侧边栏只压一层（`[随记, 搜索]`）、后退一次即回随记列表、仓库 → 仓库详情 → 线程两级面包屑且线程为覆盖层、后退回仓库 tab 仍停在 Pull Requests、收件箱深链接展开成两层且可逐层退回、深链接进入时栈深为 1。另截 820×700 窄屏确认侧边栏折成宫格后顶栏面包屑不裁切。**说明**：走查跑在 `?preview` 假数据上，真实 Tauri 数据未过；`window.confirm` 仍是原生弹层（阶段 5 换）。
 - 2026-11-30 22:20：阶段 3（覆盖层 + 保存上移）完成。`useToolbar.ts` 从单槽改成注册表，拆成两个上下文：页面订阅的注册接口（稳定引用）与 `TopBar` 订阅的内容，避免「页面重渲染 → 重新注册 → 内容变化 → 页面再渲染」这个环；`Crumb` 新增 `actions` 与 `layer`，六个既有视图页的调用点一行未改。覆盖层用 `layer: 1`，宿主列表页在计数刷新时重新注册也顶不掉它——这是单槽方案做不到的（单槽下详情关闭时清空会把父页的标题一起抹掉）。`TopBar` 去掉没人传的 `actions` 属性，改从面包屑读。`CapturesPage` 外层 `relative`，底层两栏加一层 `inert` + `aria-hidden` 包住，详情作为 `absolute inset-0 z-10 bg-background` 覆盖；`key` 仍是 `openCapture.id`，`selectAllLoaded` 在覆盖层打开时直接返回。`CaptureDetailPage` 删掉「返回列表」「放弃 / 保存」与正文里的 `h2`（标题交给顶栏），页内 header 只留类型、更新时间与「打开原链接」；`discard` 改 `useCallback`、`save` 经 ref 转发，`toolbarActions` 用 `useMemo` 只随 `dirty / saving / bodyLoading` 重建。`Esc` 仍走 `requestBack` → `back()`，与顶栏后退同一条路径。
+- 2026-11-30 22:30：阶段 4（转场）完成。`index.css` 在 `:root` 加三档时长与两条曲线（`--motion-duration-layer|view|content`、`--motion-ease-layer|view`），`@theme inline` 映射成 `--animate-layer-in|view-in|content-in`，关键帧 `layer-in` / `view-in` / `content-in` 定义在 `@theme` 之外以免被裁剪；`@layer base` 末尾补 `prefers-reduced-motion: reduce`，动画与过渡统一压到 `0.01ms`（保留结束态与 `animationend`，不使用 `animation: none`）。覆盖层（随记详情、仓库线程）加 `animate-layer-in`，底层不动。视图切换的 key 只取 `view`（`viewOf(route)`）而未按计划写成 `route kind + view`：进详情时 `kind` 会变，若一起进 key 会把刚保住的列表卸载掉，与 D3 冲突。内容替换用 120ms 纯淡入：`CapturePane` 的 `article` 以 `capture.id` 为 key，随记 / 待办 / 收件箱的列表行容器以筛选条件为 key（不含搜索词与分页游标，输入与翻页不重播），`RepoDetail` 的 tab 面板包一层 `key={tab}` 的 `flex min-h-0 flex-1 flex-col` 容器。
+- 2026-11-30 22:30：阶段 4 验证——`tsc` / `eslint`（0 warning）/ `vitest`（57）/ `prettier` / `check:design` / `vite build` 全绿，产物 CSS 含三个 `animate-*` 类与三个 `@keyframes`、`prefers-reduced-motion` 块。无头 Chrome（DevTools 协议，`?preview` 假数据，1440×900）跑 8 项转场走查全通过：首屏视图容器 `view-in` 160ms `ease-out`；侧边栏切换后视图节点重建且动画在播；待办换 tab 行容器重建并 120ms 淡入；随记换条目 `article` 重建并 120ms 淡入；随记详情覆盖层 200ms `cubic-bezier(0.32,0.72,0,1)` 位移淡入且底层列表仍是原节点、仍带 `inert`；仓库线程覆盖层同参数；`prefers-reduced-motion: reduce` 下时长降为 `1e-05s`。另截六张图走查布局：仓库概览 / Pull Requests / 线程覆盖层、随记覆盖层、待办「已完成」、收件箱，均无塌陷与错位。**发现但未处理**：`RepoDetail.tsx` 的「← 仓库列表」与 `ThreadDetailPage` 的「← 仓库名」两处页内返回仍在（D4 要求删除），归入阶段 5 一起收口。
 - 2026-11-30 22:20：阶段 3 验证——`tsc` / `eslint`（0 warning）/ `vitest`（57）/ `prettier` / `check:design` / `vite build` 全绿。无头 Chrome 走查 18 项全通过：进详情后列表是**同一个 DOM 节点**且 `scrollTop` 保持、底层带 `inert` + `aria-hidden`、页内已无「返回列表」、顶栏面包屑为「随记 / 标题」、改标题后顶栏出现「放弃 / 保存」、覆盖层下 `Ctrl+A` 不产生批量选中、脏状态 `Esc` 弹确认且取消后留在原地、确认后回列表且滚动位置与节点不变、返回后 `inert` 解除、顶栏恢复「随记 未归档 1214 / 共 1284」、前进按钮可用、顶栏后退在干净状态下直接回列表、820×700 下覆盖层正好铺满内容区（顶栏仍可见）、窄屏长标题不撑破 40px 单行。另验证列表行点击仍切换概览、覆盖层里只有详情自己的 `article`。**未验证**：详情内删除后回列表（`?preview` 没 mock `delete_captures`，点击后只报错，无法在浏览器里走完）；真实 Tauri 数据与阶段 4 的转场未开始。
