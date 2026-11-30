@@ -47,6 +47,23 @@ export type NavigationAction =
   | { type: "jump"; index: number }
   | { type: "reset"; route: Route };
 
+/**
+ * 离场守卫：回答「现在能不能走」。返回 `false`（或 resolve 成 `false`）就拦下这次移动。
+ * 异步的那一半是给自绘确认弹层留的——弹层要等用户点完才知道答案。
+ */
+export type NavigationGuard = () => boolean | Promise<boolean>;
+
+/**
+ * 依次跑守卫，串行等待：前一个弹层没回答完就不该弹第二个。
+ * 任一返回 `false` 立即中止，后面的守卫看不到这次移动。
+ */
+export async function runNavGuards(guards: Iterable<NavigationGuard>): Promise<boolean> {
+  for (const guard of guards) {
+    if (!(await guard())) return false;
+  }
+  return true;
+}
+
 export function sameRoute(a: Route, b: Route): boolean {
   switch (a.kind) {
     case "view":

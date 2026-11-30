@@ -4,6 +4,7 @@ import {
   navigationReducer,
   parseInitialNavigation,
   routeLabel,
+  runNavGuards,
   sameRoute,
   viewOf,
   type NavigationState,
@@ -156,5 +157,62 @@ describe("parseInitialNavigation", () => {
   it("标签筛选只作为随记子栏初值", () => {
     expect(parseInitialNavigation("?view=captures&tag=tag-1").initialTagIds).toEqual(["tag-1"]);
     expect(parseInitialNavigation("?view=tasks&tag=tag-1").initialTagIds).toEqual([]);
+  });
+});
+
+describe("runNavGuards", () => {
+  it("全部通过才允许移动", async () => {
+    const calls: string[] = [];
+    const allowed = await runNavGuards([
+      () => {
+        calls.push("a");
+        return true;
+      },
+      async () => {
+        calls.push("b");
+        return true;
+      },
+    ]);
+    expect(allowed).toBe(true);
+    expect(calls).toEqual(["a", "b"]);
+  });
+
+  it("任一拦下就中止，后面的守卫不再跑", async () => {
+    const calls: string[] = [];
+    const allowed = await runNavGuards([
+      async () => {
+        calls.push("a");
+        return false;
+      },
+      () => {
+        calls.push("b");
+        return true;
+      },
+    ]);
+    expect(allowed).toBe(false);
+    expect(calls).toEqual(["a"]);
+  });
+
+  it("异步守卫串行：前一个没 resolve 前不跑下一个", async () => {
+    const calls: string[] = [];
+    let release: ((value: boolean) => void) | null = null;
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    const pendingRun = runNavGuards([
+      () => {
+        calls.push("a");
+        return gate;
+      },
+      () => {
+        calls.push("b");
+        return true;
+      },
+    ]);
+    await Promise.resolve();
+    expect(calls).toEqual(["a"]);
+    release!(true);
+    expect(await pendingRun).toBe(true);
+    expect(calls).toEqual(["a", "b"]);
   });
 });

@@ -16,9 +16,6 @@ const COMMENT_PAGE_SIZE = 50;
 
 interface ThreadDetailPageProps {
   threadId: string;
-  /** 面包屑上的仓库名；拿不到时退回「返回列表」。 */
-  repoLabel: string | null;
-  onBack: () => void;
 }
 
 /** 元信息表：PR 比 Issue 多一行「合并」。 */
@@ -52,7 +49,7 @@ function MetaList({ thread }: { thread: ThreadDetail }) {
  * PR / Issue 的完整详情页。
  * 右侧概览面板只放摘要与关键元信息，正文、变更规模与全部时间点在这里展开。
  */
-function ThreadDetailPage({ threadId, repoLabel, onBack }: ThreadDetailPageProps) {
+function ThreadDetailPage({ threadId }: ThreadDetailPageProps) {
   const [thread, setThread] = useState<ThreadDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -124,13 +121,7 @@ function ThreadDetailPage({ threadId, repoLabel, onBack }: ThreadDetailPageProps
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <header className="flex shrink-0 items-center gap-3 border-b border-border px-5 py-2 sm:px-7">
-        <button
-          className="font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-          type="button"
-          onClick={onBack}
-        >
-          ← {repoLabel ?? "返回列表"}
-        </button>
+        {/* 返回只走顶栏；这一行只留编号与时间点。 */}
         {thread ? (
           <span className="ml-auto font-mono text-xs text-muted-foreground">
             {threadHeadline(thread)}

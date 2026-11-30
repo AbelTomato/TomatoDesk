@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   ListItem,
   ListItemMeta,
   ListItemTitle,
@@ -40,7 +41,7 @@ import { notifyInboxChanged, notifyTasksChanged } from "../../lib/events";
 import { formatRelative } from "../../lib/format";
 import { openExternal } from "../../lib/openExternal";
 import { nextAfterRemoval } from "../../lib/selection";
-import BulkActionBar, { ConfirmDialog } from "./BulkActionBar";
+import BulkActionBar from "./BulkActionBar";
 import InboxMessageDetail from "./InboxMessageDetail";
 import {
   emptySelection,

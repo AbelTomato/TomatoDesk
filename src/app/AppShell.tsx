@@ -24,6 +24,7 @@ import {
 } from "../lib/api";
 import { appEnvironment } from "../lib/env";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
+import { ConfirmProvider } from "./ConfirmProvider";
 import { parseInitialNavigation, viewOf, type View } from "./navigation";
 import { NavigationProvider } from "./NavigationProvider";
 import { ToolbarProvider } from "./toolbar";
@@ -58,13 +59,16 @@ function AppShell() {
   const [initial] = useState(() => parseInitialNavigation(window.location.search));
   return (
     <NavigationProvider initial={initial.state}>
-      <Shell initialTagIds={initial.initialTagIds} />
+      {/* 确认弹层放在导航栈里面：守卫的 `await confirm(...)` 需要它就在上层，且不受页面卸载影响。 */}
+      <ConfirmProvider>
+        <Shell initialTagIds={initial.initialTagIds} />
+      </ConfirmProvider>
     </NavigationProvider>
   );
 }
 
 function Shell({ initialTagIds }: { initialTagIds: string[] }) {
-  const { route, push, replace, back } = useNavigation();
+  const { route, push, replace } = useNavigation();
   const view = viewOf(route);
   const repoId =
     route.kind === "repo" ? route.repoId : route.kind === "thread" ? route.repoId : null;
@@ -231,12 +235,7 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
             {view === "captures" ? <CapturesPage initialTagIds={initialTagIds} /> : null}
             {view === "repos" ? (
               repoId ? (
-                <RepoDetail
-                  repoId={repoId}
-                  openThreadId={threadId}
-                  onOpenThread={openRepoThread}
-                  onBack={back}
-                />
+                <RepoDetail repoId={repoId} openThreadId={threadId} onOpenThread={openRepoThread} />
               ) : (
                 <ReposPage onOpenRepo={openRepo} onOpenSettings={() => navigate("settings")} />
               )

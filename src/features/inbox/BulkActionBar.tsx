@@ -1,5 +1,3 @@
-import type { ReactNode } from "react";
-
 import { Button, Panel } from "../../components/ui";
 import type { InboxAction } from "../../lib/api";
 import { actionLabels } from "./shared";
@@ -72,57 +70,6 @@ function BulkActionBar({
         <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
           取消
         </Button>
-      </Panel>
-    </div>
-  );
-}
-
-interface ConfirmDialogProps {
-  title: string;
-  description: string;
-  /** 需要逐条列出时给前几条，长清单只列开头。 */
-  details?: string[];
-  confirmLabel: string;
-  busy?: boolean;
-  children?: ReactNode;
-  onConfirm: () => void;
-  onCancel: () => void;
-}
-
-/** 覆盖层确认框：只用于「说清楚后果」的两处——批量转待办、条数变了。 */
-export function ConfirmDialog({
-  title,
-  description,
-  details,
-  confirmLabel,
-  busy = false,
-  children,
-  onConfirm,
-  onCancel,
-}: ConfirmDialogProps) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 px-6">
-      <Panel blur inset="lg" className="w-full max-w-md" role="dialog" aria-modal="true">
-        <h2 className="text-base font-bold tracking-tight">{title}</h2>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">{description}</p>
-        {details && details.length > 0 ? (
-          <ul className="mt-3 space-y-1 border-l-2 border-border pl-3">
-            {details.map((detail) => (
-              <li key={detail} className="text-sm break-words">
-                {detail}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {children}
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
-            取消
-          </Button>
-          <Button size="sm" disabled={busy} onClick={onConfirm}>
-            {confirmLabel}
-          </Button>
-        </div>
       </Panel>
     </div>
   );

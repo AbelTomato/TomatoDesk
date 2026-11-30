@@ -1,6 +1,7 @@
 export { Badge, type BadgeTone } from "./Badge";
 export { Button, type ButtonSize, type ButtonVariant } from "./Button";
 export { cn } from "./cn";
+export { ConfirmDialog, type ConfirmTone } from "./ConfirmDialog";
 export { IconButton } from "./IconButton";
 export { Input, Textarea } from "./Input";
 export { ListItem, ListItemMeta, ListItemTitle } from "./ListItem";

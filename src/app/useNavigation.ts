@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { NavigationState, Route } from "./navigation";
+import type { NavigationGuard, NavigationState, Route } from "./navigation";
 
 export interface NavigationApi {
   state: NavigationState;
@@ -18,8 +18,8 @@ export interface NavigationApi {
   /** 面包屑跳转：只用来往上退，同样过守卫。 */
   jumpTo: (index: number) => void;
   reset: (route: Route) => void;
-  /** 页面注册「能不能离开」的同步守卫，返回取消注册的函数。 */
-  registerGuard: (guard: () => boolean) => () => void;
+  /** 页面注册「能不能离开」的守卫（可异步），返回取消注册的函数。 */
+  registerGuard: (guard: NavigationGuard) => () => void;
 }
 
 /**

@@ -786,13 +786,11 @@ function RepoDetail({
   repoId,
   openThreadId,
   onOpenThread,
-  onBack,
 }: {
   repoId: string;
   /** 非空时线程详情作为覆盖层压在上面，下面的列表与筛选原地保留。由导航栈决定。 */
   openThreadId: string | null;
   onOpenThread: (threadId: string) => void;
-  onBack: () => void;
 }) {
   const [repo, setRepo] = useState<RepoDetailData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -880,28 +878,20 @@ function RepoDetail({
     [repo],
   );
 
-  const repoLabel = repo ? `${repo.owner}/${repo.name}` : null;
-
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* 详情页覆盖在上面时，底层只保留观感，键盘焦点一并挡住。 */}
       <div className="flex min-h-0 flex-1 flex-col" inert={openThreadId !== null}>
+        {/* 返回只走顶栏：页内不再放「← 仓库列表」。 */}
         <header className="px-5 pt-3 sm:px-7">
-          <button
-            className="font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-            type="button"
-            onClick={onBack}
-          >
-            ← 仓库列表
-          </button>
           {loading ? (
-            <div className="mt-3 space-y-2 pb-4" role="status" aria-label="正在加载仓库">
+            <div className="space-y-2 pb-4" role="status" aria-label="正在加载仓库">
               <div className="h-5 w-1/3 animate-pulse rounded bg-muted" />
               <div className="h-3 w-2/3 animate-pulse rounded bg-muted/70" />
             </div>
           ) : repo ? (
             <>
-              <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h2 className="text-lg font-bold tracking-tight break-words">
                     <span className="text-muted-foreground">{repo.owner}/</span>
@@ -992,7 +982,7 @@ function RepoDetail({
 
       {openThreadId ? (
         <div className="absolute inset-0 z-10 flex flex-col animate-layer-in">
-          <ThreadDetailPage threadId={openThreadId} repoLabel={repoLabel} onBack={onBack} />
+          <ThreadDetailPage threadId={openThreadId} />
         </div>
       ) : null}
     </div>

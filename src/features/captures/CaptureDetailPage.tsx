@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Input, Textarea } from "../../components/ui";
 import Markdown from "../../components/markdown/Markdown";
+import { useConfirm } from "../../app/confirm";
 import { useNavigation } from "../../app/useNavigation";
 import { useNavigationGuard } from "../../app/useNavigationGuard";
 import { useToolbarSlot } from "../../app/useToolbar";
@@ -104,6 +105,7 @@ function CaptureDetailPage({
   }, [dirty]);
 
   const { back } = useNavigation();
+  const confirm = useConfirm();
 
   const requestBack = useCallback(() => {
     back();
@@ -111,13 +113,19 @@ function CaptureDetailPage({
 
   /**
    * 后退 / 前进 / 面包屑都会先落到这里：保存中直接拦下，草稿有改动先问一句。
-   * 守卫同步返回，取消时栈不动，详情与草稿都留在原地。
+   * 守卫可以异步——弹层要点完才回答，取消时栈不动，详情与草稿都留在原地。
    */
-  useNavigationGuard(() => {
+  useNavigationGuard(async () => {
     if (saving) return false;
     setConfirmingDelete(false);
-    if (dirty && !window.confirm("有未保存的修改。放弃修改并离开详情吗？")) return false;
-    return true;
+    if (!dirty) return true;
+    return confirm({
+      title: "放弃未保存的修改？",
+      description: "标题、摘要、备注或正文有改动还没保存，离开详情后这些修改会丢失。",
+      confirmLabel: "放弃并离开",
+      cancelLabel: "继续编辑",
+      tone: "destructive",
+    });
   });
 
   const save = useCallback(async () => {
@@ -133,10 +141,13 @@ function CaptureDetailPage({
         normalize(latest.title) !== normalize(baseline.title) ||
         normalize(latest.summary) !== normalize(baseline.summary)
       ) {
-        const confirmed = window.confirm(
-          "这条随记的标题或摘要在后台更新过，保存会用当前编辑覆盖它。继续吗？",
-        );
-        if (!confirmed) return;
+        const overwrite = await confirm({
+          title: "后台更新过这条随记",
+          description: "标题或摘要已经在后台被更新，保存会用当前编辑覆盖它。",
+          confirmLabel: "覆盖保存",
+          cancelLabel: "取消保存",
+        });
+        if (!overwrite) return;
       }
       const bodyValue = capture.kind === "note" ? draft.body : (latest.body ?? "");
       const updated = await updateCapture({
@@ -160,7 +171,7 @@ function CaptureDetailPage({
     } finally {
       setSaving(false);
     }
-  }, [bodyLoading, capture.id, capture.kind, dirty, draft, onSaved, saving, updateBody]);
+  }, [bodyLoading, capture.id, capture.kind, confirm, dirty, draft, onSaved, saving, updateBody]);
 
   const discard = useCallback(() => {
     setDraft(baselineRef.current.values);
