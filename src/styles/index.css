@@ -57,6 +57,17 @@
   --ring: oklch(0.556 0 0);
 
   --radius: 0.625rem;
+
+  /*
+   * 动效：三个场景共用一套时长与曲线，层级越深越慢。
+   * 只做进入，不做退出——退出动画要延迟卸载，200ms 内连点与守卫会打起来。
+   * `prefers-reduced-motion` 下统一压到 0.01ms（见文件末尾）。
+   */
+  --motion-duration-layer: 200ms;
+  --motion-duration-view: 160ms;
+  --motion-duration-content: 120ms;
+  --motion-ease-layer: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-view: ease-out;
 }
 
 @media (prefers-color-scheme: light) {
@@ -127,8 +138,47 @@
   --radius-xl: calc(var(--radius) * 1.4);
   --radius-2xl: calc(var(--radius) * 1.8);
 
+  --ease-layer: var(--motion-ease-layer);
+  --ease-view: var(--motion-ease-view);
+
+  --animate-layer-in: layer-in var(--motion-duration-layer) var(--motion-ease-layer) both;
+  --animate-view-in: view-in var(--motion-duration-view) var(--motion-ease-view) both;
+  --animate-content-in: content-in var(--motion-duration-content) var(--motion-ease-view) both;
+
   --breakpoint-xs: 30rem;
   --spacing-panel: 22rem;
+}
+
+/* 转场关键帧定义在 @theme 之外，避免被按使用情况裁剪；类名走下面的 animate-* token。 */
+@keyframes layer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes content-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @layer components {
@@ -389,5 +439,21 @@
 
   :focus-visible {
     outline: none;
+  }
+
+  /*
+   * 系统开启「减少动态效果」时，动画与过渡一步到位。
+   * 用 0.01ms 而不是 `animation: none`：保留动画结束态与 animationend 事件。
+   */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-delay: 0ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }

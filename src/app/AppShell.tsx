@@ -218,7 +218,8 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
             </div>
           ) : null}
 
-          <div className="flex min-h-0 flex-1 flex-col">
+          {/* key 只取视图名：进详情不换视图，列表因此不会被卸载。 */}
+          <div key={view} className="flex min-h-0 flex-1 flex-col animate-view-in">
             {view === "inbox" ? (
               <InboxPage
                 onOpenTasks={() => navigate("tasks")}

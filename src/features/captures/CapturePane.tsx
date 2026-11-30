@@ -150,7 +150,7 @@ function CapturePane({
   return (
     <section className="min-w-0 overflow-y-auto bg-card px-5 py-6 sm:px-7" aria-label="随记概览">
       {capture ? (
-        <article className="mx-auto max-w-2xl">
+        <article key={capture.id} className="mx-auto max-w-2xl animate-content-in">
           <div className="flex items-start justify-between gap-3">
             <h3 className="line-clamp-2 min-w-0 text-xl leading-snug font-bold break-words">
               {getCaptureLabel(capture)}

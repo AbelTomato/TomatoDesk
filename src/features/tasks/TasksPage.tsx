@@ -262,7 +262,7 @@ function TasksPage({ onOpenMessage }: { onOpenMessage: (id: string) => void }) {
             </div>
           ) : null}
 
-          <div className="divide-y divide-border">
+          <div key={filter} className="divide-y divide-border animate-content-in">
             {tasks.map((task) => (
               <ListItem
                 key={task.id}

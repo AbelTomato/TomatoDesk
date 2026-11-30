@@ -870,7 +870,7 @@ function InboxPage({
             </div>
           ) : null}
 
-          <div className="divide-y divide-border">
+          <div key={filter} className="divide-y divide-border animate-content-in">
             {messages.map((message) => (
               <ListItem
                 key={message.id}

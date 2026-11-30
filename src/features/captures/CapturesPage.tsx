@@ -789,7 +789,11 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
                 </div>
               ) : null}
 
-              <div className="divide-y divide-border">
+              {/* 换分组时整批行淡入；key 只含筛选条件，翻页与搜索不受影响。 */}
+              <div
+                key={`${archivedFilter}|${kindFilter}|${sortOrder}`}
+                className="divide-y divide-border animate-content-in"
+              >
                 {visibleCaptures.map((capture) => {
                   const enrichHint = describeEnrichState(capture);
                   const selected = selectedCaptureIds.has(capture.id);
@@ -888,7 +892,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       </div>
 
       {openCapture ? (
-        <div className="absolute inset-0 z-10 flex flex-col bg-background">
+        <div className="absolute inset-0 z-10 flex flex-col bg-background animate-layer-in">
           <CaptureDetailPage
             key={openCapture.id}
             capture={openCapture}

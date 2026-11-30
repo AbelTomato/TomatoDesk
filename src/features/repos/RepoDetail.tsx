@@ -950,45 +950,48 @@ function RepoDetail({
           </div>
         </header>
 
-        {repo && tab === "overview" ? <OverviewTab repo={repo} onSaveMeta={saveMeta} /> : null}
-        {tab === "pulls" ? (
-          <ThreadsTab repoId={repoId} kind="pull_request" onOpenThread={onOpenThread} />
-        ) : null}
-        {tab === "issues" ? (
-          <ThreadsTab repoId={repoId} kind="issue" onOpenThread={onOpenThread} />
-        ) : null}
-        {tab === "reviews" ? (
-          <ThreadsTab
-            key={reviewScope}
-            repoId={repoId}
-            kind="pull_request"
-            relationship={reviewScope}
-            // 评审过的 PR 多半已合并或关闭，默认放开状态筛选才看得见。
-            defaultState={reviewScope === "reviewed" ? "all" : "open"}
-            onOpenThread={onOpenThread}
-            leading={(["review_requested", "reviewed"] as const).map((value) => (
-              <button
-                key={value}
-                className={cn(
-                  "h-7 rounded-md px-2 font-mono text-xs transition-colors",
-                  reviewScope === value
-                    ? "text-link"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-                type="button"
-                onClick={() => setReviewScope(value)}
-              >
-                {reviewScopeLabels[value]}
-              </button>
-            ))}
-          />
-        ) : null}
-        {tab === "releases" ? <ReleasesTab repoId={repoId} /> : null}
-        {tab === "captures" ? <RepoCapturesTab repoId={repoId} /> : null}
+        {/* key 只取 tab：换分组时整块内容淡入，tab 之内换筛选不重播。 */}
+        <div key={tab} className="flex min-h-0 flex-1 flex-col animate-content-in">
+          {repo && tab === "overview" ? <OverviewTab repo={repo} onSaveMeta={saveMeta} /> : null}
+          {tab === "pulls" ? (
+            <ThreadsTab repoId={repoId} kind="pull_request" onOpenThread={onOpenThread} />
+          ) : null}
+          {tab === "issues" ? (
+            <ThreadsTab repoId={repoId} kind="issue" onOpenThread={onOpenThread} />
+          ) : null}
+          {tab === "reviews" ? (
+            <ThreadsTab
+              key={reviewScope}
+              repoId={repoId}
+              kind="pull_request"
+              relationship={reviewScope}
+              // 评审过的 PR 多半已合并或关闭，默认放开状态筛选才看得见。
+              defaultState={reviewScope === "reviewed" ? "all" : "open"}
+              onOpenThread={onOpenThread}
+              leading={(["review_requested", "reviewed"] as const).map((value) => (
+                <button
+                  key={value}
+                  className={cn(
+                    "h-7 rounded-md px-2 font-mono text-xs transition-colors",
+                    reviewScope === value
+                      ? "text-link"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  type="button"
+                  onClick={() => setReviewScope(value)}
+                >
+                  {reviewScopeLabels[value]}
+                </button>
+              ))}
+            />
+          ) : null}
+          {tab === "releases" ? <ReleasesTab repoId={repoId} /> : null}
+          {tab === "captures" ? <RepoCapturesTab repoId={repoId} /> : null}
+        </div>
       </div>
 
       {openThreadId ? (
-        <div className="absolute inset-0 z-10 flex flex-col">
+        <div className="absolute inset-0 z-10 flex flex-col animate-layer-in">
           <ThreadDetailPage threadId={openThreadId} repoLabel={repoLabel} onBack={onBack} />
         </div>
       ) : null}
