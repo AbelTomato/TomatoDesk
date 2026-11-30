@@ -40,6 +40,7 @@ pub fn run() {
             commands::count_captures,
             commands::update_capture,
             commands::archive_capture,
+            commands::archive_captures,
             commands::restore_capture,
             commands::search_captures,
             commands::retry_capture_enrich,

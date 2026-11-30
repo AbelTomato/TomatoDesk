@@ -435,6 +435,78 @@ fn tags_and_capture_tag_links_obey_foreign_keys() {
     assert!(tags.delete(&tag.id).unwrap());
 }
 
+#[test]
+fn archive_many_updates_only_unique_requested_captures() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let first = captures.create(capture("First", "body")).unwrap();
+    let second = captures.create(capture("Second", "body")).unwrap();
+    let untouched = captures.create(capture("Untouched", "body")).unwrap();
+
+    assert_eq!(
+        captures
+            .set_archived_many(
+                &[
+                    first.id.clone(),
+                    first.id.clone(),
+                    second.id.clone(),
+                    "missing".into()
+                ],
+                true,
+            )
+            .unwrap(),
+        2
+    );
+    assert!(
+        captures
+            .get(&first.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some()
+    );
+    assert!(
+        captures
+            .get(&second.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some()
+    );
+    assert!(
+        captures
+            .get(&untouched.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+
+    assert_eq!(
+        captures
+            .set_archived_many(&[first.id.clone(), second.id.clone()], false)
+            .unwrap(),
+        2
+    );
+    assert!(
+        captures
+            .get(&first.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+    assert!(
+        captures
+            .get(&second.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+    assert_eq!(captures.set_archived_many(&[], true).unwrap(), 0);
+}
+
 /// 阶段 1：多标签 AND 筛选与键集分页共存，列表与搜索结果都批量回填标签。
 #[test]
 fn capture_pages_and_search_filter_and_backfill_tags() {

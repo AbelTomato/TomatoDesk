@@ -1,5 +1,6 @@
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::HashSet;
 
 use crate::{
     commands::error::{CommandError, CommandResult},
@@ -176,6 +177,31 @@ impl ListCapturesPageInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CountCapturesInput {
     pub kind: Option<CaptureKind>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveCapturesInput {
+    pub ids: Vec<String>,
+    pub archived: bool,
+}
+
+impl ArchiveCapturesInput {
+    pub(super) fn validate(mut self) -> CommandResult<Self> {
+        if self.ids.is_empty() {
+            return Err(CommandError::validation("ids cannot be empty"));
+        }
+        let mut seen = HashSet::with_capacity(self.ids.len());
+        self.ids = self
+            .ids
+            .into_iter()
+            .map(|id| required_text("ids", id, MAX_ID_LENGTH))
+            .collect::<CommandResult<Vec<_>>>()?
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Deserialize)]

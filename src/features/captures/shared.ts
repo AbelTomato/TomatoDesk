@@ -1,4 +1,7 @@
-import type { CaptureKind, CaptureSummary, LabelSource } from "../../lib/api";
+import type { CaptureKind, CaptureSummary, LabelSource, TagRef, TagWithCount } from "../../lib/api";
+
+const TAG_FILTER_LIMIT = 10;
+const CAPTURE_TAG_PREVIEW_LIMIT = 3;
 
 export const kindLabels: Record<CaptureKind, string> = {
   note: "笔记",
@@ -44,4 +47,59 @@ export function describeCapture(capture: CaptureSummary) {
   if (capture.summary?.trim()) return capture.summary.trim();
   if (capture.note?.trim()) return capture.note.trim();
   return capture.url || capture.source;
+}
+
+export function sortTagCounts(tags: TagWithCount[]): TagWithCount[] {
+  return [...tags].sort(
+    (left, right) =>
+      right.count - left.count ||
+      left.name.localeCompare(right.name, "zh-CN") ||
+      left.id.localeCompare(right.id),
+  );
+}
+
+export function visibleTagCounts(
+  tags: TagWithCount[],
+  expanded: boolean,
+  selectedIds: ReadonlySet<string> = new Set(),
+): TagWithCount[] {
+  const sorted = sortTagCounts(tags);
+  if (expanded || sorted.length <= TAG_FILTER_LIMIT) return sorted;
+  const visibleIds = new Set(sorted.slice(0, TAG_FILTER_LIMIT).map((tag) => tag.id));
+  for (const tag of sorted) {
+    if (selectedIds.has(tag.id)) visibleIds.add(tag.id);
+  }
+  return sorted.filter((tag) => visibleIds.has(tag.id));
+}
+
+export function captureTagPreview(tags: TagRef[]): { visible: TagRef[]; overflow: number } {
+  return {
+    visible: tags.slice(0, CAPTURE_TAG_PREVIEW_LIMIT),
+    overflow: Math.max(0, tags.length - CAPTURE_TAG_PREVIEW_LIMIT),
+  };
+}
+
+export function toggleCaptureSelection(
+  selectedIds: ReadonlySet<string>,
+  id: string,
+  visibleIds: string[],
+  anchorId: string | null,
+  extendRange: boolean,
+): { selectedIds: Set<string>; anchorId: string | null } {
+  const anchorIndex = anchorId ? visibleIds.indexOf(anchorId) : -1;
+  const targetIndex = visibleIds.indexOf(id);
+  if (extendRange && anchorIndex >= 0 && targetIndex >= 0) {
+    const start = Math.min(anchorIndex, targetIndex);
+    const end = Math.max(anchorIndex, targetIndex);
+    return { selectedIds: new Set(visibleIds.slice(start, end + 1)), anchorId };
+  }
+
+  const next = new Set(selectedIds);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return { selectedIds: next, anchorId: id };
+}
+
+export function selectLoadedCaptures(visibleIds: string[]): Set<string> {
+  return new Set(visibleIds);
 }

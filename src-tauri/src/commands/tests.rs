@@ -4,12 +4,12 @@ use crate::{
     commands::{
         captures,
         dto::{
-            ApplyInboxActionInput, CountCapturesInput, CountInboxMessagesInput, CreateCaptureInput,
-            CreateTagInput, CreateTaskInput, IdInput, InboxRuleFilterInput, InboxScopeInput,
-            IngestInboxMessageInput, ListCapturesPageInput, ListInboxMessagesInput,
-            ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput, RenameTagInput,
-            SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput, UndoInboxActionInput,
-            UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
+            ApplyInboxActionInput, ArchiveCapturesInput, CountCapturesInput,
+            CountInboxMessagesInput, CreateCaptureInput, CreateTagInput, CreateTaskInput, IdInput,
+            InboxRuleFilterInput, InboxScopeInput, IngestInboxMessageInput, ListCapturesPageInput,
+            ListInboxMessagesInput, ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput,
+            RenameTagInput, SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput,
+            UndoInboxActionInput, UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
         },
         error::CommandErrorCode,
         inbox, repos, tags, tasks,
@@ -154,6 +154,83 @@ fn capture_commands_support_create_list_search_update_and_archive() {
     )
     .unwrap();
     assert_eq!(restored.archived_at, None);
+}
+
+#[test]
+fn bulk_capture_archive_deduplicates_ids_and_validates_empty_targets() {
+    let database = Database::in_memory().unwrap();
+    let first = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("First".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+    let second = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("Second".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        captures::archive_captures_in(
+            &database,
+            ArchiveCapturesInput {
+                ids: vec![first.id.clone(), first.id.clone(), second.id.clone()],
+                archived: true,
+            },
+        )
+        .unwrap(),
+        2
+    );
+    assert!(
+        captures::get_capture_in(
+            &database,
+            IdInput {
+                id: first.id.clone()
+            }
+        )
+        .unwrap()
+        .archived_at
+        .is_some()
+    );
+
+    assert_eq!(
+        captures::archive_captures_in(
+            &database,
+            ArchiveCapturesInput {
+                ids: vec![first.id.clone(), second.id.clone()],
+                archived: false,
+            },
+        )
+        .unwrap(),
+        2
+    );
+    let error = captures::archive_captures_in(
+        &database,
+        ArchiveCapturesInput {
+            ids: Vec::new(),
+            archived: true,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, CommandErrorCode::Validation);
 }
 
 /// 阶段 1：标签管理四个命令的行为与错误形状，合并/删除直接回新的计数列表。

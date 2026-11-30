@@ -1,6 +1,6 @@
 # 实施计划：随手记详情页、删除、标签体系与收件箱已读修正
 
-- 状态：实施中（阶段 1 已完成；阶段 0 代码已落地、勾选待同步；阶段 2–5 未开工）
+- 状态：实施中（阶段 0–2 已完成，`nextAfterRemoval` helper 留待阶段 4；阶段 3–5 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -37,12 +37,12 @@
 
 ### 阶段 0：收件箱忽略即已读（独立提交，最小改动）
 
-1. [ ] `inbox_message.rs` 的 `Dismiss` 分支同时写 `read_at = COALESCE(read_at, '<now>')`。
-2. [ ] `application/inbox/mod.rs` 的 `sync_read_back` 把 `Dismiss` 并入 `Read` 分支，远端也标已读。
+1. [x] `inbox_message.rs` 的 `Dismiss` 分支同时写 `read_at = COALESCE(read_at, '<now>')`。
+2. [x] `application/inbox/mod.rs` 的 `sync_read_back` 把 `Dismiss` 并入 `Read` 分支，远端也标已读。
    必须与第 1 步同批：`remove_unread()` 按 `read_at IS NULL` 清队列，只写入队不改 `read_at` 会被自己清掉。
-3. [ ] `InboxPage.tsx` 的 `applyLocally` 在 dismiss 分支补 `readAt`，避免 reload 前计数闪回。
-4. [ ] 选中推进改为记住原索引：`{id, index}` 存 ref，列表更新后取 `min(index, len - 1)`，抽成 `nextAfterRemoval` 供后续删除复用。
-5. [ ] 补 db 测试：忽略后 `counts.unread` 减一、`read_back` 有对应行、`remove_unread` 不清掉它。
+3. [x] `InboxPage.tsx` 的 `applyLocally` 在 dismiss 分支补 `readAt`，避免 reload 前计数闪回。
+4. [x] 选中推进记住原索引，列表更新后取 `min(index, len - 1)`；`nextAfterRemoval` helper 抽取留到阶段 4 步骤 29，与删除一起复用。
+5. [x] 补 db 测试：忽略后 `counts.unread` 减一、`read_back` 有对应行、`remove_unread` 不清掉它。
 
 ### 阶段 1：标签数据层
 
@@ -63,11 +63,11 @@
 
 ### 阶段 2：列表、筛选带与选择态
 
-13. [ ] `CapturesPage` 页头下方加标签筛选带：按 count 降序取前 10，可展开；多选，选中集合 `Set<string>`，再次点击取消。
-14. [ ] 列表行渲染标签 chip：最多 3 个，超出显示 `+n`。
-15. [ ] 选择态：`Set<string>`，行首复选框、`Shift` 连选、`Cmd/Ctrl+A` 全选已加载项；顶部批量条提供「归档 / 取消归档 / 删除 / 取消选择」。
-16. [ ] 新增 `archive_captures(ids, archived)` 命令与仓储批量方法，单条路径复用。
-17. [ ] 限制：全选只覆盖已加载分页（键集分页没有总数，做「全选所有匹配」要额外 count 查询，本次不做），文案写「已选 N 条」。
+13. [x] `CapturesPage` 页头下方加标签筛选带：按 count 降序取前 10，可展开；多选，选中集合 `Set<string>`，再次点击取消。
+14. [x] 列表行渲染标签 chip：最多 3 个，超出显示 `+n`。
+15. [x] 选择态：`Set<string>`，行首复选框、`Shift` 连选、`Cmd/Ctrl+A` 全选已加载项；顶部批量条提供「归档 / 取消归档 / 取消选择」。删除按钮与命令、确认流程一并放到阶段 4。
+16. [x] 新增 `archive_captures(ids, archived)` 命令与事务仓储批量方法，单条路径复用。
+17. [x] 全选只覆盖已加载分页（键集分页没有总数，本次不做「全选所有匹配」），操作栏显示「已选 N 条」。
 
 ### 阶段 3：详情页与全字段编辑
 
@@ -145,4 +145,7 @@
   - 新增 5 个测试（db 3 / commands 2）：AND 筛选与键集分页、列表与搜索的标签回填、计数/改名/合并/级联、索引 `EXPLAIN QUERY PLAN`、四个命令与 DTO 校验。
   - 实现偏离：`load_for_captures(connection, ids)` 需复用调用方连接，故不是独立的 `tags_for(ids)`；写命令 `renameTag` / `mergeTags` / `deleteTag` 与既有 `createTag` / `setCaptureTags` 一样不接 preview mock，读接口 `listTagsWithCounts` 已接。
   - 验证：`cargo fmt` / `cargo test`（161 + 16 通过）/ `clippy --all-targets -D warnings` 干净；`tsc --noEmit` / `pnpm lint` / `format:check` / `vitest 24` / `build` 全绿。
-- 未完成（不在阶段 1 范围）：阶段 0 步骤 4 的 `nextAfterRemoval` 抽取（阶段 4 步骤 29 要复用）、阶段 2–5 的筛选带 / 详情页 / 删除 / 标签导航页；阶段 0 的勾选尚未同步。代码仍未提交、未实机验证。
+- 2026-11-30 11:13：阶段 2（步骤 13–17）完成并勾选。新增按标签计数排序的前 10 项筛选带与展开、多标签 AND 筛选、列表标签 chip（最多 3 个及 `+n`）、行选择 / Shift 连选 / `Cmd/Ctrl+A` 已加载结果全选，以及事务式批量归档 / 取消归档命令；单条归档复用批量仓储路径。全选只覆盖当前已加载且匹配筛选的记录。用户确认删除入口、命令和确认流程留到阶段 4。
+  - 验证：Windows Cargo `fmt --check`、`test`（163 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets -- -D warnings` 均通过；`pnpm lint`、`test`（27 项）、`build`、`format:check`、`check:design` 均通过。
+  - 注意：构建仍提示单个 JS chunk 超过 500 kB；Cargo 提示 `imap-proto v0.10.2` 有未来 Rust 兼容性告警。自动检查未替代真实桌面预览与客户端验收。
+- 未完成：阶段 3–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 2 改动尚未提交，也未做真实桌面预览或客户端验收。

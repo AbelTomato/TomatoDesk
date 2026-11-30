@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 use uuid::Uuid;
 
@@ -60,6 +62,7 @@ const SEARCH_SUMMARY_FIELDS: &str = "captures.id, captures.kind, captures.source
                                      captures.label_source, captures.enrich_state,
                                      captures.created_at, captures.updated_at";
 const SEARCH_LIMIT: u32 = 100;
+const ARCHIVE_ID_CHUNK: usize = 200;
 
 /// `label_source` 的可信度排序，必须与 `LabelSource` 的声明顺序一致。
 /// 未知取值（含 `manual`）落到 99，任何升级都覆盖不了。
@@ -397,18 +400,47 @@ impl CaptureRepository {
 
     /// 归档 / 取消归档。重复归档保留第一次的归档时间。
     pub fn set_archived(&self, id: &str, archived: bool) -> DbResult<bool> {
-        self.database.with_connection(|connection| {
-            let changed = connection.execute(
-                "UPDATE captures
-                 SET archived_at = CASE
-                         WHEN ?2 = 1 THEN COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-                         ELSE NULL
-                     END,
-                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?1",
-                params![id, archived],
-            )?;
-            Ok(changed > 0)
+        Ok(self.set_archived_many(&[id.to_owned()], archived)? > 0)
+    }
+
+    /// 在一个事务内批量归档或恢复，SQL 按 200 个 id 分块。
+    pub fn set_archived_many(&self, ids: &[String], archived: bool) -> DbResult<usize> {
+        let mut seen = HashSet::with_capacity(ids.len());
+        let unique_ids = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+
+        self.database.with_transaction(|transaction| {
+            let mut affected = 0;
+            for chunk in unique_ids.chunks(ARCHIVE_ID_CHUNK) {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let archived_param = chunk.len() + 1;
+                let sql = format!(
+                    "UPDATE captures
+                     SET archived_at = CASE
+                             WHEN ?{archived_param} = 1 THEN COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                             ELSE NULL
+                         END,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id IN ({placeholders})"
+                );
+                let mut values = chunk
+                    .iter()
+                    .cloned()
+                    .map(Value::Text)
+                    .collect::<Vec<_>>();
+                values.push(Value::Integer(if archived { 1 } else { 0 }));
+                affected += transaction.execute(&sql, params_from_iter(values.iter()))?;
+            }
+            Ok(affected)
         })
     }
 

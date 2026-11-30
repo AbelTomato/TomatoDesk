@@ -12,8 +12,8 @@ use crate::{
 
 use super::{
     dto::{
-        CountCapturesInput, CreateCaptureInput, IdInput, ListCapturesPageInput,
-        SearchCapturesInput, UpdateCaptureInput, parse_input,
+        ArchiveCapturesInput, CountCapturesInput, CreateCaptureInput, IdInput,
+        ListCapturesPageInput, SearchCapturesInput, UpdateCaptureInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -138,6 +138,17 @@ pub(super) fn restore_capture_in(database: &Database, input: IdInput) -> Command
         return Err(CommandError::not_found("capture"));
     }
     get_capture_in(database, IdInput { id: capture.id })
+}
+
+pub(super) fn archive_captures_in(
+    database: &Database,
+    input: ArchiveCapturesInput,
+) -> CommandResult<usize> {
+    let input = input.validate()?;
+    database
+        .captures()
+        .set_archived_many(&input.ids, input.archived)
+        .map_err(Into::into)
 }
 
 pub(super) fn search_captures_in(
@@ -301,6 +312,14 @@ pub fn restore_capture(
     input: Option<serde_json::Value>,
 ) -> CommandResult<Capture> {
     restore_capture_in(&database, parse_input(input)?)
+}
+
+#[tauri::command]
+pub fn archive_captures(
+    database: State<'_, Database>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<usize> {
+    archive_captures_in(&database, parse_input(input)?)
 }
 
 #[tauri::command]

@@ -724,6 +724,10 @@ export function archiveCapture(id: string): Promise<Capture> {
   return call("archive_capture", { input: { id } });
 }
 
+export function archiveCaptures(ids: string[], archived: boolean): Promise<number> {
+  return call("archive_captures", { input: { ids, archived } });
+}
+
 export function restoreCapture(id: string): Promise<Capture> {
   return call("restore_capture", { input: { id } });
 }

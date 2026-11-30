@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Badge, Button, ListItem, ListItemMeta, ListItemTitle, Tabs } from "../../components/ui";
 import {
   archiveCapture,
+  archiveCaptures,
   countCaptures,
   createTag,
   fetchCaptureBody,
@@ -14,6 +15,7 @@ import {
   getCaptureTags,
   listCapturesPage,
   listTags,
+  listTagsWithCounts,
   openCaptureLogin,
   restoreCapture,
   retryCaptureEnrich,
@@ -25,11 +27,22 @@ import {
   type CaptureSort,
   type CaptureSummary,
   type Tag,
+  type TagWithCount,
 } from "../../lib/api";
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
 import CaptureDetail from "./CaptureDetail";
-import { describeCapture, describeEnrichState, getCaptureLabel, kindLabels } from "./shared";
+import {
+  captureTagPreview,
+  describeCapture,
+  describeEnrichState,
+  getCaptureLabel,
+  kindLabels,
+  selectLoadedCaptures,
+  sortTagCounts,
+  toggleCaptureSelection as toggleCaptureSelectionState,
+  visibleTagCounts,
+} from "./shared";
 
 type ArchivedFilter = "active" | "archived" | "all";
 type KindFilter = "all" | CaptureKind;
@@ -43,8 +56,12 @@ const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 function CapturesPage() {
   const [captures, setCaptures] = useState<CaptureSummary[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
+  const [tagCounts, setTagCounts] = useState<TagWithCount[]>([]);
   const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedTagIds, setSelectedTagIds] = useState<Set<string>>(() => new Set());
+  const [tagFiltersExpanded, setTagFiltersExpanded] = useState(false);
+  const [selectedCaptureIds, setSelectedCaptureIds] = useState<Set<string>>(() => new Set());
   const [selectedTags, setSelectedTags] = useState<Tag[]>([]);
   const [detailBody, setDetailBody] = useState<CaptureBody | null>(null);
   const [bodyLoading, setBodyLoading] = useState(false);
@@ -70,18 +87,22 @@ function CapturesPage() {
   const requestId = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const captureListRef = useRef<HTMLElement | null>(null);
+  const selectionAnchorId = useRef<string | null>(null);
   /** 当前列表里的 id：后台补全只更新已经看得见的那一行，避免整页重载丢掉翻页进度。 */
   const loadedIdsRef = useRef<Set<string>>(new Set());
 
   const searching = query.trim().length > 0;
+  const tagIds = useMemo(() => [...selectedTagIds], [selectedTagIds]);
 
   const filterInput = useMemo(
     () => ({
       archived: archivedFilter === "all" ? null : archivedFilter === "archived",
       kind: kindFilter === "all" ? null : kindFilter,
       sort: sortOrder,
+      tagIds,
     }),
-    [archivedFilter, kindFilter, sortOrder],
+    [archivedFilter, kindFilter, sortOrder, tagIds],
   );
 
   const refreshCounts = useCallback(async (kind: KindFilter) => {
@@ -92,6 +113,14 @@ function CapturesPage() {
     }
   }, []);
 
+  const refreshTagCounts = useCallback(async () => {
+    try {
+      setTagCounts(sortTagCounts(await listTagsWithCounts()));
+    } catch {
+      // 标签计数失败不影响列表筛选，保留上一次结果。
+    }
+  }, []);
+
   /** 首屏只取 50 条；搜索走 FTS，最多 100 条且不分页。 */
   const loadFirstPage = useCallback(async () => {
     const currentRequest = ++requestId.current;
@@ -99,12 +128,14 @@ function CapturesPage() {
     setInitialLoading(true);
     setError(null);
     try {
-      const [nextTags, nextCounts] = await Promise.all([
+      const [nextTags, nextTagCounts, nextCounts] = await Promise.all([
         listTags(),
+        listTagsWithCounts(),
         countCaptures(kindFilter === "all" ? undefined : kindFilter),
       ]);
       if (currentRequest !== requestId.current) return;
       setTags(nextTags);
+      setTagCounts(sortTagCounts(nextTagCounts));
       setCounts(nextCounts);
 
       if (keyword) {
@@ -175,6 +206,11 @@ function CapturesPage() {
   useEffect(() => {
     loadedIdsRef.current = new Set(captures.map((capture) => capture.id));
   }, [captures]);
+
+  useEffect(() => {
+    setSelectedCaptureIds(new Set());
+    selectionAnchorId.current = null;
+  }, [filterInput, query]);
 
   // 链接抓取结束后替换那一行：成功与失败都只刷新单行，避免整页重载丢掉翻页进度。
   useEffect(() => {
@@ -318,15 +354,34 @@ function CapturesPage() {
   }, [selectedId]);
 
   const visibleCaptures = useMemo(() => {
-    // 分页与排序都在 SQL 里完成；只有搜索结果（≤100 条）在前端补筛。
-    if (!searching) return captures;
-    return captures
-      .filter((capture) => {
-        if (archivedFilter === "all") return true;
-        return Boolean(capture.archivedAt) === (archivedFilter === "archived");
-      })
-      .filter((capture) => kindFilter === "all" || capture.kind === kindFilter);
-  }, [archivedFilter, captures, kindFilter, searching]);
+    // 搜索不分页，由前端沿用归档、类型与标签筛选；普通列表条件已在 SQL 中完成。
+    const bySearchFilters = searching
+      ? captures
+          .filter((capture) => {
+            if (archivedFilter === "all") return true;
+            return Boolean(capture.archivedAt) === (archivedFilter === "archived");
+          })
+          .filter((capture) => kindFilter === "all" || capture.kind === kindFilter)
+      : captures;
+    return bySearchFilters.filter((capture) =>
+      tagIds.every((tagId) => capture.tags.some((tag) => tag.id === tagId)),
+    );
+  }, [archivedFilter, captures, kindFilter, searching, tagIds]);
+
+  useEffect(() => {
+    function selectAllLoaded(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
+      if (initialLoading || visibleCaptures.length === 0) return;
+      const target = event.target;
+      if (!(target instanceof Node) || !captureListRef.current?.contains(target)) return;
+      event.preventDefault();
+      const ids = visibleCaptures.map((capture) => capture.id);
+      setSelectedCaptureIds(selectLoadedCaptures(ids));
+      selectionAnchorId.current = ids[0] ?? null;
+    }
+    window.addEventListener("keydown", selectAllLoaded);
+    return () => window.removeEventListener("keydown", selectAllLoaded);
+  }, [initialLoading, visibleCaptures]);
 
   useEffect(() => {
     if (visibleCaptures.length === 0) {
@@ -365,6 +420,62 @@ function CapturesPage() {
     }
   }
 
+  async function archiveSelected(archived: boolean) {
+    if (selectedCaptureIds.size === 0 || mutating) return;
+    const selectedIds = new Set(selectedCaptureIds);
+    setMutating(true);
+    setError(null);
+    try {
+      await archiveCaptures([...selectedIds], archived);
+      const now = new Date().toISOString();
+      setCaptures((current) =>
+        current.flatMap((capture) => {
+          if (!selectedIds.has(capture.id)) return [capture];
+          const updated = {
+            ...capture,
+            archivedAt: archived ? (capture.archivedAt ?? now) : null,
+            updatedAt: now,
+          };
+          const stillMatches =
+            archivedFilter === "all" ||
+            Boolean(updated.archivedAt) === (archivedFilter === "archived");
+          return stillMatches ? [updated] : [];
+        }),
+      );
+      setSelectedCaptureIds(new Set());
+      selectionAnchorId.current = null;
+      void refreshCounts(kindFilter);
+      notifyCapturesChanged();
+    } catch (updateError) {
+      setError(
+        updateError instanceof Error ? updateError.message : "批量更新归档状态失败，请重试。",
+      );
+    } finally {
+      setMutating(false);
+    }
+  }
+
+  function toggleCaptureSelection(id: string, extendRange: boolean) {
+    const update = toggleCaptureSelectionState(
+      selectedCaptureIds,
+      id,
+      visibleCaptures.map((capture) => capture.id),
+      selectionAnchorId.current,
+      extendRange,
+    );
+    setSelectedCaptureIds(update.selectedIds);
+    selectionAnchorId.current = update.anchorId;
+  }
+
+  function toggleTagFilter(tagId: string) {
+    setSelectedTagIds((current) => {
+      const next = new Set(current);
+      if (next.has(tagId)) next.delete(tagId);
+      else next.add(tagId);
+      return next;
+    });
+  }
+
   async function toggleTag(tagId: string) {
     if (!selectedCapture || tagSaving) return;
     const currentIds = new Set(selectedTags.map((tag) => tag.id));
@@ -373,7 +484,16 @@ function CapturesPage() {
     setTagSaving(true);
     setError(null);
     try {
-      setSelectedTags(await setCaptureTags(selectedCapture.id, [...currentIds]));
+      const savedTags = await setCaptureTags(selectedCapture.id, [...currentIds]);
+      setSelectedTags(savedTags);
+      setCaptures((current) =>
+        current.map((capture) =>
+          capture.id === selectedCapture.id
+            ? { ...capture, tags: savedTags.map(({ id, name }) => ({ id, name })) }
+            : capture,
+        ),
+      );
+      void refreshTagCounts();
     } catch (tagError) {
       setError(tagError instanceof Error ? tagError.message : "更新标签失败，请重试。");
     } finally {
@@ -393,11 +513,18 @@ function CapturesPage() {
         (left, right) => left.name.localeCompare(right.name, "zh-CN"),
       );
       setTags(nextTags);
-      setSelectedTags(
-        await setCaptureTags(selectedCapture.id, [
-          ...new Set([...selectedTags.map((tag) => tag.id), created.id]),
-        ]),
+      const savedTags = await setCaptureTags(selectedCapture.id, [
+        ...new Set([...selectedTags.map((tag) => tag.id), created.id]),
+      ]);
+      setSelectedTags(savedTags);
+      setCaptures((current) =>
+        current.map((capture) =>
+          capture.id === selectedCapture.id
+            ? { ...capture, tags: savedTags.map(({ id, name }) => ({ id, name })) }
+            : capture,
+        ),
       );
+      void refreshTagCounts();
       setNewTagName("");
     } catch (tagError) {
       setError(tagError instanceof Error ? tagError.message : "创建标签失败，请重试。");
@@ -530,14 +657,88 @@ function CapturesPage() {
             }
           />
         </div>
+        {tagCounts.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2">
+            <span className="mr-1 font-mono text-[11px] text-muted-foreground">标签</span>
+            {visibleTagCounts(tagCounts, tagFiltersExpanded, selectedTagIds).map((tag) => {
+              const selected = selectedTagIds.has(tag.id);
+              return (
+                <Button
+                  key={tag.id}
+                  variant={selected ? "default" : "outline"}
+                  size="sm"
+                  aria-pressed={selected}
+                  onClick={() => toggleTagFilter(tag.id)}
+                >
+                  <span className="max-w-32 truncate">{tag.name}</span>
+                  <span className="font-mono text-[10px] opacity-75">{tag.count}</span>
+                </Button>
+              );
+            })}
+            {tagCounts.length > 10 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={tagFiltersExpanded}
+                onClick={() => setTagFiltersExpanded((expanded) => !expanded)}
+              >
+                {tagFiltersExpanded ? "收起" : "更多标签"}
+              </Button>
+            ) : null}
+            {selectedTagIds.size > 0 ? (
+              <Button variant="ghost" size="sm" onClick={() => setSelectedTagIds(new Set())}>
+                清除
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </header>
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(18rem,0.9fr)_minmax(22rem,1.1fr)]">
         <section
+          ref={captureListRef}
           className="min-h-72 overflow-y-auto border-b border-border lg:border-r lg:border-b-0"
           aria-label="随手记列表"
           aria-busy={initialLoading}
         >
+          {selectedCaptureIds.size > 0 ? (
+            <div
+              className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2"
+              role="toolbar"
+              aria-label="随手记批量操作"
+            >
+              <span className="mr-auto font-mono text-xs text-muted-foreground">
+                已选 {selectedCaptureIds.size} 条
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mutating}
+                onClick={() => void archiveSelected(true)}
+              >
+                归档
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mutating}
+                onClick={() => void archiveSelected(false)}
+              >
+                取消归档
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={mutating}
+                onClick={() => {
+                  setSelectedCaptureIds(new Set());
+                  selectionAnchorId.current = null;
+                }}
+              >
+                取消选择
+              </Button>
+            </div>
+          ) : null}
           {initialLoading ? (
             <div className="divide-y divide-border" role="status" aria-label="正在加载">
               {Array.from({ length: 6 }).map((_, index) => (
@@ -580,28 +781,58 @@ function CapturesPage() {
           <div className="divide-y divide-border">
             {visibleCaptures.map((capture) => {
               const enrichHint = describeEnrichState(capture);
+              const selected = selectedCaptureIds.has(capture.id);
+              const tagPreview = captureTagPreview(capture.tags);
               return (
-                <ListItem
-                  key={capture.id}
-                  active={capture.id === selectedId}
-                  flush
-                  className="px-4 py-3"
-                  aria-current={capture.id === selectedId ? "true" : undefined}
-                  onClick={() => setSelectedId(capture.id)}
-                >
-                  <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
-                  <p className="line-clamp-1 text-sm text-muted-foreground">
-                    {describeCapture(capture)}
-                  </p>
-                  <ListItemMeta>
-                    <span>{kindLabels[capture.kind]}</span>
-                    {enrichHint ? <Badge tone={enrichHint.tone}>{enrichHint.text}</Badge> : null}
-                    {capture.archivedAt ? <span>已归档</span> : null}
-                    <time className="ml-auto" dateTime={capture.updatedAt}>
-                      {formatDate(capture.updatedAt)}
-                    </time>
-                  </ListItemMeta>
-                </ListItem>
+                <div key={capture.id} className="relative">
+                  <input
+                    className="absolute top-4 left-4 z-10 size-4 accent-primary"
+                    type="checkbox"
+                    checked={selected}
+                    aria-label={`选择：${getCaptureLabel(capture)}`}
+                    onChange={(event) => {
+                      const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
+                      toggleCaptureSelection(capture.id, Boolean(nativeEvent.shiftKey));
+                    }}
+                  />
+                  <ListItem
+                    active={capture.id === selectedId}
+                    flush
+                    className={`px-4 py-3 pl-10${selected ? " bg-accent/30" : ""}`}
+                    aria-current={capture.id === selectedId ? "true" : undefined}
+                    onClick={() => setSelectedId(capture.id)}
+                  >
+                    <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
+                    <p className="line-clamp-1 text-sm text-muted-foreground">
+                      {describeCapture(capture)}
+                    </p>
+                    {tagPreview.visible.length > 0 ? (
+                      <div className="flex min-w-0 flex-wrap gap-1" aria-label="标签">
+                        {tagPreview.visible.map((tag) => (
+                          <span
+                            key={tag.id}
+                            className="max-w-32 truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground"
+                          >
+                            {tag.name}
+                          </span>
+                        ))}
+                        {tagPreview.overflow > 0 ? (
+                          <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                            +{tagPreview.overflow}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <ListItemMeta>
+                      <span>{kindLabels[capture.kind]}</span>
+                      {enrichHint ? <Badge tone={enrichHint.tone}>{enrichHint.text}</Badge> : null}
+                      {capture.archivedAt ? <span>已归档</span> : null}
+                      <time className="ml-auto" dateTime={capture.updatedAt}>
+                        {formatDate(capture.updatedAt)}
+                      </time>
+                    </ListItemMeta>
+                  </ListItem>
+                </div>
               );
             })}
           </div>
