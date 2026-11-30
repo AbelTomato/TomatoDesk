@@ -1,6 +1,6 @@
 # 实施计划：随记页信息架构重整（标签子栏、概览瘦身、命名与桌面身份）
 
-- 状态：实施中（阶段 1–4 已完成，阶段 5–6 未开工）
+- 状态：已完成（阶段 1–5 完成，阶段 6 经确认整段砍掉）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -80,12 +80,15 @@
 
 ### 阶段 5：应用图标
 
-24. [ ] 源图移到 `assets/app-icon.png`，删除 `public/icon.png`（避免 800KB 进 `dist/`）；确认无代码引用该路径。
-25. [ ] `pnpm tauri icon assets/app-icon.png` 生成 `src-tauri/icons/`（32 / 128 / 128@2x / `icon.ico` / `icon.icns` / `Square*` / `StoreLogo`）。
-26. [ ] 目检 32×32 与 16×16：糊则做一版简化小图（去掉窗口三点、加粗提示符），只替换 `.ico` 内 16/24/32 条目；不新增运行时依赖。
-27. [ ] 重新构建开发版确认 exe 图标；任务栏缓存必要时重开 explorer 或重新固定。
+24. [x] 源图移到 `assets/app-icon.png`，删除 `public/icon.png`（避免 800KB 进 `dist/`）；确认无代码引用该路径（`index.html` 无 favicon，`src/` 无引用）。
+25. [x] `pnpm tauri icon assets/app-icon.png` 生成 `src-tauri/icons/`（32 / 128 / 128@2x / `icon.ico` / `icon.icns` / `Square*` / `StoreLogo`）；同时生成的 `icons/android`、`icons/ios` 桌面端不用，已删除（省下约 1.4MB），新增的 `64x64.png` 保留。
+26. [x] 目检 32×32 与 16×16：32px 清楚可辨；16px 受分辨率限制，窗口三点与提示符必然模糊。
+   - **决策 D2**：不为 16px 单独绘制简化图。理由是缩图糊不是「没用原图」造成的，而是 16×16 放不下这些细节；任务栏与 Alt+Tab 实际使用 32/48，两者从原图缩小后清晰，16px 只出现在资源管理器小图标视图，代价可接受。手绘一套新构图反而会让小尺寸图标与正式图标图案不一致，故放弃。
+27. [x] 构建开发版确认 exe 图标：`pnpm tauri build --debug --no-bundle` 通过，从 `src-tauri/target/debug/tomatodesk.exe` 提取的 32×32 图标为新的番茄／终端图案，非 Tauri 默认图标。未重开 explorer，任务栏缓存未触发需处理的情况。
 
-### 阶段 6（可选，可整段砍掉）：未打标签筛选
+### 阶段 6（可选）：未打标签筛选 — 已砍掉，不实施
+
+2026-11-30 与用户确认：本次范围内不做「未打标签」筛选，以下步骤仅留作后续参考，未改动任何代码。
 
 28. [ ] `CapturePageQuery` 增加 `untagged: bool`，SQL 在 `tag_ids` 之后追加 `AND NOT EXISTS (SELECT 1 FROM capture_tags WHERE capture_tags.capture_id = captures.id)`。
 29. [ ] `ListCapturesPageInput` 增加 `untagged?: bool`；`api.ts` 的 `CapturePageInput` 与 `fixtures.pageFor` 同步。
@@ -141,8 +144,9 @@
 - [x] 动作区在窄栏下不换行错位，时间信息只出现一次。
 - [x] 全应用用户可见文案统一为「随记」，主按钮为「新建随记」。
 - [x] 开发版与正式版在任务栏 / Alt+Tab 中可区分，并用 `DEV` 徽标标识。
-- [ ] 新图标应用到 exe、安装包与任务栏，`public/` 不再放大图。
-- [ ] 门禁命令全绿，手工清单 9 条通过。
+- [x] 新图标应用到 exe，`public/` 不再放大图（`dist/` 已无 `icon.png`）。安装包沿用 `bundle.icon` 指向的同一套 `src-tauri/icons/*`，随下次发布生效。
+- [x] 门禁命令全绿。
+- [ ] 手工清单 9 条：第 9 条（图标可辨认）已通过构建产物与拆图目检；第 1–8 条尚未实机走查。
 - [x] 开发日志与本文档进度记录同步。
 
 ## 进度记录
@@ -152,3 +156,6 @@
 - 2026-11-30 17:05：阶段 2 完成（步骤 6–15）。新增 `TagRail`（`w-44`，`lg` 以上常显）与 `useCaptureTags`；`CapturesPage` 改为 `[子栏][页头 + 列表/概览]`，筛选状态自持、`initialTagIds` 只作路由初值；概览在传入 `tagEditor` 时可就地打标签并按 `tagIds.length > 0` 重载；`TagsPage` 删除、`AppShell` 去掉标签导航与 `openTagInCaptures`；`TagRepository::create` 先按 NOCASE 查重并兜住 UNIQUE，撞名返回 `InvalidData("这个标签名已存在")`（`commands::tests` 的期望从 `Conflict` 改为 `Validation`，与 `rename` 同源），新增 db 与命令层断言。两列最小宽度下调到 `16rem/20rem`，顶部 chip 带 `lg` 以上隐藏。
 - 2026-11-30 17:05：阶段 3–4 完成（步骤 16–23）。前端与 Rust 的用户可见文案统一为「随记」「新建随记」，内部标识（表名、命令名、`capture` 前缀、事件名）未动；`platform::setup` 在 `debug_assertions` 下把 main / quick-capture 标题改成 `TomatoDesk Dev` / `快速收集 · TomatoDesk Dev`，侧栏在 `appEnvironment === "development"` 时显示 `DEV` 徽标。
 - 2026-11-30 17:05：门禁全绿：`tsc --noEmit`、`lint`、`test`（39）、`format:check`、`check:design`、`vite build`；Rust 侧 `fmt --check`、`test`（169 + 16）、`clippy --all-targets -- -D warnings` 通过。未实机走查 9 条手工清单，阶段 5–6 未开工。
+- 2026-11-30 17:11：阶段 5 中途纠偏。原本按步骤 26 尝试为 16px 另画一版简化图，做到一半发现已从「删三点 + 加粗提示符」的微调变成重新构图（放大窗口、收窄叶子、去掉底部暗红），会让小尺寸图案与正式图标不是同一个设计，遂停下与用户确认。**决策 D2**：直接用原图缩放，16px 不单独优化；理由见步骤 26。
+- 2026-11-30 17:16：阶段 5 完成（步骤 24–27）。源图移至 `assets/app-icon.png`，`public/icon.png` 删除（`git` 中本就是未跟踪文件，`dist/` 不再有 800KB 大图）；`pnpm tauri icon` 重新生成 `src-tauri/icons/` 全套，删除桌面端不用的 `icons/android`、`icons/ios`。`pnpm tauri build --debug --no-bundle` 构建通过，从 exe 提取的 32×32 图标确认为新图案。
+- 2026-11-30 17:16：阶段 6 经确认整段砍掉，未改代码。全计划收尾，等待合入 `main`。
