@@ -76,6 +76,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: null,
     enrichState: "skipped",
+    tags: [tags[0], tags[3]],
     createdAt: hoursAgo(5),
     updatedAt: minutesAgo(24),
   },
@@ -91,6 +92,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: "http_meta",
     enrichState: "resolved",
+    tags: [tags[2]],
     createdAt: hoursAgo(9),
     updatedAt: hoursAgo(2),
   },
@@ -107,6 +109,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: null,
     enrichState: "skipped",
+    tags: [tags[3]],
     createdAt: daysAgo(1),
     updatedAt: daysAgo(1),
   },
@@ -123,6 +126,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: "url",
     enrichState: "resolved",
+    tags: [],
     createdAt: daysAgo(2),
     updatedAt: daysAgo(2),
   },
@@ -138,6 +142,7 @@ const captures: CaptureSummary[] = [
     archivedAt: daysAgo(4),
     labelSource: null,
     enrichState: "skipped",
+    tags: [],
     createdAt: daysAgo(4),
     updatedAt: daysAgo(4),
   },
@@ -153,6 +158,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: "url",
     enrichState: "need_login",
+    tags: [],
     createdAt: daysAgo(5),
     updatedAt: daysAgo(3),
   },
@@ -168,6 +174,7 @@ const captures: CaptureSummary[] = [
     archivedAt: null,
     labelSource: "url",
     enrichState: "failed",
+    tags: [],
     createdAt: daysAgo(6),
     updatedAt: daysAgo(6),
   },
@@ -1282,7 +1289,13 @@ const pageFor = (input: CapturePageInput): CapturePage => {
   const filtered = captures
     .filter((capture) => input.archived == null || Boolean(capture.archivedAt) === input.archived)
     .filter((capture) => !input.kind || capture.kind === input.kind)
-    .filter((capture) => !input.repoId || capture.repoId === input.repoId);
+    .filter((capture) => !input.repoId || capture.repoId === input.repoId)
+    // 与后端一致：多个标签取交集，空集合表示不筛。
+    .filter(
+      (capture) =>
+        !input.tagIds?.length ||
+        input.tagIds.every((tagId) => capture.tags.some((ref) => ref.id === tagId)),
+    );
   return { captures: filtered, nextCursor: null, hasMore: false };
 };
 

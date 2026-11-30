@@ -7,9 +7,9 @@ use crate::{
             ApplyInboxActionInput, CountCapturesInput, CountInboxMessagesInput, CreateCaptureInput,
             CreateTagInput, CreateTaskInput, IdInput, InboxRuleFilterInput, InboxScopeInput,
             IngestInboxMessageInput, ListCapturesPageInput, ListInboxMessagesInput,
-            ListRepoThreadsInput, ListTasksPageInput, SaveInboxRuleInput, SearchCapturesInput,
-            SetCaptureTagsInput, UndoInboxActionInput, UpdateCaptureInput, UpdateRepoMetaInput,
-            UpdateTaskInput,
+            ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput, RenameTagInput,
+            SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput, UndoInboxActionInput,
+            UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
         },
         error::CommandErrorCode,
         inbox, repos, tags, tasks,
@@ -53,6 +53,7 @@ fn capture_commands_support_create_list_search_update_and_archive() {
     let page = captures::list_captures_page_in(
         &database,
         ListCapturesPageInput {
+            tag_ids: None,
             archived: None,
             kind: None,
             repo_id: None,
@@ -113,6 +114,7 @@ fn capture_commands_support_create_list_search_update_and_archive() {
         captures::list_captures_page_in(
             &database,
             ListCapturesPageInput {
+                tag_ids: None,
                 archived: Some(false),
                 kind: None,
                 repo_id: None,
@@ -129,6 +131,7 @@ fn capture_commands_support_create_list_search_update_and_archive() {
         captures::list_captures_page_in(
             &database,
             ListCapturesPageInput {
+                tag_ids: None,
                 archived: Some(true),
                 kind: None,
                 repo_id: None,
@@ -151,6 +154,193 @@ fn capture_commands_support_create_list_search_update_and_archive() {
     )
     .unwrap();
     assert_eq!(restored.archived_at, None);
+}
+
+/// 阶段 1：标签管理四个命令的行为与错误形状，合并/删除直接回新的计数列表。
+#[test]
+fn tag_commands_expose_counts_rename_merge_and_delete() {
+    let database = Database::in_memory().unwrap();
+    let capture = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("Tagged".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+    let rust = tags::create_tag_in(
+        &database,
+        CreateTagInput {
+            name: "rust".into(),
+            color: None,
+        },
+    )
+    .unwrap();
+    let design = tags::create_tag_in(
+        &database,
+        CreateTagInput {
+            name: "设计".into(),
+            color: None,
+        },
+    )
+    .unwrap();
+
+    tags::set_capture_tags_in(
+        &database,
+        SetCaptureTagsInput {
+            capture_id: capture.id.clone(),
+            tag_ids: vec![rust.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let counts = tags::list_tags_with_counts_in(&database).unwrap();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[0].id, rust.id, "按次数降序");
+    assert_eq!(counts[0].count, 1);
+    assert_eq!(counts[1].count, 0);
+
+    // 撞名：validation，且提示可引导去合并而不是重试。
+    let error = tags::rename_tag_in(
+        &database,
+        RenameTagInput {
+            id: design.id.clone(),
+            name: "RUST".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, CommandErrorCode::Validation);
+    assert_eq!(
+        serde_json::to_value(error).unwrap(),
+        json!({ "code": "validation", "message": "这个标签名已存在，可合并到它" })
+    );
+    let renamed = tags::rename_tag_in(
+        &database,
+        RenameTagInput {
+            id: design.id.clone(),
+            name: " 设计稿 ".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(renamed.name, "设计稿");
+
+    // 合并返回新的计数列表，from 标签消失。
+    let counts = tags::merge_tags_in(
+        &database,
+        MergeTagsInput {
+            from_id: design.id.clone(),
+            to_id: rust.id.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].count, 1);
+    assert!(
+        tags::list_tags_in(&database)
+            .unwrap()
+            .iter()
+            .all(|tag| tag.id != design.id)
+    );
+
+    // 自合并在命令层被挡住。
+    let error = tags::merge_tags_in(
+        &database,
+        MergeTagsInput {
+            from_id: rust.id.clone(),
+            to_id: rust.id.clone(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, CommandErrorCode::Validation);
+
+    // 删除返回新的计数列表，关联被级联清理。
+    let counts = tags::delete_tag_in(
+        &database,
+        IdInput {
+            id: rust.id.clone(),
+        },
+    )
+    .unwrap();
+    assert!(counts.is_empty());
+    assert!(
+        tags::get_capture_tags_in(
+            &database,
+            IdInput {
+                id: capture.id.clone()
+            }
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+/// 阶段 1：tagIds 去重、空值与上限校验，命令层也带回行内标签。
+#[test]
+fn capture_page_input_validates_tag_ids() {
+    let database = Database::in_memory().unwrap();
+    let capture = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("Tagged".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+    let rust = tags::create_tag_in(
+        &database,
+        CreateTagInput {
+            name: "rust".into(),
+            color: None,
+        },
+    )
+    .unwrap();
+    tags::set_capture_tags_in(
+        &database,
+        SetCaptureTagsInput {
+            capture_id: capture.id.clone(),
+            tag_ids: vec![rust.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let input = |tag_ids: Option<Vec<String>>| ListCapturesPageInput {
+        tag_ids,
+        archived: None,
+        kind: None,
+        repo_id: None,
+        sort: None,
+        cursor: None,
+        limit: None,
+    };
+
+    let page = captures::list_captures_page_in(
+        &database,
+        input(Some(vec![rust.id.clone(), rust.id.clone()])),
+    )
+    .unwrap();
+    assert_eq!(page.captures.len(), 1, "重复 id 去重后仍是同一个 AND 条件");
+    assert_eq!(page.captures[0].id, capture.id);
+    assert_eq!(page.captures[0].tags.len(), 1, "命令层也带回行内标签");
+
+    let error =
+        captures::list_captures_page_in(&database, input(Some(vec!["  ".into()]))).unwrap_err();
+    assert_eq!(error.code, CommandErrorCode::Validation);
+
+    let too_many = (0..=100).map(|index| format!("tag-{index}")).collect();
+    let error = captures::list_captures_page_in(&database, input(Some(too_many))).unwrap_err();
+    assert_eq!(error.code, CommandErrorCode::Validation);
 }
 
 #[test]
@@ -308,6 +498,7 @@ fn capture_pages_walk_with_keyset_cursors_and_counts_match_the_rows() {
         let page = captures::list_captures_page_in(
             &database,
             ListCapturesPageInput {
+                tag_ids: None,
                 archived: None,
                 kind: None,
                 repo_id: None,
@@ -350,6 +541,7 @@ fn capture_pages_reject_invalid_cursors_and_out_of_range_limits() {
     let error = captures::list_captures_page_in(
         &database,
         ListCapturesPageInput {
+            tag_ids: None,
             archived: None,
             kind: None,
             repo_id: None,
@@ -365,6 +557,7 @@ fn capture_pages_reject_invalid_cursors_and_out_of_range_limits() {
         let error = captures::list_captures_page_in(
             &database,
             ListCapturesPageInput {
+                tag_ids: None,
                 archived: None,
                 kind: None,
                 repo_id: None,
@@ -473,6 +666,7 @@ fn captures_can_be_scoped_to_a_repository() {
     let page = captures::list_captures_page_in(
         &database,
         ListCapturesPageInput {
+            tag_ids: None,
             archived: None,
             kind: None,
             repo_id: Some(repo.id.clone()),
@@ -487,6 +681,7 @@ fn captures_can_be_scoped_to_a_repository() {
     let unscoped = captures::list_captures_page_in(
         &database,
         ListCapturesPageInput {
+            tag_ids: None,
             archived: None,
             kind: None,
             repo_id: None,

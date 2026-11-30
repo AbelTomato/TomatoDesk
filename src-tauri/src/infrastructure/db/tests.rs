@@ -1,6 +1,6 @@
 use super::{Database, DbError, MANUAL_SOURCE_ID};
 use crate::domain::{
-    CaptureKind, CapturePageQuery, CaptureSort, CaptureSummary, EmailTls, EnrichState,
+    CaptureKind, CapturePage, CapturePageQuery, CaptureSort, CaptureSummary, EmailTls, EnrichState,
     GithubRelease, GithubThread, GithubThreadComment, InboxAction, InboxPageQuery, InboxRuleAction,
     InboxRuleFilter, InboxRuleForm, InboxRulePreview, InboxScope, InboxSourceKind, InboxTab,
     KeysetCursor, LabelSource, NewCapture, NewInboxMessage, NewSyncRun, NewTask, ReadBackAction,
@@ -100,7 +100,7 @@ fn migrations_are_idempotent_and_captures_support_crud() {
             )
         })
         .unwrap();
-    assert_eq!(migration_count, 10);
+    assert_eq!(migration_count, 11);
     let captures = db.captures();
     let created = captures
         .create(capture("First title", "first body"))
@@ -435,6 +435,229 @@ fn tags_and_capture_tag_links_obey_foreign_keys() {
     assert!(tags.delete(&tag.id).unwrap());
 }
 
+/// 阶段 1：多标签 AND 筛选与键集分页共存，列表与搜索结果都批量回填标签。
+#[test]
+fn capture_pages_and_search_filter_and_backfill_tags() {
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let tags = db.tags();
+    let rust = tags.create("rust", None).unwrap();
+    let design = tags.create("设计", None).unwrap();
+    let sqlite = tags.create("sqlite", None).unwrap();
+
+    // 标签组合：{rust}、{rust, 设计}、{rust, 设计, sqlite}、{}。
+    let mut ids = Vec::new();
+    for title in ["only rust", "rust and design", "all three", "no tags"] {
+        ids.push(captures.create(capture(title, "body")).unwrap().id);
+    }
+    tags.set_capture_tags(&ids[0], std::slice::from_ref(&rust.id))
+        .unwrap();
+    tags.set_capture_tags(&ids[1], &[rust.id.clone(), design.id.clone()])
+        .unwrap();
+    tags.set_capture_tags(
+        &ids[2],
+        &[rust.id.clone(), design.id.clone(), sqlite.id.clone()],
+    )
+    .unwrap();
+
+    let page_with = |tag_ids: Vec<String>, cursor: Option<KeysetCursor>, limit: u32| {
+        captures
+            .page(&CapturePageQuery {
+                archived: None,
+                kind: None,
+                repo_id: None,
+                tag_ids,
+                sort: CaptureSort::Updated,
+                cursor,
+                limit,
+            })
+            .unwrap()
+    };
+    let ids_of = |page: &CapturePage| {
+        page.captures
+            .iter()
+            .map(|capture| capture.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // 逐条 EXISTS 是 AND：单标签 3 条、双标签 2 条、三标签 1 条。
+    assert_eq!(
+        sorted(ids_of(&page_with(vec![rust.id.clone()], None, 50))),
+        sorted(vec![ids[0].clone(), ids[1].clone(), ids[2].clone()])
+    );
+    assert_eq!(
+        sorted(ids_of(&page_with(
+            vec![rust.id.clone(), design.id.clone()],
+            None,
+            50
+        ))),
+        sorted(vec![ids[1].clone(), ids[2].clone()])
+    );
+    assert_eq!(
+        ids_of(&page_with(
+            vec![rust.id.clone(), design.id.clone(), sqlite.id.clone()],
+            None,
+            50
+        )),
+        vec![ids[2].clone()]
+    );
+    assert!(
+        page_with(vec!["missing-tag".into()], None, 50)
+            .captures
+            .is_empty()
+    );
+    assert_eq!(
+        page_with(vec![], None, 50).captures.len(),
+        4,
+        "空 tagIds 表示不筛标签"
+    );
+
+    // 标签在同一连接上回填，集合与 `for_capture` 一致；无标签的行保持空。
+    let page = page_with(vec![], None, 50);
+    let two = page.captures.iter().find(|c| c.id == ids[1]).unwrap();
+    assert_eq!(
+        sorted(two.tags.iter().map(|tag| tag.id.clone()).collect()),
+        sorted(
+            tags.for_capture(&ids[1])
+                .unwrap()
+                .iter()
+                .map(|tag| tag.id.clone())
+                .collect()
+        )
+    );
+    assert!(
+        page.captures
+            .iter()
+            .find(|c| c.id == ids[3])
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+
+    // AND 条件叠在 cursor 之前：两页合起来不重不漏。
+    let first = page_with(vec![rust.id.clone()], None, 2);
+    assert!(first.has_more);
+    assert_eq!(first.captures.len(), 2);
+    let cursor = KeysetCursor::parse(first.next_cursor.as_deref().unwrap()).unwrap();
+    let second = page_with(vec![rust.id.clone()], Some(cursor), 2);
+    assert!(!second.has_more);
+    let mut walked = ids_of(&first);
+    walked.extend(ids_of(&second));
+    assert_eq!(walked.len(), 3);
+    assert_eq!(
+        walked
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3,
+        "分页不能重复或漏行"
+    );
+
+    // 搜索结果同样是 CaptureSummary，标签不能恒为空。
+    let searched = captures.search("rust").unwrap();
+    assert_eq!(searched.len(), 2);
+    let found = searched.iter().find(|c| c.id == ids[1]).unwrap();
+    assert_eq!(found.tags.len(), 2, "搜索结果也要回填标签");
+}
+
+/// 阶段 1：计数列表、撞名不自动合并、合并去重关联、删除由 FK 级联清理。
+#[test]
+fn tag_repository_manages_counts_rename_merge_and_cascade() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let tags = db.tags();
+    let rust = tags.create("rust", None).unwrap();
+    let design = tags.create("设计", None).unwrap();
+    let unused = tags.create("unused", None).unwrap();
+
+    let a = captures.create(capture("A", "body")).unwrap();
+    let b = captures.create(capture("B", "body")).unwrap();
+    let c = captures.create(capture("C", "body")).unwrap();
+    tags.set_capture_tags(&a.id, &[rust.id.clone(), design.id.clone()])
+        .unwrap();
+    tags.set_capture_tags(&b.id, std::slice::from_ref(&rust.id))
+        .unwrap();
+    tags.set_capture_tags(&c.id, std::slice::from_ref(&design.id))
+        .unwrap();
+
+    let counts = tags.list_with_counts().unwrap();
+    assert_eq!(counts.len(), 3);
+    assert_eq!(counts.iter().find(|t| t.id == rust.id).unwrap().count, 2);
+    assert_eq!(counts.iter().find(|t| t.id == design.id).unwrap().count, 2);
+    assert_eq!(counts.iter().find(|t| t.id == unused.id).unwrap().count, 0);
+    assert_eq!(counts.last().unwrap().id, unused.id, "0 次标签排在最后");
+
+    // 撞名返回 InvalidData，文案是给前端直接展示的合并提示。
+    let error = tags.rename(&design.id, " RUST ").unwrap_err();
+    match error {
+        DbError::InvalidData(message) => assert!(
+            message.contains("已存在") && message.contains("合并"),
+            "unexpected message: {message}"
+        ),
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+    assert_eq!(tags.get(&design.id).unwrap().unwrap().name, "设计");
+    assert_eq!(tags.rename(&design.id, "设计稿").unwrap().name, "设计稿");
+
+    // a 同时挂两个标签：INSERT OR IGNORE 去重，合并后每条只剩一条 rust 关联。
+    tags.merge(&design.id, &rust.id).unwrap();
+    assert!(tags.get(&design.id).unwrap().is_none());
+    for id in [&a.id, &b.id, &c.id] {
+        let attached = tags.for_capture(id).unwrap();
+        assert_eq!(attached.len(), 1, "每条只留一条 rust 关联");
+        assert_eq!(attached[0].id, rust.id);
+    }
+    let counts = tags.list_with_counts().unwrap();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts.iter().find(|t| t.id == rust.id).unwrap().count, 3);
+    assert!(tags.merge(&unused.id, &unused.id).is_ok(), "自合并是空操作");
+    assert!(matches!(
+        tags.merge(&unused.id, "missing-tag"),
+        Err(DbError::NotFound(_))
+    ));
+
+    // 删标签由 CASCADE 清掉关联，随手记本身不受影响。
+    assert!(tags.delete(&rust.id).unwrap());
+    for id in [&a.id, &b.id, &c.id] {
+        assert!(tags.for_capture(id).unwrap().is_empty());
+        assert!(captures.get(id).unwrap().is_some());
+    }
+    assert_eq!(tags.list_with_counts().unwrap().len(), 1);
+    assert!(!tags.delete("missing-tag").unwrap());
+}
+
+/// 阶段 1：迁移 0011 的反查索引生效，按 tag_id 反查走索引而不是全表扫。
+#[test]
+fn capture_tags_reverse_lookup_uses_the_tag_index() {
+    let db = Database::in_memory().unwrap();
+    db.migrate().unwrap();
+    let capture = db.captures().create(capture("indexed", "body")).unwrap();
+    let tag = db.tags().create("indexed-tag", None).unwrap();
+    db.tags()
+        .set_capture_tags(&capture.id, std::slice::from_ref(&tag.id))
+        .unwrap();
+
+    db.with_connection(|connection| {
+        let mut statement = connection
+            .prepare("EXPLAIN QUERY PLAN SELECT capture_id FROM capture_tags WHERE tag_id = ?1")
+            .unwrap();
+        let plan = statement
+            .query_map([tag.id.as_str()], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join(" | ");
+        assert!(plan.contains("capture_tags_tag"), "query plan: {plan}");
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn repo_workspace_upserts_threads_releases_and_counts_by_relation() {
     let db = Database::in_memory().unwrap();
@@ -539,6 +762,7 @@ fn repo_workspace_upserts_threads_releases_and_counts_by_relation() {
             archived: None,
             kind: None,
             repo_id: Some(repo.id.clone()),
+            tag_ids: Vec::new(),
             sort: CaptureSort::Updated,
             cursor: None,
             limit: 10,
@@ -1485,7 +1709,7 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(10),
+        Some(11),
         "opening a v5 database lands on the latest version"
     );
     assert_eq!(database.tasks().counts().unwrap().all, 0);

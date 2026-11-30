@@ -25,5 +25,5 @@ pub use inbox::{
     NewInboxMessage, ReadBackAction, ReadBackErrorKind, ReadBackStatus, TriageOutcome,
 };
 pub use sync_run::{NewSyncRun, SyncRun, SyncRunStatus};
-pub use tag::Tag;
+pub use tag::{Tag, TagRef, TagWithCount};
 pub use task::{NewTask, Task, TaskCounts, TaskCursor, TaskPage, TaskPageQuery, TaskStatus};

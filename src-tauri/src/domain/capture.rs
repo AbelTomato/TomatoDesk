@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 use super::cursor::KeysetCursor;
+use super::tag::TagRef;
 
 /// 随手记列表沿用同一套键集游标编码。
 pub type CaptureCursor = KeysetCursor;
@@ -168,6 +169,8 @@ pub struct CaptureSummary {
     pub label_source: Option<LabelSource>,
     /// 补全状态，列表用来提示「抓取中 / 需要登录 / 未能抓取」。
     pub enrich_state: EnrichState,
+    /// 列表行上的标签，按名字排序；由仓储批量回填，不在主查询里 JOIN。
+    pub tags: Vec<TagRef>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -186,6 +189,7 @@ impl From<&Capture> for CaptureSummary {
             archived_at: capture.archived_at.clone(),
             label_source: capture.label_source,
             enrich_state: capture.enrich_state,
+            tags: Vec::new(),
             created_at: capture.created_at.clone(),
             updated_at: capture.updated_at.clone(),
         }
@@ -200,6 +204,8 @@ pub struct CapturePageQuery {
     pub kind: Option<CaptureKind>,
     /// 只看挂在某个仓库下的随手记。
     pub repo_id: Option<String>,
+    /// 同时带有这些标签（AND）；空表示不筛标签。
+    pub tag_ids: Vec<String>,
     pub sort: CaptureSort,
     pub cursor: Option<CaptureCursor>,
     pub limit: u32,

@@ -125,6 +125,8 @@ pub struct ListCapturesPageInput {
     pub archived: Option<bool>,
     pub kind: Option<CaptureKind>,
     pub repo_id: Option<String>,
+    /// 同时带有这些标签（AND）；空或缺省表示不筛标签。
+    pub tag_ids: Option<Vec<String>>,
     pub sort: Option<CaptureSort>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
@@ -146,10 +148,23 @@ impl ListCapturesPageInput {
             }
             _ => None,
         };
+        let mut tag_ids: Vec<String> = Vec::new();
+        for raw in self.tag_ids.unwrap_or_default() {
+            let id = required_text("tagIds", raw, MAX_ID_LENGTH)?;
+            if !tag_ids.contains(&id) {
+                tag_ids.push(id);
+            }
+        }
+        if tag_ids.len() > MAX_TAGS_PER_ITEM {
+            return Err(CommandError::validation(format!(
+                "tagIds must contain at most {MAX_TAGS_PER_ITEM} ids"
+            )));
+        }
         Ok(CapturePageQuery {
             archived: self.archived,
             kind: self.kind,
             repo_id: optional_text("repoId", self.repo_id, MAX_ID_LENGTH)?,
+            tag_ids,
             sort: self.sort.unwrap_or(CaptureSort::Updated),
             cursor,
             limit,
@@ -234,6 +249,40 @@ impl CreateTagInput {
 pub struct SetCaptureTagsInput {
     pub capture_id: String,
     pub tag_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameTagInput {
+    pub id: String,
+    pub name: String,
+}
+
+impl RenameTagInput {
+    pub(super) fn validate(self) -> CommandResult<Self> {
+        Ok(Self {
+            id: required_text("id", self.id, MAX_ID_LENGTH)?,
+            name: required_text("name", self.name, 128)?,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeTagsInput {
+    pub from_id: String,
+    pub to_id: String,
+}
+
+impl MergeTagsInput {
+    pub(super) fn validate(self) -> CommandResult<Self> {
+        let from_id = required_text("fromId", self.from_id, MAX_ID_LENGTH)?;
+        let to_id = required_text("toId", self.to_id, MAX_ID_LENGTH)?;
+        if from_id == to_id {
+            return Err(CommandError::validation("cannot merge a tag into itself"));
+        }
+        Ok(Self { from_id, to_id })
+    }
 }
 
 #[derive(Debug, Deserialize)]

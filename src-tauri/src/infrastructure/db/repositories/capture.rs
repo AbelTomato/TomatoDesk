@@ -163,6 +163,16 @@ impl CaptureRepository {
             sql.push_str(" AND repo_id = ?");
             values.push(Value::Text(repo_id.clone()));
         }
+        // 多标签取交集：逐条 EXISTS 叠加，键集分页的单行比较保持不变。
+        // 用 GROUP BY + HAVING COUNT 会迫使分页再包一层子查询，条件还得写两遍。
+        for tag_id in &query.tag_ids {
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM capture_tags
+                               WHERE capture_tags.capture_id = captures.id
+                                 AND capture_tags.tag_id = ?)",
+            );
+            values.push(Value::Text(tag_id.clone()));
+        }
         if let Some(cursor) = &query.cursor {
             sql.push_str(&format!(" AND ({column} < ? OR ({column} = ? AND id < ?))"));
             values.push(Value::Text(cursor.value.clone()));
@@ -182,6 +192,17 @@ impl CaptureRepository {
             let has_more = captures.len() > limit as usize;
             if has_more {
                 captures.truncate(limit as usize);
+            }
+            // 标签在同一连接上批量回填，避免列表逐行查询。
+            let ids = captures
+                .iter()
+                .map(|capture| capture.id.clone())
+                .collect::<Vec<_>>();
+            let mut tags = super::tag::TagRepository::load_for_captures(connection, &ids)?;
+            for capture in &mut captures {
+                if let Some(found) = tags.remove(&capture.id) {
+                    capture.tags = found;
+                }
             }
             let next_cursor = if has_more {
                 captures.last().map(|capture| {
@@ -411,7 +432,22 @@ impl CaptureRepository {
                  LIMIT ?2"
             ))?;
             let rows = statement.query_map(params![query, SEARCH_LIMIT], raw_summary)?;
-            rows.map(|row| decode_summary(row?)).collect()
+            let mut captures = rows
+                .map(|row| decode_summary(row?))
+                .collect::<DbResult<Vec<_>>>()?;
+            // 与 `page` 同一套回填：搜索结果也是 CaptureSummary，标签不能恒为空。
+            // 必须复用当前连接，`with_connection` 嵌套会等锁。
+            let ids = captures
+                .iter()
+                .map(|capture| capture.id.clone())
+                .collect::<Vec<_>>();
+            let mut tags = super::tag::TagRepository::load_for_captures(connection, &ids)?;
+            for capture in &mut captures {
+                if let Some(found) = tags.remove(&capture.id) {
+                    capture.tags = found;
+                }
+            }
+            Ok(captures)
         })
     }
 
@@ -545,6 +581,8 @@ fn decode_summary(row: RawSummary) -> DbResult<CaptureSummary> {
             .map(|value| parse_value(value, "label source"))
             .transpose()?,
         enrich_state: parse_value(row.10, "enrich state")?,
+        // 标签由 `page` / `search` 在同一个连接上批量回填，单行解码时留空。
+        tags: Vec::new(),
         created_at: row.11,
         updated_at: row.12,
     })

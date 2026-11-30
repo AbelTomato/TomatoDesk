@@ -83,6 +83,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../../migrations/0010_capture_label_source.sql"),
         message: None,
     },
+    Migration {
+        version: 11,
+        name: "capture_tags_index",
+        sql: include_str!("../../../migrations/0011_capture_tags_index.sql"),
+        message: None,
+    },
 ];
 
 /// 本次启动执行了迁移时留下的痕迹，供前端提示。

@@ -55,6 +55,8 @@ export interface CaptureSummary {
   /** 标题的来源；笔记类为 null。 */
   labelSource: LabelSource | null;
   enrichState: EnrichState;
+  /** 列表行的标签，按名字排序；筛选带与行内 chip 共用这份数据。 */
+  tags: TagRef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -77,6 +79,8 @@ export interface CapturePageInput {
   archived?: boolean | null;
   kind?: CaptureKind | null;
   repoId?: string | null;
+  /** 同时带有这些标签（AND）；空表示不筛。 */
+  tagIds?: string[];
   sort?: CaptureSort;
   cursor?: string | null;
   limit?: number;
@@ -144,6 +148,19 @@ export interface Tag {
   name: string;
   color: string | null;
   createdAt: string;
+}
+
+/** 列表行上的标签：只带 id 与名字，颜色不参与展示。 */
+export interface TagRef {
+  id: string;
+  name: string;
+}
+
+/** 标签导航页的一行。 */
+export interface TagWithCount {
+  id: string;
+  name: string;
+  count: number;
 }
 
 export interface CreateTagInput {
@@ -734,6 +751,32 @@ export function openSiteLogin(url: string): Promise<void> {
 export async function listTags(): Promise<Tag[]> {
   const mocked = await preview((data) => data.tags);
   return mocked ?? call("list_tags");
+}
+
+/** 标签导航页：带使用次数，按次数降序。 */
+export async function listTagsWithCounts(): Promise<TagWithCount[]> {
+  const mocked = await preview((data) =>
+    data.tags.map((tag) => ({
+      id: tag.id,
+      name: tag.name,
+      count: data.captures.filter((capture) => capture.tags.some((ref) => ref.id === tag.id))
+        .length,
+    })),
+  );
+  return mocked ?? call("list_tags_with_counts");
+}
+
+export function renameTag(id: string, name: string): Promise<Tag> {
+  return call("rename_tag", { input: { id, name } });
+}
+
+/** 合并成功后直接返回新的计数列表，省一次往返。 */
+export function mergeTags(fromId: string, toId: string): Promise<TagWithCount[]> {
+  return call("merge_tags", { input: { fromId, toId } });
+}
+
+export function deleteTag(id: string): Promise<TagWithCount[]> {
+  return call("delete_tag", { input: { id } });
 }
 
 export function createTag(input: CreateTagInput): Promise<Tag> {
