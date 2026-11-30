@@ -9,6 +9,8 @@ use crate::{
 };
 
 const TAG_FIELDS: &str = "id, name, color, created_at";
+/// 新建与改名撞名时的同一句提示；界面据「已存在」判断要不要引导去合并。
+const TAG_NAME_TAKEN: &str = "这个标签名已存在";
 /// `IN (...)` 一次最多绑多少个 id。SQLite 的变量上限远高于此，分批只为语句缓存友好。
 const ID_CHUNK: usize = 500;
 
@@ -21,6 +23,8 @@ impl TagRepository {
         Self { database }
     }
 
+    /// 新建标签。撞名不是数据库错误，而是「已存在，选它或改名」这类可操作的提示，
+    /// 因此先按 NOCASE 查一遍，文案与 `rename` 同一句开头。
     pub fn create(&self, name: &str, color: Option<&str>) -> DbResult<Tag> {
         let name = name.trim();
         if name.is_empty() {
@@ -28,10 +32,25 @@ impl TagRepository {
         }
         let id = Uuid::new_v4().to_string();
         self.database.with_connection(|connection| {
-            connection.execute(
+            let taken: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tags WHERE name = ?1 COLLATE NOCASE)",
+                [name],
+                |row| row.get(0),
+            )?;
+            if taken {
+                return Err(DbError::InvalidData(TAG_NAME_TAKEN.into()));
+            }
+            // 先查后插在并发下仍可能撞 UNIQUE，同一条路径一并映射成同样的提示。
+            if let Err(error) = connection.execute(
                 "INSERT INTO tags(id, name, color) VALUES (?1, ?2, ?3)",
                 params![id, name, color],
-            )?;
+            ) {
+                return if is_unique_violation(&error) {
+                    Err(DbError::InvalidData(TAG_NAME_TAKEN.into()))
+                } else {
+                    Err(error.into())
+                };
+            }
             get_tag(connection, &id)?.ok_or(DbError::NotFound("tag"))
         })
     }
@@ -185,6 +204,14 @@ impl TagRepository {
             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
         })
     }
+}
+
+fn is_unique_violation(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if inner.code == rusqlite::ErrorCode::ConstraintViolation
+    )
 }
 
 fn get_tag(connection: &Connection, id: &str) -> DbResult<Option<Tag>> {

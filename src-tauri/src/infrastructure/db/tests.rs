@@ -750,6 +750,24 @@ fn tag_repository_manages_counts_rename_merge_and_cascade() {
     assert!(!tags.delete("missing-tag").unwrap());
 }
 
+/// 新建撞名：返回可操作的提示而不是 SQL 约束错误，库里也不会多出一行。
+#[test]
+fn tag_repository_rejects_duplicate_names_on_create() {
+    let db = Database::in_memory().unwrap();
+    let tags = db.tags();
+    let created = tags.create(" Rust ", None).unwrap();
+    assert_eq!(created.name, "Rust", "入库前会 trim");
+
+    let error = tags.create("rust", None).unwrap_err();
+    match error {
+        DbError::InvalidData(message) => {
+            assert!(message.contains("已存在"), "unexpected message: {message}")
+        }
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+    assert_eq!(tags.list().unwrap().len(), 1, "撞名不应留下多余标签");
+}
+
 /// 阶段 1：迁移 0011 的反查索引生效，按 tag_id 反查走索引而不是全表扫。
 #[test]
 fn capture_tags_reverse_lookup_uses_the_tag_index() {

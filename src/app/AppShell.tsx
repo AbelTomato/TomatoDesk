@@ -2,14 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import { Button, Row } from "../components/ui";
+import { Badge, Button, Row } from "../components/ui";
 import CapturesPage from "../features/captures/CapturesPage";
 import InboxPage from "../features/inbox/InboxPage";
 import RepoDetail from "../features/repos/RepoDetail";
 import ReposPage from "../features/repos/ReposPage";
 import SearchPage from "../features/search/SearchPage";
 import SettingsPage from "../features/settings/SettingsPage";
-import TagsPage from "../features/tags/TagsPage";
 import TasksPage from "../features/tasks/TasksPage";
 import UpdateToast from "../features/update/UpdateToast";
 import {
@@ -23,9 +22,10 @@ import {
   type MigrationNotice,
   type TaskCounts,
 } from "../lib/api";
+import { appEnvironment } from "../lib/env";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
 
-type View = "inbox" | "tasks" | "captures" | "tags" | "repos" | "search" | "settings";
+type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
 
 const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 const emptyTaskCounts: TaskCounts = { open: 0, done: 0, cancelled: 0, all: 0 };
@@ -40,8 +40,7 @@ const emptyInboxCounts: InboxCounts = {
 const navItems: Array<{ id: View; label: string }> = [
   { id: "inbox", label: "收件箱" },
   { id: "tasks", label: "待办" },
-  { id: "captures", label: "随手记" },
-  { id: "tags", label: "标签" },
+  { id: "captures", label: "随记" },
   { id: "repos", label: "仓库" },
   { id: "search", label: "搜索" },
   { id: "settings", label: "设置" },
@@ -49,14 +48,15 @@ const navItems: Array<{ id: View; label: string }> = [
 
 /**
  * `?view=captures&repo=<id>&thread=<id>&tag=<id>` 只用于逐页走查与分享定位，
- * 缺省是随手记页；`tag` 是标签页跳过来的初始筛选。
+ * 缺省是随记页；`tag` 是子栏的初始筛选。标签已并入随记页，
+ * 旧链接 `?view=tags` 不再命中导航项，自然落到随记页。
  */
 function readInitialRoute(): {
   view: View;
   repoId: string | null;
   threadId: string | null;
   inboxMessageId: string | null;
-  captureTagIds: string[];
+  initialTagIds: string[];
 } {
   const params = new URLSearchParams(window.location.search);
   const requested = params.get("view");
@@ -67,7 +67,7 @@ function readInitialRoute(): {
     repoId: view === "repos" ? params.get("repo") : null,
     threadId: view === "repos" ? params.get("thread") : null,
     inboxMessageId: view === "inbox" ? params.get("message") : null,
-    captureTagIds: tagId ? [tagId] : [],
+    initialTagIds: tagId ? [tagId] : [],
   };
 }
 
@@ -78,8 +78,6 @@ function AppShell() {
   /** 只作为详情页的初值：真正的开关在 RepoDetail 内部，返回列表时由这里清空。 */
   const [threadId, setThreadId] = useState<string | null>(route.threadId);
   const [inboxMessageId, setInboxMessageId] = useState<string | null>(route.inboxMessageId);
-  /** 标签页跳转时带过去的筛选，与 repoId 同级；普通导航进入随手记时清空。 */
-  const [captureTagIds, setCaptureTagIds] = useState<string[]>(route.captureTagIds);
   const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
   const [taskCounts, setTaskCounts] = useState<TaskCounts>(emptyTaskCounts);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>(emptyInboxCounts);
@@ -142,21 +140,10 @@ function AppShell() {
   function navigate(next: View) {
     setView(next);
     setInboxMessageId(null);
-    // 导航栏进入随手记意味着「从头看」，不带上次从标签页跳来的筛选。
-    setCaptureTagIds([]);
     if (next !== "repos") {
       setRepoId(null);
       setThreadId(null);
     }
-  }
-
-  /** 标签页点卡片：切到随手记并按这个标签筛选（多选 AND 的初始值只有一个）。 */
-  function openTagInCaptures(tagId: string) {
-    setCaptureTagIds([tagId]);
-    setInboxMessageId(null);
-    setRepoId(null);
-    setThreadId(null);
-    setView("captures");
   }
 
   /** 收件箱里的通知命中本地线程时，直接落到仓库详情的线程页。 */
@@ -187,12 +174,13 @@ function AppShell() {
   return (
     <main className="flex min-h-screen flex-col bg-background text-foreground lg:h-screen lg:overflow-hidden lg:flex-row">
       <aside className="flex w-full shrink-0 flex-col border-b border-border px-4 py-4 lg:h-full lg:w-60 lg:overflow-y-auto lg:border-r lg:border-b-0 lg:px-5 lg:py-6">
-        <div className="flex items-baseline justify-between gap-4 lg:block">
+        <div className="flex items-center gap-2">
           <h1 className="text-base font-bold tracking-tight">TomatoDesk</h1>
+          {appEnvironment === "development" ? <Badge tone="outline">DEV</Badge> : null}
         </div>
 
         <Button className="mt-5 w-full" onClick={() => void openCapture()}>
-          随手记一条
+          新建随记
         </Button>
 
         <nav className="mt-5 grid grid-cols-2 gap-1 lg:grid-cols-1" aria-label="主导航">
@@ -251,12 +239,7 @@ function AppShell() {
             />
           ) : null}
           {view === "tasks" ? <TasksPage onOpenMessage={openInboxMessage} /> : null}
-          {view === "captures" ? (
-            <CapturesPage tagIds={captureTagIds} onTagIdsChange={setCaptureTagIds} />
-          ) : null}
-          {view === "tags" ? (
-            <TagsPage onOpenTag={openTagInCaptures} onOpenCaptures={() => navigate("captures")} />
-          ) : null}
+          {view === "captures" ? <CapturesPage initialTagIds={route.initialTagIds} /> : null}
           {view === "repos" ? (
             repoId ? (
               <RepoDetail repoId={repoId} initialThreadId={threadId} onBack={closeRepo} />

@@ -572,6 +572,7 @@ fn tag_commands_create_list_and_replace_capture_tags() {
     .unwrap_err();
     assert_eq!(error.code, CommandErrorCode::NotFound);
 
+    // 撞名与 rename 走同一条路径：Validation + 可操作的中文提示，而不是泛化的 Conflict。
     let error = tags::create_tag_in(
         &database,
         CreateTagInput {
@@ -580,7 +581,8 @@ fn tag_commands_create_list_and_replace_capture_tags() {
         },
     )
     .unwrap_err();
-    assert_eq!(error.code, CommandErrorCode::Conflict);
+    assert_eq!(error.code, CommandErrorCode::Validation);
+    assert!(error.message.contains("已存在"));
 }
 
 #[test]
