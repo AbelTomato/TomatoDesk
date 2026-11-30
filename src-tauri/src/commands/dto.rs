@@ -195,20 +195,39 @@ pub struct ArchiveCapturesInput {
 
 impl ArchiveCapturesInput {
     pub(super) fn validate(mut self) -> CommandResult<Self> {
-        if self.ids.is_empty() {
-            return Err(CommandError::validation("ids cannot be empty"));
-        }
-        let mut seen = HashSet::with_capacity(self.ids.len());
-        self.ids = self
-            .ids
-            .into_iter()
-            .map(|id| required_text("ids", id, MAX_ID_LENGTH))
-            .collect::<CommandResult<Vec<_>>>()?
-            .into_iter()
-            .filter(|id| seen.insert(id.clone()))
-            .collect();
+        self.ids = normalize_capture_ids(self.ids)?;
         Ok(self)
     }
+}
+
+/// 删除入参：硬删除不可逆，单条删除也走这里（`ids.len() == 1`）。
+/// 与归档共用同一套 id 规范化，避免两处的空值 / 重复 id 处理不一致。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteCapturesInput {
+    pub ids: Vec<String>,
+}
+
+impl DeleteCapturesInput {
+    pub(super) fn validate(mut self) -> CommandResult<Self> {
+        self.ids = normalize_capture_ids(self.ids)?;
+        Ok(self)
+    }
+}
+
+/// 去空白、逐条校验长度、去重并保持顺序；空列表直接拒绝。
+fn normalize_capture_ids(ids: Vec<String>) -> CommandResult<Vec<String>> {
+    if ids.is_empty() {
+        return Err(CommandError::validation("ids cannot be empty"));
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    Ok(ids
+        .into_iter()
+        .map(|id| required_text("ids", id, MAX_ID_LENGTH))
+        .collect::<CommandResult<Vec<_>>>()?
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]

@@ -32,6 +32,8 @@ interface CaptureDetailPageProps {
   onNewTagNameChange: (value: string) => void;
   onOpenLink: () => void;
   onToggleArchived: () => void;
+  /** 硬删除当前这条：不可逆，二次确认由本组件负责。 */
+  onDelete: () => void;
   onToggleTag: (tagId: string) => void;
   onAddTag: (event: React.FormEvent<HTMLFormElement>) => void;
   onRetryEnrich: () => void;
@@ -59,6 +61,7 @@ function CaptureDetailPage({
   onNewTagNameChange,
   onOpenLink,
   onToggleArchived,
+  onDelete,
   onToggleTag,
   onAddTag,
   onRetryEnrich,
@@ -78,6 +81,8 @@ function CaptureDetailPage({
   const [draft, setDraft] = useState(() => draftFromCapture(capture, null));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  /** 删除的二次确认：点击第一下只切换确认态，切页 / Esc / 改草稿都会复位。 */
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   /** 基准按 id 固定：后台单行刷新或补全改标题都不该让 dirty 跳变。 */
   const baselineRef = useRef({ id: capture.id, values: draft });
   if (baselineRef.current.id !== capture.id) {
@@ -92,8 +97,14 @@ function CaptureDetailPage({
     setDraft((current) => ({ ...current, body: nextBody }));
   }, [body?.body, body?.id, capture.id]);
 
+  // 有未保存的修改就不该停在删除确认态：真删下去草稿会跟着记录一起消失。
+  useEffect(() => {
+    if (dirty) setConfirmingDelete(false);
+  }, [dirty]);
+
   const requestBack = useCallback(() => {
     if (saving) return;
+    setConfirmingDelete(false);
     if (dirty && !window.confirm("有未保存的修改。放弃修改并离开详情吗？")) return;
     onBack();
   }, [dirty, onBack, saving]);
@@ -149,6 +160,11 @@ function CaptureDetailPage({
     function handleShortcut(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
+        // 先撤掉删除确认，再按下一次才离开详情，避免一下 Esc 既取消又跳走。
+        if (confirmingDelete) {
+          setConfirmingDelete(false);
+          return;
+        }
         requestBack();
         return;
       }
@@ -160,7 +176,7 @@ function CaptureDetailPage({
 
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [requestBack, save]);
+  }, [confirmingDelete, requestBack, save]);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -362,6 +378,41 @@ function CaptureDetailPage({
           >
             {capture.archivedAt ? "取消归档" : "归档"}
           </Button>
+        </section>
+
+        <section className="mt-8 border-t border-border pt-5" aria-label="删除">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="mr-auto">
+              <h3 className="text-xs font-medium text-muted-foreground">删除</h3>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                删除后不可恢复；只想收起来请先归档。
+              </p>
+            </div>
+            {confirmingDelete ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={mutating || dirty}
+                  onClick={onDelete}
+                >
+                  {mutating ? "删除中…" : "确认删除"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmingDelete(false)}>
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={mutating || dirty}
+                onClick={() => setConfirmingDelete(true)}
+              >
+                删除这条
+              </Button>
+            )}
+          </div>
         </section>
       </article>
     </div>

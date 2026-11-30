@@ -511,6 +511,49 @@ fn archive_many_updates_only_unique_requested_captures() {
     assert_eq!(captures.set_archived_many(&[], true).unwrap(), 0);
 }
 
+/// 阶段 4：硬删除按 200 一批提交，重复与缺失的 id 不影响计数，关联标签一并清掉。
+#[test]
+fn delete_many_removes_requested_captures_and_cascades_tags() {
+    let db = Database::in_memory().unwrap();
+    let captures = db.captures();
+    let tags = db.tags();
+    let tag = tags.create("rust", None).unwrap();
+
+    let mut ids = Vec::new();
+    for index in 0..205 {
+        let created = captures
+            .create(capture(&format!("Capture {index}"), "body"))
+            .unwrap();
+        ids.push(created.id);
+    }
+    let kept = captures.create(capture("Kept", "body")).unwrap();
+    tags.set_capture_tags(&ids[0], std::slice::from_ref(&tag.id))
+        .unwrap();
+
+    assert_eq!(
+        captures
+            .delete_many(&[
+                ids[0].clone(),
+                ids[0].clone(),
+                ids[5].clone(),
+                "missing".into()
+            ])
+            .unwrap(),
+        2
+    );
+    assert_eq!(captures.get(&ids[0]).unwrap(), None);
+    assert_eq!(captures.get(&ids[5]).unwrap(), None);
+    assert!(tags.for_capture(&ids[0]).unwrap().is_empty());
+    // 标签本身还在，只是关联随行一起清掉。
+    assert_eq!(tags.get(&tag.id).unwrap(), Some(tag.clone()));
+    assert_eq!(captures.get(&kept.id).unwrap(), Some(kept.clone()));
+    assert_eq!(captures.delete_many(&[]).unwrap(), 0);
+
+    // 跨分块边界的一批（204 个 id，其中一个上一步已删掉）全部清完。
+    assert_eq!(captures.delete_many(&ids[1..]).unwrap(), ids.len() - 2,);
+    assert_eq!(captures.counts(None).unwrap().all, 1);
+}
+
 /// 阶段 1：多标签 AND 筛选与键集分页共存，列表与搜索结果都批量回填标签。
 #[test]
 fn capture_pages_and_search_filter_and_backfill_tags() {

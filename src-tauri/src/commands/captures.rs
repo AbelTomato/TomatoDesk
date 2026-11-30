@@ -1,4 +1,5 @@
 use reqwest::Url;
+use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::{
@@ -12,11 +13,18 @@ use crate::{
 
 use super::{
     dto::{
-        ArchiveCapturesInput, CountCapturesInput, CreateCaptureInput, IdInput,
+        ArchiveCapturesInput, CountCapturesInput, CreateCaptureInput, DeleteCapturesInput, IdInput,
         ListCapturesPageInput, SearchCapturesInput, UpdateCaptureInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
+
+/** 删除结果：只回真正删掉的行数，缺失的 id 不算失败。 */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCapturesResult {
+    pub deleted: usize,
+}
 
 /** 比较标题/摘要时忽略首尾空格并把空串视作 null：前端保存会 trim，直接比原值会误判。 */
 fn normalized_label(value: &Option<String>) -> Option<&str> {
@@ -163,6 +171,22 @@ pub(super) fn archive_captures_in(
         .captures()
         .set_archived_many(&input.ids, input.archived)
         .map_err(Into::into)
+}
+
+/// 硬删除：不可逆，单条删除也走这条路（`ids.len() == 1`）。
+///
+/// 不因缺失 id 报错：另一端已经删掉的行不该挡住整批操作，
+/// 调用方拿到的 `deleted` 会比请求条数少，界面据此自行收敛本地列表。
+pub(super) fn delete_captures_in(
+    database: &Database,
+    input: DeleteCapturesInput,
+) -> CommandResult<DeleteCapturesResult> {
+    let input = input.validate()?;
+    let deleted = database
+        .captures()
+        .delete_many(&input.ids)
+        .map_err(CommandError::from)?;
+    Ok(DeleteCapturesResult { deleted })
 }
 
 pub(super) fn search_captures_in(
@@ -334,6 +358,14 @@ pub fn archive_captures(
     input: Option<serde_json::Value>,
 ) -> CommandResult<usize> {
     archive_captures_in(&database, parse_input(input)?)
+}
+
+#[tauri::command]
+pub fn delete_captures(
+    database: State<'_, Database>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<DeleteCapturesResult> {
+    delete_captures_in(&database, parse_input(input)?)
 }
 
 #[tauri::command]

@@ -62,7 +62,8 @@ const SEARCH_SUMMARY_FIELDS: &str = "captures.id, captures.kind, captures.source
                                      captures.label_source, captures.enrich_state,
                                      captures.created_at, captures.updated_at";
 const SEARCH_LIMIT: u32 = 100;
-const ARCHIVE_ID_CHUNK: usize = 200;
+/// 批量写操作的 id 分块：一条 SQL 最多带这么多占位符。
+const BATCH_ID_CHUNK: usize = 200;
 
 /// `label_source` 的可信度排序，必须与 `LabelSource` 的声明顺序一致。
 /// 未知取值（含 `manual`）落到 99，任何升级都覆盖不了。
@@ -406,19 +407,14 @@ impl CaptureRepository {
 
     /// 在一个事务内批量归档或恢复，SQL 按 200 个 id 分块。
     pub fn set_archived_many(&self, ids: &[String], archived: bool) -> DbResult<usize> {
-        let mut seen = HashSet::with_capacity(ids.len());
-        let unique_ids = ids
-            .iter()
-            .filter(|id| seen.insert(id.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
+        let unique_ids = unique_ids(ids);
         if unique_ids.is_empty() {
             return Ok(0);
         }
 
         self.database.with_transaction(|transaction| {
             let mut affected = 0;
-            for chunk in unique_ids.chunks(ARCHIVE_ID_CHUNK) {
+            for chunk in unique_ids.chunks(BATCH_ID_CHUNK) {
                 let placeholders = (1..=chunk.len())
                     .map(|index| format!("?{index}"))
                     .collect::<Vec<_>>()
@@ -448,6 +444,31 @@ impl CaptureRepository {
     pub fn delete(&self, id: &str) -> DbResult<bool> {
         self.database.with_connection(|connection| {
             Ok(connection.execute("DELETE FROM captures WHERE id = ?1", [id])? > 0)
+        })
+    }
+
+    /// 硬删除：不可逆，只返回真正删掉的行数。
+    ///
+    /// `capture_tags` 由外键 CASCADE 清理，FTS 由 `captures_fts_delete` 触发器同步；
+    /// 缺失的 id 不算失败——另一端已经删掉的行不该让整批操作报错。
+    /// 与归档共用 200 一批的事务写法，避免一次拼出过长的 `IN` 列表。
+    pub fn delete_many(&self, ids: &[String]) -> DbResult<usize> {
+        let unique_ids = unique_ids(ids);
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+
+        self.database.with_transaction(|transaction| {
+            let mut affected = 0;
+            for chunk in unique_ids.chunks(BATCH_ID_CHUNK) {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!("DELETE FROM captures WHERE id IN ({placeholders})");
+                affected += transaction.execute(&sql, params_from_iter(chunk.iter()))?;
+            }
+            Ok(affected)
         })
     }
 
@@ -522,6 +543,15 @@ impl CaptureRepository {
             )? > 0)
         })
     }
+}
+
+/// 批量 id 去重并保持顺序：重复的 id 会让 `affected` 与前端预期对不上。
+fn unique_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .cloned()
+        .collect()
 }
 
 fn get_capture(connection: &Connection, id: &str) -> DbResult<Option<Capture>> {

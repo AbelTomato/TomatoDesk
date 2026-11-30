@@ -1,6 +1,6 @@
 # 实施计划：随手记详情页、删除、标签体系与收件箱已读修正
 
-- 状态：实施中（阶段 0–3 已完成，`nextAfterRemoval` helper 留待阶段 4；阶段 4–5 未开工）
+- 状态：实施中（阶段 0–4 已完成；阶段 5 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -82,11 +82,11 @@
 
 ### 阶段 4：删除
 
-25. [ ] 仓储 `delete_many(ids)`：事务内按 200 一批 `DELETE`，返回实际删除数。
-26. [ ] 命令 `delete_captures(ids) -> { deleted }`，单条即 `len == 1`，注册到 `lib.rs`。
-27. [ ] 详情页底部危险区：点击后按钮变「确认删除」并出现「取消」，再点才执行；不用定时器，切页 / Esc / 换选中即复位。
-28. [ ] 批量删除：批量条把按钮文案就地换成「删除 N 条？」，再点确认，不弹 modal。
-29. [ ] 删除后选中迁移：复用 `nextAfterRemoval`，取原位置的下一条，越界取最后一条。
+25. [x] 仓储 `delete_many(ids)`：事务内按 200 一批 `DELETE`，返回实际删除数。
+26. [x] 命令 `delete_captures(ids) -> { deleted }`，单条即 `len == 1`，注册到 `lib.rs`。
+27. [x] 详情页底部危险区：点击后按钮变「确认删除」并出现「取消」，再点才执行；不用定时器，切页 / Esc / 换选中即复位。
+28. [x] 批量删除：批量条把按钮文案就地换成「删除 N 条？」，再点确认，不弹 modal。
+29. [x] 删除后选中迁移：复用 `nextAfterRemoval`，取原位置的下一条，越界取最后一条。
 
 ### 阶段 5：标签导航页
 
@@ -105,6 +105,7 @@
 - `src-tauri/src/infrastructure/db/repositories/inbox_message.rs`、`application/inbox/mod.rs`：忽略即已读与回写入队。
 - `src-tauri/src/commands/{tags,captures}.rs`、`commands/dto.rs`、`lib.rs`：新命令、DTO 字段、注册。
 - `src/lib/api.ts`、`src/features/dev/fixtures.ts`：前端类型、调用与预览数据。
+- `src/lib/selection.ts`：`nextAfterRemoval`，收件箱与随手记删除后的选中落点共用。
 - `src/features/captures/{CapturesPage,CapturePane,CaptureDetailPage,shared,useCaptureBody}.tsx|ts`：三层结构与编辑。
 - `src/features/inbox/InboxPage.tsx`：乐观更新与选中推进。
 - `src/features/search/SearchPage.tsx`：改用 `CapturePane` 与公共 hook。
@@ -128,7 +129,7 @@
 ## 完成标准
 
 - [ ] 忽略一条后未读数立即减少，且远端（GitHub / 邮件）同步后不复活。
-- [ ] 随手记可删除、可多选批量归档与删除，删除后选中落到相邻项。
+- [x] 随手记可删除、可多选批量归档与删除，删除后选中落到相邻项。
 - [x] 详情页可改标题、备注、摘要（及笔记类正文），显式保存，脏状态有拦截。
 - [ ] 标签可按多选 AND 筛选，列表行可见标签，标签页可重命名 / 合并 / 删除。
 - [ ] 开发日志与 `docs/releases` 记录本次变更。
@@ -154,4 +155,7 @@
   - 验证：Windows Cargo `fmt --check`、`test`（164 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets`；前端 `tsc --noEmit`、`lint`、`test`（28 项）、`build`、`format:check`、`check:design` 均通过。
   - 注意：`pnpm build` 仍提示 JS chunk 超过 500 kB；Cargo 提示 `imap-proto v0.10.2` future-incompat。开发版已启动，但保存和脏状态交互尚未手工验证，也无客户端验收。
 - 2026-11-30 12:34：阶段 3 实机反馈与复审收尾（非新增步骤）。修复列表行 `pl-10` 未被 Tailwind 生成导致复选框压住标题（改 `cn(...)` + `check:design` 防回归规则）、后端标题/摘要归一化与正文长度校验、`?preview` 保存链路 mock、正文事件超时兜底、详情页脏状态基准/保存冲突确认/effect deps/summary 字段收敛/Markdown baseUrl、Shift 连选类型。全量门禁通过（Cargo 166 + 16、前端 28），代码仍未提交、未实机验收。阶段 4–5 与 `nextAfterRemoval` 仍未开工。详见当天开发日志 `##12:34:45-stage3-review-fixes`。
-- 未完成：阶段 4–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 3 开发版已启动，但保存和脏状态交互尚未手工验证，也无客户端验收。
+- 2026-11-30 14:40：阶段 4（步骤 25–29）完成并勾选。仓储 `delete_many` 与归档共用 200 一批的事务写法和 id 去重（`ARCHIVE_ID_CHUNK` 改名 `BATCH_ID_CHUNK`）；`delete_captures` 命令回 `{ deleted }` 并注册；`DeleteCapturesInput` 与归档抽出同一套 id 规范化。前端 `nextAfterRemoval` 放在 `src/lib/selection.ts`，收件箱与随手记共用；列表批量条「删除 → 删除 N 条？」两步确认，详情页底部危险区「删除这条 → 确认删除 / 取消」，Esc 先撤确认再退出、改草稿即复位确认态。**决策点 D3**：详情页删除成功后回列表并选中原来的下一条，不在详情内直接换到下一条。
+  - 验证：Windows Cargo `fmt --check`、`test`（168 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets`；前端 `tsc --noEmit`、`lint`、`test`（31 项）、`build`、`format:check`、`check:design` 均通过。
+  - 注意：批量删除未接 preview mock（与归档等写命令一致），`?preview` 下点删除仍会报错；删除没有上限校验（与归档一致），跨页全选后一次提交的 ids 数量不受 200 限制，仅在仓储层分块。未实机走查、无客户端验收，代码未提交。
+- 未完成：阶段 5 标签导航页；阶段 4 删除尚未实机走查与客户端验收。阶段 3 开发版的保存 / 脏状态交互同样仍待手工验证。

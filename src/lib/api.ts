@@ -734,6 +734,14 @@ export function archiveCaptures(ids: string[], archived: boolean): Promise<numbe
   return call("archive_captures", { input: { ids, archived } });
 }
 
+/**
+ * 硬删除，不可逆（没有回收站）。返回真正删掉的行数：
+ * 另一端已经删掉的记录只少算，不会让整批失败。
+ */
+export function deleteCaptures(ids: string[]): Promise<{ deleted: number }> {
+  return call("delete_captures", { input: { ids } });
+}
+
 export function restoreCapture(id: string): Promise<Capture> {
   return call("restore_capture", { input: { id } });
 }

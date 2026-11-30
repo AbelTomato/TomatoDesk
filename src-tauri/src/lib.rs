@@ -41,6 +41,7 @@ pub fn run() {
             commands::update_capture,
             commands::archive_capture,
             commands::archive_captures,
+            commands::delete_captures,
             commands::restore_capture,
             commands::search_captures,
             commands::retry_capture_enrich,

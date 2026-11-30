@@ -10,6 +10,7 @@ import {
   archiveCaptures,
   countCaptures,
   createTag,
+  deleteCaptures,
   getCapture,
   getCaptureTags,
   listCapturesPage,
@@ -30,6 +31,7 @@ import {
 } from "../../lib/api";
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
+import { nextAfterRemoval } from "../../lib/selection";
 import CaptureDetailPage from "./CaptureDetailPage";
 import CapturePane from "./CapturePane";
 import {
@@ -62,6 +64,8 @@ function CapturesPage() {
   const [selectedTagIds, setSelectedTagIds] = useState<Set<string>>(() => new Set());
   const [tagFiltersExpanded, setTagFiltersExpanded] = useState(false);
   const [selectedCaptureIds, setSelectedCaptureIds] = useState<Set<string>>(() => new Set());
+  /** 批量删除需要就地二次确认：按钮文案换成「删除 N 条？」后才会真的删。 */
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [selectedTags, setSelectedTags] = useState<Tag[]>([]);
   const [detailOpen, setDetailOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -205,6 +209,11 @@ function CapturesPage() {
     setSelectedCaptureIds(new Set());
     selectionAnchorId.current = null;
   }, [filterInput, query]);
+
+  // 选择集合一变，上一次的「确认删除」就失效，避免对着另一批记录点下确认。
+  useEffect(() => {
+    setConfirmingDelete(false);
+  }, [selectedCaptureIds]);
 
   // 链接抓取结束后替换那一行：成功与失败都只刷新单行，避免整页重载丢掉翻页进度。
   useEffect(() => {
@@ -384,6 +393,74 @@ function CapturesPage() {
     }
   }
 
+  /** 批量删除：第一次点击只切成确认态，第二次才真删；不弹 modal。 */
+  async function deleteSelected() {
+    if (selectedCaptureIds.size === 0 || mutating) return;
+    if (!confirmingDelete) {
+      setConfirmingDelete(true);
+      return;
+    }
+    const deletedIds = new Set(selectedCaptureIds);
+    // 落点用删除前的可见列表算：原索引上的元素就是被删那条的下一条。
+    const removedIndex = selectedId
+      ? visibleCaptures.findIndex((capture) => capture.id === selectedId)
+      : -1;
+    const remaining = visibleCaptures.filter((capture) => !deletedIds.has(capture.id));
+    const next = removedIndex >= 0 ? nextAfterRemoval(remaining, removedIndex) : null;
+
+    setMutating(true);
+    setError(null);
+    try {
+      await deleteCaptures([...deletedIds]);
+      setCaptures((current) => current.filter((capture) => !deletedIds.has(capture.id)));
+      setSelectedCaptureIds(new Set());
+      selectionAnchorId.current = null;
+      if (removedIndex >= 0) {
+        setSelectedId(next?.id ?? null);
+        setDetailOpen(false);
+      }
+      void refreshCounts(kindFilter);
+      void refreshTagCounts();
+      notifyCapturesChanged();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "删除失败，请重试。");
+    } finally {
+      setMutating(false);
+    }
+  }
+
+  /** 详情页删除：与批量同一条命令，删完回列表并落到原来的下一条。 */
+  async function deleteCurrentCapture() {
+    if (!selectedCapture || mutating) return;
+    const deletedId = selectedCapture.id;
+    const removedIndex = visibleCaptures.findIndex((capture) => capture.id === deletedId);
+    const remaining = visibleCaptures.filter((capture) => capture.id !== deletedId);
+    const next = removedIndex >= 0 ? nextAfterRemoval(remaining, removedIndex) : null;
+
+    setMutating(true);
+    setError(null);
+    try {
+      await deleteCaptures([deletedId]);
+      setCaptures((current) => current.filter((capture) => capture.id !== deletedId));
+      setSelectedCaptureIds((current) => {
+        if (!current.has(deletedId)) return current;
+        const remainingSelection = new Set(current);
+        remainingSelection.delete(deletedId);
+        return remainingSelection;
+      });
+      setSelectedTags([]);
+      setDetailOpen(false);
+      setSelectedId(next?.id ?? null);
+      void refreshCounts(kindFilter);
+      void refreshTagCounts();
+      notifyCapturesChanged();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "删除失败，请重试。");
+    } finally {
+      setMutating(false);
+    }
+  }
+
   function toggleCaptureSelection(id: string, extendRange: boolean) {
     const update = toggleCaptureSelectionState(
       selectedCaptureIds,
@@ -527,6 +604,7 @@ function CapturesPage() {
           onNewTagNameChange={setNewTagName}
           onOpenLink={() => void openSelectedLink()}
           onToggleArchived={() => void toggleArchived()}
+          onDelete={() => void deleteCurrentCapture()}
           onToggleTag={(tagId) => void toggleTag(tagId)}
           onAddTag={addTag}
           onRetryEnrich={() => void retrySelectedEnrich()}
@@ -701,6 +779,14 @@ function CapturesPage() {
                 }}
               >
                 取消选择
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={mutating}
+                onClick={() => void deleteSelected()}
+              >
+                {confirmingDelete ? `删除 ${selectedCaptureIds.size} 条？` : "删除"}
               </Button>
             </div>
           ) : null}

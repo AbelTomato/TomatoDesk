@@ -38,6 +38,7 @@ import {
 import { notifyInboxChanged, notifyTasksChanged } from "../../lib/events";
 import { formatRelative } from "../../lib/format";
 import { openExternal } from "../../lib/openExternal";
+import { nextAfterRemoval } from "../../lib/selection";
 import BulkActionBar, { ConfirmDialog } from "./BulkActionBar";
 import InboxMessageDetail from "./InboxMessageDetail";
 import {
@@ -362,8 +363,8 @@ function InboxPage({
     }
     // 选中项不在列表里：它被处理掉了（忽略、删除或不再符合筛选）。
     // 落到它原来的位置，也就是原来的下一条；越界则退到最后一条。
-    const next = messages[Math.min(lastSelection.current.index, messages.length - 1)];
-    setSelectedId(next.id);
+    const next = nextAfterRemoval(messages, lastSelection.current.index);
+    if (next) setSelectedId(next.id);
   }, [initialMessageId, messages, selectedId]);
 
   const selectedMessage = messages.find((message) => message.id === selectedId) ?? null;

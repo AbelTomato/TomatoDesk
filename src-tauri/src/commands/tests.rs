@@ -5,11 +5,12 @@ use crate::{
         captures,
         dto::{
             ApplyInboxActionInput, ArchiveCapturesInput, CountCapturesInput,
-            CountInboxMessagesInput, CreateCaptureInput, CreateTagInput, CreateTaskInput, IdInput,
-            InboxRuleFilterInput, InboxScopeInput, IngestInboxMessageInput, ListCapturesPageInput,
-            ListInboxMessagesInput, ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput,
-            RenameTagInput, SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput,
-            UndoInboxActionInput, UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
+            CountInboxMessagesInput, CreateCaptureInput, CreateTagInput, CreateTaskInput,
+            DeleteCapturesInput, IdInput, InboxRuleFilterInput, InboxScopeInput,
+            IngestInboxMessageInput, ListCapturesPageInput, ListInboxMessagesInput,
+            ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput, RenameTagInput,
+            SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput, UndoInboxActionInput,
+            UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
         },
         error::CommandErrorCode,
         inbox, repos, tags, tasks,
@@ -234,6 +235,69 @@ fn bulk_capture_archive_deduplicates_ids_and_validates_empty_targets() {
     )
     .unwrap_err();
     assert_eq!(error.code, CommandErrorCode::Validation);
+}
+
+/// 阶段 4：删除命令回实际删除数；重复删除返回 0 而不是报错，空 id 仍然拦截。
+#[test]
+fn delete_captures_reports_deleted_count_and_validates_ids() {
+    let database = Database::in_memory().unwrap();
+    let first = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("First".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+    let second = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Note,
+            source: "manual".into(),
+            url: None,
+            title: Some("Second".into()),
+            summary: None,
+            note: None,
+            body: Some("body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+
+    let deleted = captures::delete_captures_in(
+        &database,
+        DeleteCapturesInput {
+            ids: vec![first.id.clone(), first.id.clone(), second.id.clone()],
+        },
+    )
+    .unwrap();
+    assert_eq!(deleted.deleted, 2);
+    assert_eq!(database.captures().counts(None).unwrap().all, 0);
+
+    // 单条删除也走同一条命令；已经删掉的记录只回 0，不报错。
+    assert_eq!(
+        captures::delete_captures_in(
+            &database,
+            DeleteCapturesInput {
+                ids: vec![first.id.clone()],
+            },
+        )
+        .unwrap()
+        .deleted,
+        0
+    );
+
+    for ids in [Vec::new(), vec![" ".to_owned()]] {
+        let error =
+            captures::delete_captures_in(&database, DeleteCapturesInput { ids }).unwrap_err();
+        assert_eq!(error.code, CommandErrorCode::Validation);
+    }
 }
 
 /// 阶段 1：标签管理四个命令的行为与错误形状，合并/删除直接回新的计数列表。
