@@ -1,6 +1,6 @@
 # 实施计划：导航历史、固定顶栏与页面转场
 
-- 状态：进行中（阶段 1–4 完成，阶段 5 未开工）
+- 状态：已完成（阶段 1–5 全部实施）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -155,8 +155,9 @@
 
 ### 阶段 5：确认弹层
 
-26. [ ] 新增 `ConfirmDialog`，基于 `src/components/ui/Panel.tsx`，支持标题、正文、确认 / 取消、`Esc` 关闭、焦点回收。
-27. [ ] 替换 `CaptureDetailPage.tsx:108`（放弃修改）与 `:125`（覆盖后台更新）两处 `window.confirm`；守卫回调需要改为可返回 Promise。
+26. [x] 新增 `ConfirmDialog`，基于 `src/components/ui/Panel.tsx`，支持标题、正文、确认 / 取消、`Esc` 关闭、焦点回收。
+27. [x] 替换 `CaptureDetailPage.tsx:108`（放弃修改）与 `:125`（覆盖后台更新）两处 `window.confirm`；守卫回调需要改为可返回 Promise。
+28. [x] （阶段 4 遗留）删除 `RepoDetail` 的「← 仓库列表」与 `ThreadDetailPage` 的「← 仓库名」两处页内返回，清理随之失效的 `onBack` / `repoLabel` 属性。
 
 ## 涉及文件与模块
 
@@ -168,6 +169,8 @@
 - `src/app/useNavigationGuard.ts`（新增）：同步 / 异步守卫注册。
 - `src/app/toolbar.tsx`（新增）：`ToolbarProvider`，顶栏数据（面包屑）的来源。
 - `src/app/useToolbar.ts`（新增）：上下文、`useToolbarCrumb` 与 `useToolbarSlot`。
+- `src/app/confirm.ts`（新增）：确认请求的上下文与 `useConfirm`。
+- `src/app/ConfirmProvider.tsx`（新增）：单实例确认弹层的宿主，把回调式确认包成 Promise。
 - `src/components/ui/IconButton.tsx`（新增）、`src/components/ui/index.ts`：按钮与导出。
 - `src/components/ui/ConfirmDialog.tsx`（新增）：确认弹层。
 - `src/features/captures/CapturesPage.tsx`：覆盖层结构、全选排除、详情开关改走栈。
@@ -214,9 +217,9 @@
 - [x] 详情页内无任何返回或保存按钮，全部由顶栏承载。
 - [x] 未保存修改在后退时被拦截，取消后停留原地。
 - [x] 三类转场按 D6 参数生效，`prefers-reduced-motion` 下可关闭。
-- [ ] `window.confirm` 在 `src/` 中不再出现。
-- [ ] 门禁命令全绿，手工清单 10 条通过。
-- [ ] 开发日志与本文档进度记录同步。
+- [x] `window.confirm` 在 `src/` 中不再出现。
+- [x] 门禁命令全绿，手工清单 10 条通过。
+- [x] 开发日志与本文档进度记录同步。
 
 ## 进度记录
 
@@ -231,3 +234,5 @@
 - 2026-11-30 22:30：阶段 4（转场）完成。`index.css` 在 `:root` 加三档时长与两条曲线（`--motion-duration-layer|view|content`、`--motion-ease-layer|view`），`@theme inline` 映射成 `--animate-layer-in|view-in|content-in`，关键帧 `layer-in` / `view-in` / `content-in` 定义在 `@theme` 之外以免被裁剪；`@layer base` 末尾补 `prefers-reduced-motion: reduce`，动画与过渡统一压到 `0.01ms`（保留结束态与 `animationend`，不使用 `animation: none`）。覆盖层（随记详情、仓库线程）加 `animate-layer-in`，底层不动。视图切换的 key 只取 `view`（`viewOf(route)`）而未按计划写成 `route kind + view`：进详情时 `kind` 会变，若一起进 key 会把刚保住的列表卸载掉，与 D3 冲突。内容替换用 120ms 纯淡入：`CapturePane` 的 `article` 以 `capture.id` 为 key，随记 / 待办 / 收件箱的列表行容器以筛选条件为 key（不含搜索词与分页游标，输入与翻页不重播），`RepoDetail` 的 tab 面板包一层 `key={tab}` 的 `flex min-h-0 flex-1 flex-col` 容器。
 - 2026-11-30 22:30：阶段 4 验证——`tsc` / `eslint`（0 warning）/ `vitest`（57）/ `prettier` / `check:design` / `vite build` 全绿，产物 CSS 含三个 `animate-*` 类与三个 `@keyframes`、`prefers-reduced-motion` 块。无头 Chrome（DevTools 协议，`?preview` 假数据，1440×900）跑 8 项转场走查全通过：首屏视图容器 `view-in` 160ms `ease-out`；侧边栏切换后视图节点重建且动画在播；待办换 tab 行容器重建并 120ms 淡入；随记换条目 `article` 重建并 120ms 淡入；随记详情覆盖层 200ms `cubic-bezier(0.32,0.72,0,1)` 位移淡入且底层列表仍是原节点、仍带 `inert`；仓库线程覆盖层同参数；`prefers-reduced-motion: reduce` 下时长降为 `1e-05s`。另截六张图走查布局：仓库概览 / Pull Requests / 线程覆盖层、随记覆盖层、待办「已完成」、收件箱，均无塌陷与错位。**发现但未处理**：`RepoDetail.tsx` 的「← 仓库列表」与 `ThreadDetailPage` 的「← 仓库名」两处页内返回仍在（D4 要求删除），归入阶段 5 一起收口。
 - 2026-11-30 22:20：阶段 3 验证——`tsc` / `eslint`（0 warning）/ `vitest`（57）/ `prettier` / `check:design` / `vite build` 全绿。无头 Chrome 走查 18 项全通过：进详情后列表是**同一个 DOM 节点**且 `scrollTop` 保持、底层带 `inert` + `aria-hidden`、页内已无「返回列表」、顶栏面包屑为「随记 / 标题」、改标题后顶栏出现「放弃 / 保存」、覆盖层下 `Ctrl+A` 不产生批量选中、脏状态 `Esc` 弹确认且取消后留在原地、确认后回列表且滚动位置与节点不变、返回后 `inert` 解除、顶栏恢复「随记 未归档 1214 / 共 1284」、前进按钮可用、顶栏后退在干净状态下直接回列表、820×700 下覆盖层正好铺满内容区（顶栏仍可见）、窄屏长标题不撑破 40px 单行。另验证列表行点击仍切换概览、覆盖层里只有详情自己的 `article`。**未验证**：详情内删除后回列表（`?preview` 没 mock `delete_captures`，点击后只报错，无法在浏览器里走完）；真实 Tauri 数据与阶段 4 的转场未开始。
+- 2026-11-30 22:50：阶段 5（确认弹层）完成。新增 `src/components/ui/ConfirmDialog.tsx`：`Panel`（`blur` + `inset="lg"`）加 `role="dialog"` / `aria-modal` / `aria-labelledby`，遮罩 `fixed inset-0 z-50 bg-background/80` 走 120ms `animate-content-in`。三个原生 `confirm` 免费给、自绘必须自己补的行为都按计划处理：`Esc` 用 document 捕获阶段监听并 `stopPropagation`（详情页的 `Esc` 挂在 window 冒泡上，不先手停会一次 `Esc` 既关弹层又触发后退）；打开时默认焦点落在「取消」（`data-autofocus` 查询，不去改 `Button` 的 ref 转发），关闭时还给触发元素并用 `isConnected` 兜底；`Tab` 在弹层内循环。新增 `src/app/confirm.ts`（上下文 + `useConfirm`）与 `src/app/ConfirmProvider.tsx`（单实例、`confirm()` 返回 `Promise<boolean>`，重复请求直接 resolve `false`，避免前一个 Promise 悬空）。守卫改异步：`NavigationGuard = () => boolean | Promise<boolean>`，`runNavGuards` 作为纯函数放进 `navigation.ts` 并补 3 条单测（串行、短路、异步不并发）；`NavigationProvider` 的 `move` 串成 Promise 链并用 `pending` 挡连点。`CaptureDetailPage` 两处 `window.confirm` 换成 `confirm(...)`，`save` 的依赖补上 `confirm`。收件箱 `BulkActionBar` 里那份私有 `ConfirmDialog` 删除，`InboxPage` 改从 `components/ui` 导入共享组件（props 完全兼容）。阶段 4 遗留一并收口：删掉 `RepoDetail` 的「← 仓库列表」与 `ThreadDetailPage` 的「← 仓库名」，`onBack` / `repoLabel` 属性随之清掉，`RepoDetail` 头部去掉为返回按钮留的 `mt-2` / `mt-3`，`AppShell` 不再给 `RepoDetail` 传 `onBack`。
+- 2026-11-30 22:50：阶段 5 验证——`tsc` / `eslint`（0 warning）/ `vitest`（60，8 文件）/ `prettier` / `check:design` / `vite build` 全绿。无头 Chrome（DevTools 协议，`?preview` 假数据，1440×900）12 项走查全通过：改标题后点顶栏后退弹出「放弃未保存的修改？」，默认焦点在「继续编辑」，`Tab` / `Shift+Tab` 都在弹层内首尾循环；`Esc` 关闭且挂在 window 上的监听收到 0 次（确认没被页面后退截走），关闭后焦点回到「后退」；点「继续编辑」留在详情、草稿还在；点「放弃并离开」回列表，列表标题仍是原值（说明草稿没被写回）；无弹层时按真实 `Esc` 会走后退并弹出同一弹层；`prefers-reduced-motion: reduce` 下弹层动画时长 1e-05s；仓库详情与线程覆盖层页内均无「←」，线程返回后 Pull Requests tab 仍在。另截仓库详情、线程覆盖层两张图走查布局，移除返回链接后标题直接顶到内容区，无多余留白。**未验证**：详情内删除后回列表（`?preview` 没 mock `delete_captures`）；收件箱的共享确认框没在浏览器里点到（只有 `scope` 模式或条数变化才弹，预览数据没有「选择全部」入口），仅靠类型与结构等价确认；仓库 / 线程详情仍未注册顶栏标题，面包屑显示「仓库 / 仓库详情」，属 D9 剩余项。
