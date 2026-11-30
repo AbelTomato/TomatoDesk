@@ -784,12 +784,14 @@ function RepoCapturesTab({ repoId }: { repoId: string }) {
 
 function RepoDetail({
   repoId,
-  initialThreadId,
+  openThreadId,
+  onOpenThread,
   onBack,
 }: {
   repoId: string;
-  /** 首屏 `?thread=` 直接打开某条详情，由外壳一次性传入。 */
-  initialThreadId: string | null;
+  /** 非空时线程详情作为覆盖层压在上面，下面的列表与筛选原地保留。由导航栈决定。 */
+  openThreadId: string | null;
+  onOpenThread: (threadId: string) => void;
   onBack: () => void;
 }) {
   const [repo, setRepo] = useState<RepoDetailData | null>(null);
@@ -799,8 +801,6 @@ function RepoDetail({
   const [syncing, setSyncing] = useState(false);
   const [tab, setTab] = useState<TabId>("overview");
   const [reviewScope, setReviewScope] = useState<ThreadRelationship>("review_requested");
-  /** 非空时整块内容区被详情页覆盖，列表与筛选状态原地保留，返回即可续上。 */
-  const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId);
 
   const load = useCallback(async () => {
     setError(null);
@@ -952,10 +952,10 @@ function RepoDetail({
 
         {repo && tab === "overview" ? <OverviewTab repo={repo} onSaveMeta={saveMeta} /> : null}
         {tab === "pulls" ? (
-          <ThreadsTab repoId={repoId} kind="pull_request" onOpenThread={setOpenThreadId} />
+          <ThreadsTab repoId={repoId} kind="pull_request" onOpenThread={onOpenThread} />
         ) : null}
         {tab === "issues" ? (
-          <ThreadsTab repoId={repoId} kind="issue" onOpenThread={setOpenThreadId} />
+          <ThreadsTab repoId={repoId} kind="issue" onOpenThread={onOpenThread} />
         ) : null}
         {tab === "reviews" ? (
           <ThreadsTab
@@ -965,7 +965,7 @@ function RepoDetail({
             relationship={reviewScope}
             // 评审过的 PR 多半已合并或关闭，默认放开状态筛选才看得见。
             defaultState={reviewScope === "reviewed" ? "all" : "open"}
-            onOpenThread={setOpenThreadId}
+            onOpenThread={onOpenThread}
             leading={(["review_requested", "reviewed"] as const).map((value) => (
               <button
                 key={value}
@@ -989,11 +989,7 @@ function RepoDetail({
 
       {openThreadId ? (
         <div className="absolute inset-0 z-10 flex flex-col">
-          <ThreadDetailPage
-            threadId={openThreadId}
-            repoLabel={repoLabel}
-            onBack={() => setOpenThreadId(null)}
-          />
+          <ThreadDetailPage threadId={openThreadId} repoLabel={repoLabel} onBack={onBack} />
         </div>
       ) : null}
     </div>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Input, Textarea } from "../../components/ui";
 import Markdown from "../../components/markdown/Markdown";
+import { useNavigation } from "../../app/useNavigation";
+import { useNavigationGuard } from "../../app/useNavigationGuard";
 import {
   getCapture,
   toUpdateCaptureInput,
@@ -38,7 +40,6 @@ interface CaptureDetailPageProps {
   onAddTag: (event: React.FormEvent<HTMLFormElement>) => void;
   onRetryEnrich: () => void;
   onOpenLogin: () => void;
-  onBack: () => void;
   onSaved: (capture: Capture) => void;
 }
 
@@ -66,7 +67,6 @@ function CaptureDetailPage({
   onAddTag,
   onRetryEnrich,
   onOpenLogin,
-  onBack,
   onSaved,
 }: CaptureDetailPageProps) {
   const {
@@ -102,12 +102,22 @@ function CaptureDetailPage({
     if (dirty) setConfirmingDelete(false);
   }, [dirty]);
 
+  const { back } = useNavigation();
+
   const requestBack = useCallback(() => {
-    if (saving) return;
+    back();
+  }, [back]);
+
+  /**
+   * 后退 / 前进 / 面包屑都会先落到这里：保存中直接拦下，草稿有改动先问一句。
+   * 守卫同步返回，取消时栈不动，详情与草稿都留在原地。
+   */
+  useNavigationGuard(() => {
+    if (saving) return false;
     setConfirmingDelete(false);
-    if (dirty && !window.confirm("有未保存的修改。放弃修改并离开详情吗？")) return;
-    onBack();
-  }, [dirty, onBack, saving]);
+    if (dirty && !window.confirm("有未保存的修改。放弃修改并离开详情吗？")) return false;
+    return true;
+  });
 
   const save = useCallback(async () => {
     if (!dirty || saving || bodyLoading) return;

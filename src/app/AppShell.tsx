@@ -24,10 +24,11 @@ import {
 } from "../lib/api";
 import { appEnvironment } from "../lib/env";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
+import { parseInitialNavigation, viewOf, type View } from "./navigation";
+import { NavigationProvider } from "./NavigationProvider";
 import { ToolbarProvider } from "./toolbar";
 import { TopBar } from "./TopBar";
-
-type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
+import { useNavigation } from "./useNavigation";
 
 const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 const emptyTaskCounts: TaskCounts = { open: 0, done: 0, cancelled: 0, all: 0 };
@@ -49,37 +50,26 @@ const navItems: Array<{ id: View; label: string }> = [
 ];
 
 /**
+ * 外壳只做一件事：把 URL 展开成初始历史，交给导航栈托管。
  * `?view=captures&repo=<id>&thread=<id>&tag=<id>` 只用于逐页走查与分享定位，
- * 缺省是随记页；`tag` 是子栏的初始筛选。标签已并入随记页，
- * 旧链接 `?view=tags` 不再命中导航项，自然落到随记页。
+ * 缺省是随记页；`tag` 是随记子栏的初始筛选。旧链接 `?view=tags` 不再命中导航项。
  */
-function readInitialRoute(): {
-  view: View;
-  repoId: string | null;
-  threadId: string | null;
-  inboxMessageId: string | null;
-  initialTagIds: string[];
-} {
-  const params = new URLSearchParams(window.location.search);
-  const requested = params.get("view");
-  const view = navItems.some((item) => item.id === requested) ? (requested as View) : "captures";
-  const tagId = view === "captures" ? params.get("tag") : null;
-  return {
-    view,
-    repoId: view === "repos" ? params.get("repo") : null,
-    threadId: view === "repos" ? params.get("thread") : null,
-    inboxMessageId: view === "inbox" ? params.get("message") : null,
-    initialTagIds: tagId ? [tagId] : [],
-  };
+function AppShell() {
+  const [initial] = useState(() => parseInitialNavigation(window.location.search));
+  return (
+    <NavigationProvider initial={initial.state}>
+      <Shell initialTagIds={initial.initialTagIds} />
+    </NavigationProvider>
+  );
 }
 
-function AppShell() {
-  const [route] = useState(readInitialRoute);
-  const [view, setView] = useState<View>(route.view);
-  const [repoId, setRepoId] = useState<string | null>(route.repoId);
-  /** 只作为详情页的初值：真正的开关在 RepoDetail 内部，返回列表时由这里清空。 */
-  const [threadId, setThreadId] = useState<string | null>(route.threadId);
-  const [inboxMessageId, setInboxMessageId] = useState<string | null>(route.inboxMessageId);
+function Shell({ initialTagIds }: { initialTagIds: string[] }) {
+  const { route, push, replace, back } = useNavigation();
+  const view = viewOf(route);
+  const repoId =
+    route.kind === "repo" ? route.repoId : route.kind === "thread" ? route.repoId : null;
+  const threadId = route.kind === "thread" ? route.threadId : null;
+  const inboxMessageId = route.kind === "inbox" ? route.messageId : null;
   const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
   const [taskCounts, setTaskCounts] = useState<TaskCounts>(emptyTaskCounts);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>(emptyInboxCounts);
@@ -139,36 +129,29 @@ function AppShell() {
     };
   }, [refreshCounts]);
 
+  /** 侧边栏：改写栈顶，不加深栈；连续点五次仍然只需要后退一次。 */
   function navigate(next: View) {
-    setView(next);
-    setInboxMessageId(null);
-    if (next !== "repos") {
-      setRepoId(null);
-      setThreadId(null);
-    }
+    replace({ kind: "view", view: next });
   }
 
   /** 收件箱里的通知命中本地线程时，直接落到仓库详情的线程页。 */
   function openThread(nextRepoId: string, nextThreadId: string) {
-    setRepoId(nextRepoId);
-    setThreadId(nextThreadId);
-    setView("repos");
+    push({ kind: "thread", repoId: nextRepoId, threadId: nextThreadId });
   }
 
   /** 待办「查看原消息」：回到收件箱并定位到那条消息。 */
   function openInboxMessage(id: string) {
-    setInboxMessageId(id);
-    setView("inbox");
+    push({ kind: "inbox", messageId: id });
   }
 
   function openRepo(id: string) {
-    setRepoId(id);
-    setThreadId(null);
+    push({ kind: "repo", repoId: id });
   }
 
-  function closeRepo() {
-    setRepoId(null);
-    setThreadId(null);
+  /** 仓库详情里再进线程：在仓库之上加一层，后退回到仓库，tab 状态原地保留。 */
+  function openRepoThread(nextThreadId: string) {
+    if (!repoId) return;
+    push({ kind: "thread", repoId, threadId: nextThreadId });
   }
 
   const showMigrationNotice = Boolean(notice?.migratedTo) && !noticeDismissed;
@@ -244,10 +227,15 @@ function AppShell() {
               />
             ) : null}
             {view === "tasks" ? <TasksPage onOpenMessage={openInboxMessage} /> : null}
-            {view === "captures" ? <CapturesPage initialTagIds={route.initialTagIds} /> : null}
+            {view === "captures" ? <CapturesPage initialTagIds={initialTagIds} /> : null}
             {view === "repos" ? (
               repoId ? (
-                <RepoDetail repoId={repoId} initialThreadId={threadId} onBack={closeRepo} />
+                <RepoDetail
+                  repoId={repoId}
+                  openThreadId={threadId}
+                  onOpenThread={openRepoThread}
+                  onBack={back}
+                />
               ) : (
                 <ReposPage onOpenRepo={openRepo} onOpenSettings={() => navigate("settings")} />
               )

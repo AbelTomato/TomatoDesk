@@ -26,6 +26,7 @@ import {
   type Tag,
   type TagWithCount,
 } from "../../lib/api";
+import { useNavigation } from "../../app/useNavigation";
 import { useToolbarSlot } from "../../app/useToolbar";
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
@@ -61,6 +62,9 @@ interface CapturesPageProps {
 
 /** 随记：长期保留的个人资产，默认只看未归档，归档只是收起来而不是删除。 */
 function CapturesPage({ initialTagIds }: CapturesPageProps) {
+  /** 详情是不是打开着由导航栈表达：整页替换改成覆盖层是阶段 3 的事。 */
+  const { route, push, back } = useNavigation();
+  const detailId = route.kind === "capture" ? route.captureId : null;
   const [captures, setCaptures] = useState<CaptureSummary[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagCounts, setTagCounts] = useState<TagWithCount[]>([]);
@@ -71,7 +75,6 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
   /** 批量删除需要就地二次确认：按钮文案换成「删除 N 条？」后才会真的删。 */
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [tagIds, setTagIds] = useState<string[]>(() => initialTagIds ?? []);
-  const [detailOpen, setDetailOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>("active");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
@@ -274,6 +277,11 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
   }, [hasMore, loadMore, searching]);
 
   const selectedCapture = captures.find((capture) => capture.id === selectedId) ?? null;
+  /** 栈顶指向的那条；记录被别处删掉时退回 null，让列表接住，而不是停在空白详情上。 */
+  const openCapture = detailId
+    ? (captures.find((capture) => capture.id === detailId) ??
+      (selectedCapture?.id === detailId ? selectedCapture : null))
+    : null;
 
   /**
    * 标签变更后回填行内 tags 并刷新计数。当前有标签筛选时按后端结果重载一次：
@@ -355,7 +363,8 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       // 筛选在后端完成，归档后不再匹配当前筛选的行要就地移除。
       const stillMatches =
         archivedFilter === "all" || Boolean(updated.archivedAt) === (archivedFilter === "archived");
-      if (!stillMatches) setDetailOpen(false);
+      // 归档后不再符合当前筛选：详情留在原地没有意义，退回列表。
+      if (!stillMatches && detailId) back();
       setCaptures((current) =>
         stillMatches
           ? current.map((capture) =>
@@ -431,7 +440,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       selectionAnchorId.current = null;
       if (removedIndex >= 0) {
         setSelectedId(next?.id ?? null);
-        setDetailOpen(false);
+        if (detailId) back();
       }
       void refreshCounts(kindFilter);
       void refreshTagCounts();
@@ -462,7 +471,8 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
         remainingSelection.delete(deletedId);
         return remainingSelection;
       });
-      setDetailOpen(false);
+      // 删掉的正是当前详情：后退一层回到列表，不要停在一条已经不存在的记录上。
+      if (detailId) back();
       setSelectedId(next?.id ?? null);
       void refreshCounts(kindFilter);
       void refreshTagCounts();
@@ -565,12 +575,12 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
 
   useToolbarSlot({ title: "随记", meta: `未归档 ${counts.active} / 共 ${counts.all}` });
 
-  if (detailOpen && selectedCapture) {
+  if (openCapture) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <CaptureDetailPage
-          key={selectedCapture.id}
-          capture={selectedCapture}
+          key={openCapture.id}
+          capture={openCapture}
           tags={tags}
           selectedTags={captureTags.tags}
           tagSaving={captureTags.saving}
@@ -586,7 +596,6 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
           onAddTag={addTag}
           onRetryEnrich={() => void retrySelectedEnrich()}
           onOpenLogin={() => void openSelectedLogin()}
-          onBack={() => setDetailOpen(false)}
           onSaved={(updated: Capture) => {
             // updated 是完整 Capture（带正文），列表行只挑摘要字段，别把全文带进来。
             setCaptures((current) =>
@@ -902,7 +911,9 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
           <CapturePane
             capture={selectedCapture}
             onOpenLink={() => void openSelectedLink()}
-            onOpenDetail={() => setDetailOpen(true)}
+            onOpenDetail={() => {
+              if (selectedCapture) push({ kind: "capture", captureId: selectedCapture.id });
+            }}
             tagEditor={{
               tags: tagCounts,
               saving: captureTags.saving,

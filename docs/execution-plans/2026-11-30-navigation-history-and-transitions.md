@@ -1,6 +1,6 @@
 # 实施计划：导航历史、固定顶栏与页面转场
 
-- 状态：进行中（阶段 1 完成，阶段 2 未开工）
+- 状态：进行中（阶段 1–2 完成，阶段 3 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -126,14 +126,14 @@
 
 ### 阶段 2：导航栈
 
-6. [ ] 新增 `src/app/navigation.ts`：定义 `Route` 联合类型（`view` / `capture` / `repo` / `thread` / `inbox`）与 `NavigationState { entries, index }`，实现 `push` / `replace` / `pop` / `forward`，`push` 时截断 `index` 之后的条目。
-7. [ ] 新增 `src/app/useNavigation.ts`：包一层 `useReducer`，导出 `route` / `canBack` / `canForward` / `navigate` / `back` / `forward` / `reset`。
-8. [ ] 新增 `src/app/useNavigationGuard.ts`：页面注册同步守卫 `() => boolean`，`back` / `forward` 执行前依次调用，任一返回 `false` 即中止且不改变栈。
-9. [ ] `AppShell` 移除 `view / repoId / threadId / inboxMessageId` 四个 `useState`，改由 `useNavigation` 提供；`navigate`（`:140`）映射为 `replace`，`openThread` / `openInboxMessage` 映射为 `push`，`openRepo` / `closeRepo` 映射为 `push` / `pop`。
-10. [ ] `CapturesPage` 的 `detailOpen` 上提为 `route.kind === "capture"`；`RepoDetail` 的 `openThreadId` 上提为 `route.kind === "thread"`。两处内部 `setDetailOpen` / `setOpenThreadId` 全部改为对栈的操作。
-11. [ ] 顶栏箭头接上 `canBack` / `canForward` 与 `back` / `forward`；面包屑可点回退到对应层级（点「随记」等价于 `pop` 一层）。
-12. [ ] `CaptureDetailPage` 用 `useNavigationGuard` 注册 dirty 守卫，复用现有 `requestBack`（`:105`）的判断；删除成功后（`:433`、`:464`）由页面主动 `pop`，避免用户后退到已删除的记录。
-13. [ ] 全路径等价验证：侧边栏互切、列表进详情、详情内切条目、仓库进线程、待办跳消息、搜索命中、删除后回列表，行为与改造前一致。
+6. [x] 新增 `src/app/navigation.ts`：定义 `Route` 联合类型（`view` / `capture` / `repo` / `thread` / `inbox`）与 `NavigationState { entries, index }`，实现 `push` / `replace` / `pop` / `forward`，`push` 时截断 `index` 之后的条目。
+7. [x] 新增 `src/app/useNavigation.ts`：包一层 `useReducer`，导出 `route` / `canBack` / `canForward` / `navigate` / `back` / `forward` / `reset`。
+8. [x] 新增 `src/app/useNavigationGuard.ts`：页面注册同步守卫 `() => boolean`，`back` / `forward` 执行前依次调用，任一返回 `false` 即中止且不改变栈。
+9. [x] `AppShell` 移除 `view / repoId / threadId / inboxMessageId` 四个 `useState`，改由 `useNavigation` 提供；`navigate`（`:140`）映射为 `replace`，`openThread` / `openInboxMessage` 映射为 `push`，`openRepo` / `closeRepo` 映射为 `push` / `pop`。
+10. [x] `CapturesPage` 的 `detailOpen` 上提为 `route.kind === "capture"`；`RepoDetail` 的 `openThreadId` 上提为 `route.kind === "thread"`。两处内部 `setDetailOpen` / `setOpenThreadId` 全部改为对栈的操作。
+11. [x] 顶栏箭头接上 `canBack` / `canForward` 与 `back` / `forward`；面包屑可点回退到对应层级（点「随记」等价于 `pop` 一层）。
+12. [x] `CaptureDetailPage` 用 `useNavigationGuard` 注册 dirty 守卫，复用现有 `requestBack`（`:105`）的判断；删除成功后（`:433`、`:464`）由页面主动 `pop`，避免用户后退到已删除的记录。
+13. [x] 全路径等价验证：侧边栏互切、列表进详情、详情内切条目、仓库进线程、待办跳消息、搜索命中、删除后回列表，行为与改造前一致。
 
 ### 阶段 3：随记详情覆盖层与保存上移
 
@@ -225,3 +225,5 @@
 - 2026-11-30 21:20：阶段 1 验证——`tsc`、`eslint`、`vitest`（39）、`prettier`、`check:design`、`vite build` 全绿，产物 CSS 含 `.h-10` / `size-7`；用无头 Chrome 截图走查了六个视图（1440×900）与设置页窄屏（820×700），顶栏 40px、无高度塌陷、无双滚动条、箭头与页面标题左缘对齐。**未做**：三个详情页与带真实数据的渲染未走查（浏览器无 Tauri IPC，列表空）；阶段 2 未开工。
 - 2026-11-30 21:35：D9 确认，标题与计数上移面包屑并并入阶段 1。新增 `src/app/useToolbar.ts`（`Crumb` / 上下文 / `useToolbarCrumb` / `useToolbarSlot`，layout effect 注册、卸载清空）与 `src/app/toolbar.tsx`（只放 `ToolbarProvider`，避免 react-refresh 因同文件导出 hook 而警告）；`AppShell` 用 `ToolbarProvider` 包住 `section` 内内容，`TopBar` 从上下文读面包屑。六个视图页删除 `h2` 与计数，`InboxPage` 的同步时间也移到 `meta`；`TasksPage` 的「刷新」并入 `Tabs.trailing`，`ReposPage` / `SettingsPage` 说明与按钮并成一行。详情页标题未动（随记属阶段 3，仓库 / 线程要等阶段 2 解决嵌套注册）。
 - 2026-11-30 21:35：D9 验证——`tsc` / `eslint`（0 warning）/ `vitest`（39）/ `prettier` / `check:design` / `build` 全绿；无头 Chrome 复截六个视图（1440×900）与随记窄屏（820×700），面包屑「随记 未归档 0 / 共 0」不截断，页头无重复标题。
+- 2026-11-30 22:00：阶段 2（导航栈）完成。`navigation.ts` 放 `Route` / reducer / `sameRoute` / `viewOf` / `routeLabel` / `parseInitialNavigation`（纯函数，无 React）；`useNavigation.ts` 只放上下文与 hook，`NavigationProvider.tsx` 只放组件——分开是为了让 react-refresh 不退化成整页刷新（同工具栏那两个文件的处理）。reducer 的 `push` 对相同路由直接返回原 state，连点不叠层；历史中间 `push` 截断后面的前进条目，与浏览器一致。`jumpTo(index)` 只允许往上退，供面包屑使用，同样过守卫；`reset` 预留。`AppShell` 删掉四个 `useState`，`navigate` → `replace`，`openRepo` / `openThread` / `openRepoThread` / `openInboxMessage` → `push`，`RepoDetail` 的 `onBack` 直接接 `back`。`CapturesPage` 的 `detailOpen` / `selectedId` 拆成「路由里的 `captureId`」与「最近一次选中的 `selectedId`」：路由是 `capture` 且能查到就用它，查不到退回 `selectedId`，删除或归档后由页面主动 `back`。`RepoDetail` 的 `openThreadId` 改为外部传入的 `openThreadId` 属性，`setOpenThreadId` 全部换 `onOpenThread` / `onBack`。`CaptureDetailPage` 用 `useNavigationGuard` 注册「保存中拦下 / 脏草稿弹确认」，`requestBack` 简化为 `back()`。新增 `navigation.test.ts` 覆盖 push 截断、replace 不加深栈、边界 back/forward、相同路由去重、深链接层级展开。
+- 2026-11-30 22:00：阶段 2 验证——`tsc` / `eslint` / `vitest`（57，8 个文件）/ `prettier` / `check:design` / `vite build` 全绿。用 DevTools 协议驱动无头 Chrome 跑 27 项导航走查，全通过：首屏箭头双禁用、进详情后可后退、URL 不随导航改变、后退回列表后前进回到详情、脏状态后退弹确认且取消后原地不动、详情页直接切侧边栏只压一层（`[随记, 搜索]`）、后退一次即回随记列表、仓库 → 仓库详情 → 线程两级面包屑且线程为覆盖层、后退回仓库 tab 仍停在 Pull Requests、收件箱深链接展开成两层且可逐层退回、深链接进入时栈深为 1。另截 820×700 窄屏确认侧边栏折成宫格后顶栏面包屑不裁切。**说明**：走查跑在 `?preview` 假数据上，真实 Tauri 数据未过；`window.confirm` 仍是原生弹层（阶段 5 换）。
