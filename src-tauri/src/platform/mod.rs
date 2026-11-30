@@ -48,7 +48,25 @@ pub fn setup<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> {
 
     install_tray(app)?;
     hide_windows_on_close(app);
+    #[cfg(debug_assertions)]
+    mark_dev_windows(app);
     Ok(())
+}
+
+/// 开发版与安装版常同时跑在一个桌面上，任务栏悬停与 Alt+Tab 只看窗口标题。
+///
+/// 这里在运行时改标题，而不是在 dev 配置里复制整个 `windows` 数组：
+/// 该数组在配置合并时是整体替换，复制一份迟早和主配置漂移。
+#[cfg(debug_assertions)]
+fn mark_dev_windows<R: Runtime>(app: &App<R>) {
+    for (label, title) in [
+        (MAIN_WINDOW, "TomatoDesk Dev"),
+        (QUICK_CAPTURE_WINDOW, "快速收集 · TomatoDesk Dev"),
+    ] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.set_title(title);
+        }
+    }
 }
 
 /// 生产用 `Ctrl + Shift + Space`；debug 构建再加上 `Alt`，
