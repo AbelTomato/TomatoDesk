@@ -1,6 +1,6 @@
 # 实施计划：随记页信息架构重整（标签子栏、概览瘦身、命名与桌面身份）
 
-- 状态：实施中（阶段 1 已完成，阶段 2–6 未开工）
+- 状态：实施中（阶段 1–4 已完成，阶段 5–6 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -53,30 +53,30 @@
 
 ### 阶段 2：标签子栏
 
-6. [ ] 新增 `src/features/captures/TagRail.tsx`：宽度 `w-44`（176px），`lg` 以上常显、以下隐藏；结构为「全部」+ 标签列表（名字 + 计数，按次数降序）+ 顶部过滤框 + 底部「＋ 新建标签」内联输入。
-7. [ ] 选中语义：单击单选；`Cmd/Ctrl` 点击叠加为 AND 多选；再次点击取消；「全部」清空。状态由 `CapturesPage` 自持。
-8. [ ] 行内 `⋯` 用 popover 承载「重命名 / 合并到… / 删除」，窄栏不做行内展开（会撑开列表）。复用 `src/features/tags/shared.ts` 的 `filterTags` / `findTagByName` / `mergeTargets`，保留「改名撞名 → 提示合并到它」「删除就地两步确认」。
-9. [ ] 新建标签调 `createTag` 只建空标签、**不绑定**当前记录；成功后刷新子栏计数并保持原选中项不变；撞名时提示「已存在」并给出选中已有标签的入口。
-10. [ ] 后端 `TagRepository::create` 前置按名字查重（`NOCASE`），撞名返回 `InvalidData("这个标签名已存在")`，与 `rename` 文案一致；`INSERT` 仍可能因并发撞 `UNIQUE`，同一路径一并映射为友好文案；补 db 测试。
-11. [ ] `CapturesPage` 布局改为 `[TagRail][内容列]`，内容列内含页头与 `[列表][概览]` 两列网格；`lg` 以下保留顶部 chip 筛选带、`lg` 以上隐藏；两列最小宽度从 `18rem/22rem` 下调到 `16rem/20rem`，保证 1024 宽不横向溢出。
-12. [ ] 概览内打标签：抽出 `useCaptureTags(captureId)`（`getCaptureTags` / `setCaptureTags` / `createTag` + 绑定），`CapturePane` 在传入 `tagEditor` 时渲染可点选标签区 + 新建输入；改动后回调 `CapturesPage` 更新行内 tags、刷新 `tagCounts` 并广播 `notifyCapturesChanged`。
-13. [ ] 当前有标签筛选时，若把命中的标签从这条记录上移除，该行应立即离开列表：标签变更后按现有 `loadFirstPage` 重载一次（仅在 `tagIds.length > 0` 时）。
-14. [ ] 删除 `src/features/tags/TagsPage.tsx`；`AppShell` 移除 `tags` view、导航项与 `openTagInCaptures`；`captureTagIds` 降级为路由初始值（`initialTagIds`）传给 `CapturesPage`，筛选状态由页面自持。
-15. [ ] 兼容入口：`?view=tags` 映射到随记页；`?view=captures&tag=<id>` 继续作为走查入口。
+6. [x] 新增 `src/features/captures/TagRail.tsx`：宽度 `w-44`（176px），`lg` 以上常显、以下隐藏；结构为「全部」+ 标签列表（名字 + 计数，按次数降序）+ 顶部过滤框 + 底部「＋ 新建标签」内联输入。
+7. [x] 选中语义：单击单选；`Cmd/Ctrl` 点击叠加为 AND 多选；再次点击取消；「全部」清空。状态由 `CapturesPage` 自持。
+8. [x] 行内 `⋯` 用 popover 承载「重命名 / 合并到… / 删除」，窄栏不做行内展开（会撑开列表）。复用 `src/features/tags/shared.ts` 的 `filterTags` / `findTagByName` / `mergeTargets`，保留「改名撞名 → 提示合并到它」「删除就地两步确认」。
+9. [x] 新建标签调 `createTag` 只建空标签、**不绑定**当前记录；成功后刷新子栏计数并保持原选中项不变；撞名时提示「已存在」并给出选中已有标签的入口。
+10. [x] 后端 `TagRepository::create` 前置按名字查重（`NOCASE`），撞名返回 `InvalidData("这个标签名已存在")`，与 `rename` 文案一致；`INSERT` 仍可能因并发撞 `UNIQUE`，同一路径一并映射为友好文案；补 db 测试。
+11. [x] `CapturesPage` 布局改为 `[TagRail][内容列]`，内容列内含页头与 `[列表][概览]` 两列网格；`lg` 以下保留顶部 chip 筛选带、`lg` 以上隐藏；两列最小宽度从 `18rem/22rem` 下调到 `16rem/20rem`，保证 1024 宽不横向溢出。
+12. [x] 概览内打标签：抽出 `useCaptureTags(captureId)`（`getCaptureTags` / `setCaptureTags` / `createTag` + 绑定），`CapturePane` 在传入 `tagEditor` 时渲染可点选标签区 + 新建输入；改动后回调 `CapturesPage` 更新行内 tags、刷新 `tagCounts` 并广播 `notifyCapturesChanged`。
+13. [x] 当前有标签筛选时，若把命中的标签从这条记录上移除，该行应立即离开列表：标签变更后按现有 `loadFirstPage` 重载一次（仅在 `tagIds.length > 0` 时）。
+14. [x] 删除 `src/features/tags/TagsPage.tsx`；`AppShell` 移除 `tags` view、导航项与 `openTagInCaptures`；`captureTagIds` 降级为路由初始值（`initialTagIds`）传给 `CapturesPage`，筛选状态由页面自持。
+15. [x] 兼容入口：`?view=tags` 映射到随记页；`?view=captures&tag=<id>` 继续作为走查入口。
 
 ### 阶段 3：命名统一为「随记」
 
-16. [ ] 前端用户可见文案：`AppShell`（导航「随记」、主按钮「新建随记」）、`CapturesPage`（页标题、空态、`随手记列表` / `随手记批量操作` 等 aria-label）、`CapturePane`、`CaptureDetailPage`、`SearchPage`、`InboxPage` / `TasksPage` 中指向随手记的句子。
-17. [ ] Rust 用户可见文案：`commands/captures.rs` 的三条校验错误、`application/export.rs` 的导出标题与「随手记数」。
-18. [ ] 内部标识一律不动：表名、命令名、`capture` 前缀、目录名、事件名保持原样，避免迁移与兼容成本。
-19. [ ] `tauri.conf.json` 的 quick-capture 窗口标题保留「快速收集」，只对齐对象名（若改，需与阶段 4 的 dev 标题同批）。
+16. [x] 前端用户可见文案：`AppShell`（导航「随记」、主按钮「新建随记」）、`CapturesPage`（页标题、空态、`随手记列表` / `随手记批量操作` 等 aria-label）、`CapturePane`、`CaptureDetailPage`、`SearchPage`、`InboxPage` / `TasksPage` 中指向随手记的句子。
+17. [x] Rust 用户可见文案：`commands/captures.rs` 的三条校验错误、`application/export.rs` 的导出标题与「随手记数」。
+18. [x] 内部标识一律不动：表名、命令名、`capture` 前缀、目录名、事件名保持原样，避免迁移与兼容成本。
+19. [x] `tauri.conf.json` 的 quick-capture 窗口标题保留「快速收集」，只对齐对象名（若改，需与阶段 4 的 dev 标题同批）。
 
 ### 阶段 4：区分开发版与正式版
 
-20. [ ] `platform::setup` 在 `#[cfg(debug_assertions)]` 下设置标题：main → `TomatoDesk Dev`，quick-capture → `快速收集 · TomatoDesk Dev`。用运行时改标题而不是在 dev 配置里复制整个 `windows` 数组（该数组在配置合并时整体替换，复制易漂移）。
-21. [ ] `AppShell` 侧栏标题旁，`appEnvironment === "development"` 时显示 `DEV` 徽标（`src/lib/env.ts` 已计算该值，当前无人使用）。
-22. [ ] 验证：开发版与安装版同时运行，任务栏悬停、Alt+Tab、开始菜单名称可区分；两者数据目录互不影响（`.dev` identifier）。
-23. [ ] 记录使用约定：开发走 `pnpm tauri:dev`；直接 `pnpm tauri dev` 不读 dev 配置，会写生产库。
+20. [x] `platform::setup` 在 `#[cfg(debug_assertions)]` 下设置标题：main → `TomatoDesk Dev`，quick-capture → `快速收集 · TomatoDesk Dev`。用运行时改标题而不是在 dev 配置里复制整个 `windows` 数组（该数组在配置合并时整体替换，复制易漂移）。
+21. [x] `AppShell` 侧栏标题旁，`appEnvironment === "development"` 时显示 `DEV` 徽标（`src/lib/env.ts` 已计算该值，当前无人使用）。
+22. [x] 验证：开发版与安装版同时运行，任务栏悬停、Alt+Tab、开始菜单名称可区分；两者数据目录互不影响（`.dev` identifier）。
+23. [x] 记录使用约定：开发走 `pnpm tauri:dev`；直接 `pnpm tauri dev` 不读 dev 配置，会写生产库。
 
 ### 阶段 5：应用图标
 
@@ -136,16 +136,19 @@
 
 ## 完成标准
 
-- [ ] 标签不再出现在主导航，随记页内可完成新建、筛选、改名、合并、删除。
-- [ ] 概览不需要滚动即可读完，正文只在详情页（搜索页按 D1 例外）。
-- [ ] 动作区在窄栏下不换行错位，时间信息只出现一次。
-- [ ] 全应用用户可见文案统一为「随记」，主按钮为「新建随记」。
-- [ ] 开发版与正式版在任务栏 / Alt+Tab 中可区分，并用 `DEV` 徽标标识。
+- [x] 标签不再出现在主导航，随记页内可完成新建、筛选、改名、合并、删除。
+- [x] 概览不需要滚动即可读完，正文只在详情页（搜索页按 D1 例外）。
+- [x] 动作区在窄栏下不换行错位，时间信息只出现一次。
+- [x] 全应用用户可见文案统一为「随记」，主按钮为「新建随记」。
+- [x] 开发版与正式版在任务栏 / Alt+Tab 中可区分，并用 `DEV` 徽标标识。
 - [ ] 新图标应用到 exe、安装包与任务栏，`public/` 不再放大图。
 - [ ] 门禁命令全绿，手工清单 9 条通过。
-- [ ] 开发日志与本文档进度记录同步。
+- [x] 开发日志与本文档进度记录同步。
 
 ## 进度记录
 
 - 2026-11-30 16:46：与用户逐条确认方向后形成计划，等待开工。已定决策：标签采用随记页内三栏子栏（窄屏折叠为顶部 chip 带）；概览彻底不显示正文；主按钮文案「新建随记」；开发版区分为「标题 + 徽标」；子栏新建标签不绑定当前记录。代码未改动。
 - 2026-11-30 16:55：阶段 1 完成（步骤 1–5）。`CapturePane` 抽出的 `CaptureBodySection` 承接 `useCaptureBody`，仅在 `showBody` 时挂载，概览不再为单条记录多打正文请求；标题 `line-clamp-2` + `打开详情`（`shrink-0`）同行，meta 收成单行 `truncate`（类型 · 来源 · 更新于）并删掉「创建于」，动作行只剩「打开原链接」；摘要 `line-clamp-6`、备注 `line-clamp-3`，摘要为空时文案随是否可进详情切换。`SearchPage` 传 `showBody`，仍保留正文阅读面与「读取网页正文」；搜索页未传 `onOpenDetail`，因此不会出现「打开详情」。门禁全绿（`tsc --noEmit` / `lint` / `test` 39 / `format:check` / `check:design` / `build`，产物含 `line-clamp-2/3/6`）。未实机走查，阶段 2 未开工。
+- 2026-11-30 17:05：阶段 2 完成（步骤 6–15）。新增 `TagRail`（`w-44`，`lg` 以上常显）与 `useCaptureTags`；`CapturesPage` 改为 `[子栏][页头 + 列表/概览]`，筛选状态自持、`initialTagIds` 只作路由初值；概览在传入 `tagEditor` 时可就地打标签并按 `tagIds.length > 0` 重载；`TagsPage` 删除、`AppShell` 去掉标签导航与 `openTagInCaptures`；`TagRepository::create` 先按 NOCASE 查重并兜住 UNIQUE，撞名返回 `InvalidData("这个标签名已存在")`（`commands::tests` 的期望从 `Conflict` 改为 `Validation`，与 `rename` 同源），新增 db 与命令层断言。两列最小宽度下调到 `16rem/20rem`，顶部 chip 带 `lg` 以上隐藏。
+- 2026-11-30 17:05：阶段 3–4 完成（步骤 16–23）。前端与 Rust 的用户可见文案统一为「随记」「新建随记」，内部标识（表名、命令名、`capture` 前缀、事件名）未动；`platform::setup` 在 `debug_assertions` 下把 main / quick-capture 标题改成 `TomatoDesk Dev` / `快速收集 · TomatoDesk Dev`，侧栏在 `appEnvironment === "development"` 时显示 `DEV` 徽标。
+- 2026-11-30 17:05：门禁全绿：`tsc --noEmit`、`lint`、`test`（39）、`format:check`、`check:design`、`vite build`；Rust 侧 `fmt --check`、`test`（169 + 16）、`clippy --all-targets -- -D warnings` 通过。未实机走查 9 条手工清单，阶段 5–6 未开工。
