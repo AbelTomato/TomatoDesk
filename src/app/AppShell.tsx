@@ -24,6 +24,7 @@ import {
 } from "../lib/api";
 import { appEnvironment } from "../lib/env";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
+import { TopBar } from "./TopBar";
 
 type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
 
@@ -170,6 +171,7 @@ function AppShell() {
   }
 
   const showMigrationNotice = Boolean(notice?.migratedTo) && !noticeDismissed;
+  const currentLabel = navItems.find((item) => item.id === view)?.label ?? "";
 
   return (
     <main className="flex min-h-screen flex-col bg-background text-foreground lg:h-screen lg:overflow-hidden lg:flex-row">
@@ -214,6 +216,8 @@ function AppShell() {
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col lg:overflow-hidden">
+        <TopBar crumb={currentLabel} />
+
         {showMigrationNotice && notice ? (
           <div className="flex flex-wrap items-start justify-between gap-3 callout callout-warning border-b border-border px-5 py-3 text-sm sm:px-7">
             <p className="min-w-0 leading-6">
