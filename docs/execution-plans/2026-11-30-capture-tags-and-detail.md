@@ -148,4 +148,5 @@
 - 2026-11-30 11:13：阶段 2（步骤 13–17）完成并勾选。新增按标签计数排序的前 10 项筛选带与展开、多标签 AND 筛选、列表标签 chip（最多 3 个及 `+n`）、行选择 / Shift 连选 / `Cmd/Ctrl+A` 已加载结果全选，以及事务式批量归档 / 取消归档命令；单条归档复用批量仓储路径。全选只覆盖当前已加载且匹配筛选的记录。用户确认删除入口、命令和确认流程留到阶段 4。
   - 验证：Windows Cargo `fmt --check`、`test`（163 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets -- -D warnings` 均通过；`pnpm lint`、`test`（27 项）、`build`、`format:check`、`check:design` 均通过。
   - 注意：构建仍提示单个 JS chunk 超过 500 kB；Cargo 提示 `imap-proto v0.10.2` 有未来 Rust 兼容性告警。自动检查未替代真实桌面预览与客户端验收。
-- 未完成：阶段 3–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 2 改动尚未提交，也未做真实桌面预览或客户端验收。
+- 2026-11-30 11:20：阶段 2 功能与对应计划/日志已提交为 `9fd596b`（`feat(capture): add tag filtering and bulk archive`），尚未推送。
+- 未完成：阶段 3–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 2 尚未做真实桌面预览或客户端验收。
