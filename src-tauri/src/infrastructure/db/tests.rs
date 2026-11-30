@@ -1308,6 +1308,11 @@ fn dismissing_a_github_message_queues_the_remote_read_and_undo_cancels_it() {
         .message;
 
     crate::application::inbox::apply_action(&db, InboxAction::Dismiss, &only(&message.id)).unwrap();
+    assert_eq!(
+        db.inbox_read_back().remove_unread().unwrap(),
+        0,
+        "a dismissed message is already read, so unread cleanup keeps its remote write"
+    );
     let queued = db
         .inbox_read_back()
         .due("2100-01-01T00:00:00.000Z", 10)
