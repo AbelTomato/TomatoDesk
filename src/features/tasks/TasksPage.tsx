@@ -9,6 +9,7 @@ import {
   ListItemTitle,
   Tabs,
 } from "../../components/ui";
+import { useToolbarSlot } from "../../app/useToolbar";
 import {
   cancelTask,
   completeTask,
@@ -192,22 +193,12 @@ function TasksPage({ onOpenMessage }: { onOpenMessage: (id: string) => void }) {
     { id: "all", label: "全部", count: counts.all },
   ];
 
+  useToolbarSlot({ title: "待办", meta: `进行中 ${counts.open} / 共 ${counts.all}` });
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="px-5 pt-4 sm:px-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold tracking-tight">待办</h2>
-            <span className="font-mono text-xs text-muted-foreground">
-              进行中 {counts.open} / 共 {counts.all}
-            </span>
-          </div>
-          <Button variant="ghost" size="sm" onClick={() => void load()}>
-            刷新
-          </Button>
-        </div>
-
-        <form className="mt-3 flex max-w-xl gap-2" onSubmit={(event) => void addTask(event)}>
+        <form className="flex max-w-xl gap-2" onSubmit={(event) => void addTask(event)}>
           <Input
             className="h-8 flex-1"
             value={newTitle}
@@ -221,7 +212,16 @@ function TasksPage({ onOpenMessage }: { onOpenMessage: (id: string) => void }) {
         </form>
 
         <div className="mt-3">
-          <Tabs items={tabs} value={filter} onChange={(id) => setFilter(id as StatusFilter)} />
+          <Tabs
+            items={tabs}
+            value={filter}
+            onChange={(id) => setFilter(id as StatusFilter)}
+            trailing={
+              <Button variant="ghost" size="sm" onClick={() => void load()}>
+                刷新
+              </Button>
+            }
+          />
         </div>
       </header>
 

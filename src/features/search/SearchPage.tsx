@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
+import { useToolbarSlot } from "../../app/useToolbar";
 import { ListItem, ListItemMeta, ListItemTitle } from "../../components/ui";
 import { searchCaptures, type CaptureSummary } from "../../lib/api";
 import { formatDate } from "../../lib/format";
@@ -55,6 +56,13 @@ function SearchPage() {
 
   const selected = results.find((capture) => capture.id === selectedId) ?? null;
 
+  useToolbarSlot({
+    title: "搜索",
+    meta: query.trim()
+      ? `命中 ${results.length} 条${results.length >= SEARCH_LIMIT ? "（已达上限）" : ""}`
+      : "标题 / 摘要 / 备注 / 正文",
+  });
+
   async function openLink(url: string) {
     try {
       if (isTauri()) await openUrl(url);
@@ -67,15 +75,7 @@ function SearchPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="border-b border-border px-5 py-4 sm:px-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold tracking-tight">搜索</h2>
-            <span className="font-mono text-xs text-muted-foreground">
-              {query.trim()
-                ? `命中 ${results.length} 条${results.length >= SEARCH_LIMIT ? "（已达上限）" : ""}`
-                : "标题 / 摘要 / 备注 / 正文"}
-            </span>
-          </div>
+        <div className="flex flex-wrap items-center gap-3">
           <label className="relative min-w-0 flex-1 sm:max-w-md">
             <span className="sr-only">搜索标题、正文和来源</span>
             <input

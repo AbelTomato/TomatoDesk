@@ -84,6 +84,12 @@
 
 列表因不卸载而天然保留；详情每次 `forward` 都会重新挂载并重新拉取正文，恢复到旧位置意义不大。
 
+### D9 标题与计数上移到面包屑
+
+看到 40px 顶栏的实际占用后确认：六个视图页内的 `h2` 标题与旁边的计数全部移除，改为 `title` + `meta` 注册到顶栏（标题常规字重、计数等宽小字），页头只留控件与说明文字。机制是 `ToolbarProvider` + `useToolbarSlot`：页面用 layout effect 注册，卸载时清空，依赖只取 `title` / `meta` 两个原始值，避免每次 render 新建对象造成重复提交。
+
+配套调整：待办的「刷新」从独占一行改到 `Tabs` 的 `trailing`；仓库页与设置页的说明文字与按钮并成一行；搜索框在随记与搜索页改为左对齐。详情页标题不在本步处理——随记详情在阶段 3 的插槽里做，仓库 / 线程详情要等阶段 2 的栈能表达层级，嵌套注册（父页与覆盖层同时挂载）需要栈化后再接。
+
 ## 范围
 
 ### 包含
@@ -94,6 +100,7 @@
 - 随记详情改覆盖层，加 `inert`。
 - 保存 / 放弃上移顶栏，删除页内返回入口。
 - 进入详情、视图切换、内容替换三类转场。
+- 页面标题与计数上移到面包屑（D9，阶段 1 已实施）。
 - `prefers-reduced-motion` 兜底。
 - 用自定义确认弹层替换 `window.confirm`（`CaptureDetailPage.tsx:108`、`:125` 两处）。
 
@@ -102,7 +109,6 @@
 - Alt+←/→ 与鼠标侧键。（鼠标侧键在自建栈下默认失效，需窗口级监听，成本高。）
 - 退出动画、共享元素转场、View Transitions API。
 - 详情页滚动位置恢复、正文响应缓存。
-- 页面标题与计数是否上移到面包屑（**待定 D9**，开工前确认；默认先不动，等看到 40px 顶栏的实际占用再定）。
 - 收件箱 / 待办的同屏右侧详情层级化（同屏可见，不计入历史）。
 - 视图保活。**跨视图切换仍会丢失页面内部状态**：点侧边栏去仓库再回随记，筛选与滚动会重置。这与现状一致，改善需要另立「页面保活」计划，不在本次范围。
 - `?view=` 路由与导航栈的双向同步（外部链接仍只作为初始入口）。
@@ -116,6 +122,7 @@
 3. [x] 新增 `src/app/TopBar.tsx`：40px 高、`border-b`、不透明底；左侧两个箭头（本阶段固定 `disabled`）、分隔线、面包屑文本；右侧留出插槽容器。窄屏 `sticky top-0 z-20`。
 4. [x] `AppShell` 在 `section` 内、页面内容之上插入 `TopBar`，内容区保持原有 `flex min-h-0 flex-1` 结构。
 5. [x] 逐个走查六个视图与三个详情页，确认：无页面高度塌陷、无双滚动条、窄屏下顶栏吸顶正常、既有 `overflow-y-auto` 容器仍各滚各的。
+6. [x] （D9 追加）六个视图的标题与计数上移到面包屑：新增 `ToolbarProvider` / `useToolbarSlot`，页头只留控件与说明文字；待办「刷新」并入 `Tabs.trailing`，仓库页说明与按钮并成一行，搜索框改左对齐。
 
 ### 阶段 2：导航栈
 
@@ -132,7 +139,7 @@
 
 14. [ ] `CapturesPage` 布局改为 `relative` 外层 + 底层两栏（`inert={route.kind === "capture"}`）+ 条件渲染的覆盖层，参照 `RepoDetail.tsx:886-993`。
 15. [ ] `selectAllLoaded`（`:321`）增加判断：覆盖层打开时不响应全选。
-16. [ ] 新增 `src/app/toolbar.tsx`：`ToolbarProvider` + `useToolbarSlot({ crumb, actions })`。**注意**：`actions` 每次 render 都是新数组，必须用 ref 存最新值、仅在稳定标识变化时提交给顶栏，否则会无限重渲染。
+16. [ ] 新增 `src/app/toolbar.tsx`：`ToolbarProvider` + `useToolbarSlot({ crumb, actions })`。**注意**：`actions` 每次 render 都是新数组，必须用 ref 存最新值、仅在稳定标识变化时提交给顶栏，否则会无限重渲染。（阶段 1 已建好 `ToolbarProvider` 与 `useToolbarSlot(crumb)` 的面包屑部分，本步只需补 `actions`。）
 17. [ ] `CaptureDetailPage` 删除 `article > header` 内的「返回列表」（`:185-187`）与「放弃 / 保存」（`:191-200`），改为 `useToolbarSlot` 注册到顶栏；页内 header 保留类型与更新时间等元信息（已确认保留）。
 18. [ ] 确认 `useCaptureBody` 不会因覆盖层的挂载时机变化而重复请求；`key={selectedCapture.id}`（`:569`）保持不变，保证切换条目时正文状态重置。
 19. [ ] `Esc` 快捷键（`:159`）改为触发栈 `pop`，与顶栏后退保持同一路径。
@@ -159,7 +166,8 @@
 - `src/app/navigation.ts`（新增）：`Route` 类型与 reducer。
 - `src/app/useNavigation.ts`（新增）：栈的操作接口。
 - `src/app/useNavigationGuard.ts`（新增）：同步 / 异步守卫注册。
-- `src/app/toolbar.tsx`（新增）：顶栏插槽上下文。
+- `src/app/toolbar.tsx`（新增）：`ToolbarProvider`，顶栏数据（面包屑）的来源。
+- `src/app/useToolbar.ts`（新增）：上下文、`useToolbarCrumb` 与 `useToolbarSlot`。
 - `src/components/ui/IconButton.tsx`（新增）、`src/components/ui/index.ts`：按钮与导出。
 - `src/components/ui/ConfirmDialog.tsx`（新增）：确认弹层。
 - `src/features/captures/CapturesPage.tsx`：覆盖层结构、全选排除、详情开关改走栈。
@@ -214,4 +222,6 @@
 
 - 2026-11-30 21:05：两轮讨论定稿，形成本计划，代码未改动。已定决策：自建内存栈（D1）；侧边栏 `replace` 栈顶（D2）；随记详情覆盖层（D3）；保存上移并删除所有页内返回入口（D4）；顶栏 40px + `lucide-react`（D5）；转场参数（D6）；只做进入动画（D7）；不做滚动记忆（D8）。待定 D9：页面标题与计数是否上移到面包屑，开工前确认，默认不动。
 - 2026-11-30 21:20：阶段 1（顶栏空壳）完成。新增 `IconButton`（28px、`label` 同时作 `aria-label` / `title`、禁用态 `opacity-50`）与 `TopBar`（`h-10`、`border-b`、`bg-background`、窄屏 `sticky top-0 z-20`、`lg` 起 `static`），`AppShell` 把它插在 `section` 内、数据迁移提示与页面内容之上；面包屑暂为当前视图名（D9 未定，页面内 `h2` 与计数未动）。`lucide-react` 装为 1.84.0，产物里只出现 `arrow-left` / `arrow-right`，无整包图标。
-- 2026-11-30 21:20：阶段 1 验证——`tsc`、`eslint`、`vitest`（39）、`prettier`、`check:design`、`vite build` 全绿，产物 CSS 含 `.h-10` / `size-7`；用无头 Chrome 截图走查了六个视图（1440×900）与设置页窄屏（820×700），顶栏 40px、无高度塌陷、无双滚动条、箭头与页面标题左缘对齐。**未做**：三个详情页与带数据的真实渲染未走查（浏览器无 Tauri IPC，列表空）；阶段 2 未开工。
+- 2026-11-30 21:20：阶段 1 验证——`tsc`、`eslint`、`vitest`（39）、`prettier`、`check:design`、`vite build` 全绿，产物 CSS 含 `.h-10` / `size-7`；用无头 Chrome 截图走查了六个视图（1440×900）与设置页窄屏（820×700），顶栏 40px、无高度塌陷、无双滚动条、箭头与页面标题左缘对齐。**未做**：三个详情页与带真实数据的渲染未走查（浏览器无 Tauri IPC，列表空）；阶段 2 未开工。
+- 2026-11-30 21:35：D9 确认，标题与计数上移面包屑并并入阶段 1。新增 `src/app/useToolbar.ts`（`Crumb` / 上下文 / `useToolbarCrumb` / `useToolbarSlot`，layout effect 注册、卸载清空）与 `src/app/toolbar.tsx`（只放 `ToolbarProvider`，避免 react-refresh 因同文件导出 hook 而警告）；`AppShell` 用 `ToolbarProvider` 包住 `section` 内内容，`TopBar` 从上下文读面包屑。六个视图页删除 `h2` 与计数，`InboxPage` 的同步时间也移到 `meta`；`TasksPage` 的「刷新」并入 `Tabs.trailing`，`ReposPage` / `SettingsPage` 说明与按钮并成一行。详情页标题未动（随记属阶段 3，仓库 / 线程要等阶段 2 解决嵌套注册）。
+- 2026-11-30 21:35：D9 验证——`tsc` / `eslint`（0 warning）/ `vitest`（39）/ `prettier` / `check:design` / `build` 全绿；无头 Chrome 复截六个视图（1440×900）与随记窄屏（820×700），面包屑「随记 未归档 0 / 共 0」不截断，页头无重复标题。

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { useToolbarSlot } from "../../app/useToolbar";
 import { Button, Input, cn } from "../../components/ui";
 import {
   addGithubRepo,
@@ -472,16 +473,15 @@ function SettingsPage() {
     }
   }
 
+  useToolbarSlot({
+    title: "设置",
+    meta: info ? `${info.name} ${info.version} · ${info.environment}` : "—",
+  });
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <header className="border-b border-border px-5 py-4 sm:px-7">
-        <div className="flex items-baseline gap-3">
-          <h2 className="text-lg font-bold tracking-tight">设置</h2>
-          <span className="font-mono text-xs text-muted-foreground">
-            {info ? `${info.name} ${info.version} · ${info.environment}` : "—"}
-          </span>
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
+      <header className="border-b border-border px-5 py-3 sm:px-7">
+        <p className="text-sm text-muted-foreground">
           GitHub 访问凭据、邮箱账户、关注仓库、同步记录与本地数据导出都集中在这里。
         </p>
       </header>

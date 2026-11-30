@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, ListItem, ListItemMeta, ListItemTitle } from "../../components/ui";
 import { listRepos, syncAllGithubRepos, type RepoSummary } from "../../lib/api";
 import { formatCount, formatRelative } from "../../lib/format";
@@ -65,16 +66,18 @@ function ReposPage({ onOpenRepo, onOpenSettings }: ReposPageProps) {
     }
   }
 
+  useToolbarSlot({
+    title: "仓库",
+    meta: loading ? "加载中…" : `${repos.length} 个仓库`,
+  });
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="border-b border-border px-5 py-4 sm:px-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold tracking-tight">仓库</h2>
-            <span className="font-mono text-xs text-muted-foreground">
-              {loading ? "加载中…" : `${repos.length} 个仓库`}
-            </span>
-          </div>
+      <header className="border-b border-border px-5 py-3 sm:px-7">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 text-sm text-muted-foreground">
+            按仓库查看 Pull Request、Issue、评审、Release 与相关随记。
+          </p>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => void load()}>
               刷新
@@ -88,9 +91,6 @@ function ReposPage({ onOpenRepo, onOpenSettings }: ReposPageProps) {
             </Button>
           </div>
         </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          按仓库查看 Pull Request、Issue、评审、Release 与相关随记。
-        </p>
       </header>
 
       {error ? (

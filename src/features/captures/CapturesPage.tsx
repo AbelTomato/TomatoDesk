@@ -26,6 +26,7 @@ import {
   type Tag,
   type TagWithCount,
 } from "../../lib/api";
+import { useToolbarSlot } from "../../app/useToolbar";
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
 import { nextAfterRemoval } from "../../lib/selection";
@@ -562,6 +563,8 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
     [counts],
   );
 
+  useToolbarSlot({ title: "随记", meta: `未归档 ${counts.active} / 共 ${counts.all}` });
+
   if (detailOpen && selectedCapture) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -626,13 +629,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="px-5 pt-4 sm:px-7">
-          <div className="flex flex-wrap items-baseline justify-between gap-3">
-            <div className="flex items-baseline gap-3">
-              <h2 className="text-lg font-bold tracking-tight">随记</h2>
-              <span className="font-mono text-xs text-muted-foreground">
-                未归档 {counts.active} / 共 {counts.all}
-              </span>
-            </div>
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:max-w-md">
               <label className="relative min-w-0 flex-1">
                 <span className="sr-only">搜索标题、正文和来源</span>

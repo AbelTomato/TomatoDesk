@@ -24,6 +24,7 @@ import {
 } from "../lib/api";
 import { appEnvironment } from "../lib/env";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
+import { ToolbarProvider } from "./toolbar";
 import { TopBar } from "./TopBar";
 
 type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
@@ -171,7 +172,6 @@ function AppShell() {
   }
 
   const showMigrationNotice = Boolean(notice?.migratedTo) && !noticeDismissed;
-  const currentLabel = navItems.find((item) => item.id === view)?.label ?? "";
 
   return (
     <main className="flex min-h-screen flex-col bg-background text-foreground lg:h-screen lg:overflow-hidden lg:flex-row">
@@ -216,44 +216,46 @@ function AppShell() {
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col lg:overflow-hidden">
-        <TopBar crumb={currentLabel} />
+        <ToolbarProvider>
+          <TopBar />
 
-        {showMigrationNotice && notice ? (
-          <div className="flex flex-wrap items-start justify-between gap-3 callout callout-warning border-b border-border px-5 py-3 text-sm sm:px-7">
-            <p className="min-w-0 leading-6">
-              数据已更新到新版本，旧版本已自动备份。
-              {notice.message ? <span className="ml-1">{notice.message}</span> : null}
-            </p>
-            <button
-              className="shrink-0 text-xs font-medium text-muted-foreground underline hover:text-foreground"
-              type="button"
-              onClick={() => setNoticeDismissed(true)}
-            >
-              知道了
-            </button>
+          {showMigrationNotice && notice ? (
+            <div className="flex flex-wrap items-start justify-between gap-3 callout callout-warning border-b border-border px-5 py-3 text-sm sm:px-7">
+              <p className="min-w-0 leading-6">
+                数据已更新到新版本，旧版本已自动备份。
+                {notice.message ? <span className="ml-1">{notice.message}</span> : null}
+              </p>
+              <button
+                className="shrink-0 text-xs font-medium text-muted-foreground underline hover:text-foreground"
+                type="button"
+                onClick={() => setNoticeDismissed(true)}
+              >
+                知道了
+              </button>
+            </div>
+          ) : null}
+
+          <div className="flex min-h-0 flex-1 flex-col">
+            {view === "inbox" ? (
+              <InboxPage
+                onOpenTasks={() => navigate("tasks")}
+                onOpenThread={openThread}
+                initialMessageId={inboxMessageId}
+              />
+            ) : null}
+            {view === "tasks" ? <TasksPage onOpenMessage={openInboxMessage} /> : null}
+            {view === "captures" ? <CapturesPage initialTagIds={route.initialTagIds} /> : null}
+            {view === "repos" ? (
+              repoId ? (
+                <RepoDetail repoId={repoId} initialThreadId={threadId} onBack={closeRepo} />
+              ) : (
+                <ReposPage onOpenRepo={openRepo} onOpenSettings={() => navigate("settings")} />
+              )
+            ) : null}
+            {view === "search" ? <SearchPage /> : null}
+            {view === "settings" ? <SettingsPage /> : null}
           </div>
-        ) : null}
-
-        <div className="flex min-h-0 flex-1 flex-col">
-          {view === "inbox" ? (
-            <InboxPage
-              onOpenTasks={() => navigate("tasks")}
-              onOpenThread={openThread}
-              initialMessageId={inboxMessageId}
-            />
-          ) : null}
-          {view === "tasks" ? <TasksPage onOpenMessage={openInboxMessage} /> : null}
-          {view === "captures" ? <CapturesPage initialTagIds={route.initialTagIds} /> : null}
-          {view === "repos" ? (
-            repoId ? (
-              <RepoDetail repoId={repoId} initialThreadId={threadId} onBack={closeRepo} />
-            ) : (
-              <ReposPage onOpenRepo={openRepo} onOpenSettings={() => navigate("settings")} />
-            )
-          ) : null}
-          {view === "search" ? <SearchPage /> : null}
-          {view === "settings" ? <SettingsPage /> : null}
-        </div>
+        </ToolbarProvider>
       </section>
 
       <UpdateToast />

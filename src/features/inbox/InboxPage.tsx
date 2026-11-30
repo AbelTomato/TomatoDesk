@@ -35,6 +35,7 @@ import {
   type InboxSyncSummary,
   type InboxTab,
 } from "../../lib/api";
+import { useToolbarSlot } from "../../app/useToolbar";
 import { notifyInboxChanged, notifyTasksChanged } from "../../lib/events";
 import { formatRelative } from "../../lib/format";
 import { openExternal } from "../../lib/openExternal";
@@ -375,6 +376,11 @@ function InboxPage({
   const lastSyncedAt = latestSyncedAt(sources);
   const failingSources = sources.filter((source) => source.enabled && source.lastError);
 
+  useToolbarSlot({
+    title: "收件箱",
+    meta: lastSyncedAt ? `${formatRelative(lastSyncedAt)}同步` : null,
+  });
+
   /**
    * 点开未读消息即视为读过；失败不打断阅读。
    * 「只看未读」下不自动标已读：那样读一条就从列表里消失一条，反而打断扫读。
@@ -638,39 +644,29 @@ function InboxPage({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="px-5 pt-4 sm:px-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold tracking-tight">收件箱</h2>
-            {lastSyncedAt ? (
-              <span className="font-mono text-xs text-muted-foreground">
-                {formatRelative(lastSyncedAt)}同步
-              </span>
-            ) : null}
-          </div>
-          <div className="flex items-center gap-2">
-            {import.meta.env.DEV && !previewMode ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={ingesting}
-                onClick={() => void ingestSample()}
-              >
-                {ingesting ? "写入中…" : "造一条示例消息"}
-              </Button>
-            ) : null}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {import.meta.env.DEV && !previewMode ? (
             <Button
               variant="ghost"
               size="sm"
-              disabled={messages.length === 0}
-              aria-pressed={selecting}
-              onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+              disabled={ingesting}
+              onClick={() => void ingestSample()}
             >
-              {selecting ? "退出选择" : "选择"}
+              {ingesting ? "写入中…" : "造一条示例消息"}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => void load()}>
-              刷新
-            </Button>
-          </div>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={messages.length === 0}
+            aria-pressed={selecting}
+            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+          >
+            {selecting ? "退出选择" : "选择"}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => void load()}>
+            刷新
+          </Button>
         </div>
 
         <div className="mt-3">
