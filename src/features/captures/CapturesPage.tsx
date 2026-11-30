@@ -54,14 +54,19 @@ const SEARCH_LIMIT = 100;
 
 const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 
+interface CapturesPageProps {
+  /** 已选标签（AND 筛选）。状态由 AppShell 持有，标签页跳转时带初始值。 */
+  tagIds: string[];
+  onTagIdsChange: (next: string[]) => void;
+}
+
 /** 随手记：长期保留的个人资产，默认只看未归档，归档只是收起来而不是删除。 */
-function CapturesPage() {
+function CapturesPage({ tagIds, onTagIdsChange }: CapturesPageProps) {
   const [captures, setCaptures] = useState<CaptureSummary[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagCounts, setTagCounts] = useState<TagWithCount[]>([]);
   const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedTagIds, setSelectedTagIds] = useState<Set<string>>(() => new Set());
   const [tagFiltersExpanded, setTagFiltersExpanded] = useState(false);
   const [selectedCaptureIds, setSelectedCaptureIds] = useState<Set<string>>(() => new Set());
   /** 批量删除需要就地二次确认：按钮文案换成「删除 N 条？」后才会真的删。 */
@@ -91,7 +96,7 @@ function CapturesPage() {
   const loadedIdsRef = useRef<Set<string>>(new Set());
 
   const searching = query.trim().length > 0;
-  const tagIds = useMemo(() => [...selectedTagIds], [selectedTagIds]);
+  const selectedTagIds = useMemo(() => new Set(tagIds), [tagIds]);
 
   const filterInput = useMemo(
     () => ({
@@ -474,12 +479,10 @@ function CapturesPage() {
   }
 
   function toggleTagFilter(tagId: string) {
-    setSelectedTagIds((current) => {
-      const next = new Set(current);
-      if (next.has(tagId)) next.delete(tagId);
-      else next.add(tagId);
-      return next;
-    });
+    const next = new Set(selectedTagIds);
+    if (next.has(tagId)) next.delete(tagId);
+    else next.add(tagId);
+    onTagIdsChange([...next]);
   }
 
   async function toggleTag(tagId: string) {
@@ -729,7 +732,7 @@ function CapturesPage() {
               </Button>
             ) : null}
             {selectedTagIds.size > 0 ? (
-              <Button variant="ghost" size="sm" onClick={() => setSelectedTagIds(new Set())}>
+              <Button variant="ghost" size="sm" onClick={() => onTagIdsChange([])}>
                 清除
               </Button>
             ) : null}
@@ -817,15 +820,29 @@ function CapturesPage() {
               <p className="text-sm text-foreground">
                 {searching
                   ? "没有匹配的内容"
-                  : archivedFilter === "archived"
-                    ? "还没有归档的随手记"
-                    : "还没有随手记"}
+                  : tagIds.length > 0
+                    ? "没有同时带这些标签的随手记"
+                    : archivedFilter === "archived"
+                      ? "还没有归档的随手记"
+                      : "还没有随手记"}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
                 {searching
                   ? "换一个关键词，或清除搜索条件。"
-                  : "按 Ctrl + Shift + Space 随手记下链接或想法。"}
+                  : tagIds.length > 0
+                    ? "标签之间是「且」的关系，取消其中一个会放宽结果。"
+                    : "按 Ctrl + Shift + Space 随手记下链接或想法。"}
               </p>
+              {!searching && tagIds.length > 0 ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => onTagIdsChange([])}
+                >
+                  清除标签筛选
+                </Button>
+              ) : null}
             </div>
           ) : null}
 

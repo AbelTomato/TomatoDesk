@@ -1,6 +1,6 @@
 # 实施计划：随手记详情页、删除、标签体系与收件箱已读修正
 
-- 状态：实施中（阶段 0–4 已完成；阶段 5 未开工）
+- 状态：阶段 0–5 已完成（阶段 5 仅前端，未实机验收）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -90,11 +90,11 @@
 
 ### 阶段 5：标签导航页
 
-30. [ ] `AppShell` 的 view 增加 `tags`，左侧导航加「标签」项。
-31. [ ] `TagsPage`：卡片墙（标签名 + 计数），顶部过滤框，空态引导去随手记打标签。
-32. [ ] 点卡片 → 切到 `captures` 并带上 `tagIds`（`AppShell` 持有该状态，与 `repoId` 同级），页头筛选带显示已选标签。
-33. [ ] 卡片 `⋯` 菜单：重命名 / 合并到… / 删除；重命名撞名时就地提示「已存在，合并到它？」。
-34. [ ] 删除标签后停留原页，卡片消失，计数与筛选带同步刷新。
+30. [x] `AppShell` 的 view 增加 `tags`，左侧导航加「标签」项。
+31. [x] `TagsPage`：卡片墙（标签名 + 计数），顶部过滤框，空态引导去随手记打标签。
+32. [x] 点卡片 → 切到 `captures` 并带上 `tagIds`（`AppShell` 持有该状态，与 `repoId` 同级），页头筛选带显示已选标签。
+33. [x] 卡片 `⋯` 菜单：重命名 / 合并到… / 删除；重命名撞名时就地提示「已存在，合并到它？」。
+34. [x] 删除标签后停留原页，卡片消失，计数与筛选带同步刷新。
 
 ## 涉及文件与模块
 
@@ -109,7 +109,7 @@
 - `src/features/captures/{CapturesPage,CapturePane,CaptureDetailPage,shared,useCaptureBody}.tsx|ts`：三层结构与编辑。
 - `src/features/inbox/InboxPage.tsx`：乐观更新与选中推进。
 - `src/features/search/SearchPage.tsx`：改用 `CapturePane` 与公共 hook。
-- `src/features/tags/TagsPage.tsx`、`src/app/AppShell.tsx`：标签导航页与入口。
+- `src/features/tags/TagsPage.tsx`、`src/features/tags/shared.ts`、`src/app/AppShell.tsx`：标签导航页（卡片墙、就地管理）、过滤与撞名工具、导航入口与标签筛选状态。
 
 ## 验证方式
 
@@ -131,7 +131,7 @@
 - [ ] 忽略一条后未读数立即减少，且远端（GitHub / 邮件）同步后不复活。
 - [x] 随手记可删除、可多选批量归档与删除，删除后选中落到相邻项。
 - [x] 详情页可改标题、备注、摘要（及笔记类正文），显式保存，脏状态有拦截。
-- [ ] 标签可按多选 AND 筛选，列表行可见标签，标签页可重命名 / 合并 / 删除。
+- [x] 标签可按多选 AND 筛选，列表行可见标签，标签页可重命名 / 合并 / 删除（未实机验收）。
 - [ ] 开发日志与 `docs/releases` 记录本次变更。
 
 ## 进度记录
@@ -159,3 +159,7 @@
   - 验证：Windows Cargo `fmt --check`、`test`（168 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets`；前端 `tsc --noEmit`、`lint`、`test`（31 项）、`build`、`format:check`、`check:design` 均通过。
   - 注意：批量删除未接 preview mock（与归档等写命令一致），`?preview` 下点删除仍会报错；删除没有上限校验（与归档一致），跨页全选后一次提交的 ids 数量不受 200 限制，仅在仓储层分块。未实机走查、无客户端验收，代码未提交。
 - 未完成：阶段 5 标签导航页；阶段 4 删除尚未实机走查与客户端验收。阶段 3 开发版的保存 / 脏状态交互同样仍待手工验证。
+- 2026-11-30 14:50：阶段 5（步骤 30–34）完成并勾选。新增 `src/features/tags/TagsPage.tsx` 与 `shared.ts`：卡片墙按次数降序、顶部过滤框、空态引导；卡片 `⋯` 就地展开「重命名 / 合并到… / 删除」，同一时间只展开一张，重命名先在本地按名字（不区分大小写）判重，撞名直接给出「合并到它」的引导（不打一次必然失败的往返，后端仍兜并发改名），删除是就地两步确认。`AppShell` 的 view 与左导航增加 `tags`，并把已选标签上提为 `captureTagIds`（与 `repoId` 同级）：点卡片切到随手记并带上该标签，普通导航进入随手记时清空。`CapturesPage` 改为受控接收 `tagIds` / `onTagIdsChange`，空结果按「标签且」给出清除入口；`?view=captures&tag=<id>` 可作为走查入口。
+  - 实现偏离：`renameTag` / `mergeTags` / `deleteTag` 在 preview 模式接了一份就地 mock（`fixtures.tagCountsFor` 等），与阶段 4「写命令不接 mock」不同——标签页的主交互就是这三个操作，不接就走查不了；改名后 `captures[].tags` 与 `captureTags` 一并更新，计数现算。
+  - 验证：`tsc --noEmit`、`lint`、`check:design`、`format:check`、`test`（39 项，新增 8 项标签工具用例）、`build` 均通过。构建仍有 chunk > 500 kB 的既有提示。
+  - 注意：未实机走查卡片展开、改名撞名合并、删除后计数；无客户端验收，代码未提交。

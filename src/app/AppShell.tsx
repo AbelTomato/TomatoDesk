@@ -9,6 +9,7 @@ import RepoDetail from "../features/repos/RepoDetail";
 import ReposPage from "../features/repos/ReposPage";
 import SearchPage from "../features/search/SearchPage";
 import SettingsPage from "../features/settings/SettingsPage";
+import TagsPage from "../features/tags/TagsPage";
 import TasksPage from "../features/tasks/TasksPage";
 import UpdateToast from "../features/update/UpdateToast";
 import {
@@ -24,7 +25,7 @@ import {
 } from "../lib/api";
 import { onCapturesChanged, onInboxChanged, onTasksChanged } from "../lib/events";
 
-type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
+type View = "inbox" | "tasks" | "captures" | "tags" | "repos" | "search" | "settings";
 
 const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 const emptyTaskCounts: TaskCounts = { open: 0, done: 0, cancelled: 0, all: 0 };
@@ -40,26 +41,33 @@ const navItems: Array<{ id: View; label: string }> = [
   { id: "inbox", label: "收件箱" },
   { id: "tasks", label: "待办" },
   { id: "captures", label: "随手记" },
+  { id: "tags", label: "标签" },
   { id: "repos", label: "仓库" },
   { id: "search", label: "搜索" },
   { id: "settings", label: "设置" },
 ];
 
-/** `?view=captures&repo=<id>&thread=<id>` 只用于逐页走查与分享定位，缺省是随手记页。 */
+/**
+ * `?view=captures&repo=<id>&thread=<id>&tag=<id>` 只用于逐页走查与分享定位，
+ * 缺省是随手记页；`tag` 是标签页跳过来的初始筛选。
+ */
 function readInitialRoute(): {
   view: View;
   repoId: string | null;
   threadId: string | null;
   inboxMessageId: string | null;
+  captureTagIds: string[];
 } {
   const params = new URLSearchParams(window.location.search);
   const requested = params.get("view");
   const view = navItems.some((item) => item.id === requested) ? (requested as View) : "captures";
+  const tagId = view === "captures" ? params.get("tag") : null;
   return {
     view,
     repoId: view === "repos" ? params.get("repo") : null,
     threadId: view === "repos" ? params.get("thread") : null,
     inboxMessageId: view === "inbox" ? params.get("message") : null,
+    captureTagIds: tagId ? [tagId] : [],
   };
 }
 
@@ -70,6 +78,8 @@ function AppShell() {
   /** 只作为详情页的初值：真正的开关在 RepoDetail 内部，返回列表时由这里清空。 */
   const [threadId, setThreadId] = useState<string | null>(route.threadId);
   const [inboxMessageId, setInboxMessageId] = useState<string | null>(route.inboxMessageId);
+  /** 标签页跳转时带过去的筛选，与 repoId 同级；普通导航进入随手记时清空。 */
+  const [captureTagIds, setCaptureTagIds] = useState<string[]>(route.captureTagIds);
   const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
   const [taskCounts, setTaskCounts] = useState<TaskCounts>(emptyTaskCounts);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>(emptyInboxCounts);
@@ -132,10 +142,21 @@ function AppShell() {
   function navigate(next: View) {
     setView(next);
     setInboxMessageId(null);
+    // 导航栏进入随手记意味着「从头看」，不带上次从标签页跳来的筛选。
+    setCaptureTagIds([]);
     if (next !== "repos") {
       setRepoId(null);
       setThreadId(null);
     }
+  }
+
+  /** 标签页点卡片：切到随手记并按这个标签筛选（多选 AND 的初始值只有一个）。 */
+  function openTagInCaptures(tagId: string) {
+    setCaptureTagIds([tagId]);
+    setInboxMessageId(null);
+    setRepoId(null);
+    setThreadId(null);
+    setView("captures");
   }
 
   /** 收件箱里的通知命中本地线程时，直接落到仓库详情的线程页。 */
@@ -230,7 +251,12 @@ function AppShell() {
             />
           ) : null}
           {view === "tasks" ? <TasksPage onOpenMessage={openInboxMessage} /> : null}
-          {view === "captures" ? <CapturesPage /> : null}
+          {view === "captures" ? (
+            <CapturesPage tagIds={captureTagIds} onTagIdsChange={setCaptureTagIds} />
+          ) : null}
+          {view === "tags" ? (
+            <TagsPage onOpenTag={openTagInCaptures} onOpenCaptures={() => navigate("captures")} />
+          ) : null}
           {view === "repos" ? (
             repoId ? (
               <RepoDetail repoId={repoId} initialThreadId={threadId} onBack={closeRepo} />

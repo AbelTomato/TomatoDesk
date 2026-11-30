@@ -31,6 +31,7 @@ import type {
   RepoDetail,
   RepoSummary,
   Tag,
+  TagWithCount,
   Task,
   TaskCounts,
   TaskPage,
@@ -201,6 +202,72 @@ const captureTags: Record<string, Tag[]> = {
   "capture-1": [tags[0], tags[3]],
   "capture-2": [tags[2]],
   "capture-3": [tags[3]],
+};
+
+/*
+ * 标签在预览模式里也是可变的：改名、合并、删除都会改这里的数组，
+ * `captures[].tags` 与 `captureTags` 引用同一批对象，列表和详情会一起更新。
+ */
+const tagCountsFor = (): TagWithCount[] =>
+  tags.map((tag) => ({
+    id: tag.id,
+    name: tag.name,
+    count: captures.filter((capture) => capture.tags.some((ref) => ref.id === tag.id)).length,
+  }));
+
+const findTag = (id: string): Tag => {
+  const tag = tags.find((entry) => entry.id === id);
+  if (!tag) throw new Error("标签不存在，可能已被删除。");
+  return tag;
+};
+
+/** 与后端一致：名字按不区分大小写判重，撞名报错交给上层引导合并。 */
+const renameTagFor = (id: string, name: string): Tag => {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error("tag name cannot be empty");
+  const taken = tags.some(
+    (tag) => tag.id !== id && tag.name.toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (taken) throw new Error("这个标签名已存在，可合并到它");
+  const tag = findTag(id);
+  tag.name = trimmed;
+  return { ...tag };
+};
+
+/** 合并：关联搬到目标后删掉来源，同一条记录同时挂两个标签时只留一份。 */
+const mergeTagsFor = (fromId: string, toId: string): TagWithCount[] => {
+  if (fromId !== toId) {
+    findTag(fromId);
+    const target = findTag(toId);
+    for (const capture of captures) {
+      capture.tags = capture.tags
+        .map((ref) => (ref.id === fromId ? { id: target.id, name: target.name } : ref))
+        .filter((ref, index, list) => list.findIndex((other) => other.id === ref.id) === index);
+    }
+    for (const [captureId, list] of Object.entries(captureTags)) {
+      captureTags[captureId] = list
+        .map((tag) => (tag.id === fromId ? target : tag))
+        .filter((tag, index, all) => all.findIndex((other) => other.id === tag.id) === index);
+    }
+    tags.splice(
+      tags.findIndex((tag) => tag.id === fromId),
+      1,
+    );
+  }
+  return tagCountsFor();
+};
+
+const deleteTagFor = (id: string): TagWithCount[] => {
+  const index = tags.findIndex((tag) => tag.id === id);
+  if (index < 0) throw new Error("标签不存在，可能已被删除。");
+  tags.splice(index, 1);
+  for (const capture of captures) {
+    capture.tags = capture.tags.filter((ref) => ref.id !== id);
+  }
+  for (const [captureId, list] of Object.entries(captureTags)) {
+    captureTags[captureId] = list.filter((tag) => tag.id !== id);
+  }
+  return tagCountsFor();
 };
 
 const counts: CaptureCounts = { all: 1284, active: 1214, archived: 70 };
@@ -1388,6 +1455,10 @@ const readBackStatus: InboxReadBackStatus = { pending: 0, blocked: 0, lastError:
 export const fixtures = {
   counts,
   tags,
+  tagCountsFor,
+  renameTagFor,
+  mergeTagsFor,
+  deleteTagFor,
   captures,
   captureTags,
   tasks,
