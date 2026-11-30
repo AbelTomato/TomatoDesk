@@ -1,6 +1,7 @@
 import type {
   AppInfo,
   ApplyInboxActionInput,
+  Capture,
   CaptureBody,
   CaptureCounts,
   CapturePage,
@@ -42,6 +43,7 @@ import type {
   ThreadPageInput,
   ThreadSummary,
   UndoInboxActionInput,
+  UpdateCaptureInput,
   UpdateTaskInput,
 } from "../../lib/api";
 
@@ -1330,6 +1332,45 @@ const bodyFor = (id: string): CaptureBody => {
   };
 };
 
+/** 详情页保存前要重读完整记录；预览数据只有摘要，补上正文字段。 */
+const captureFor = (id: string): Capture => {
+  const summary = captures.find((entry) => entry.id === id);
+  if (!summary) throw new Error(`预览数据里没有这条随手记：${id}`);
+  return {
+    ...summary,
+    body: bodies[id] ?? null,
+    enrichAttemptedAt: null,
+    enrichFailures: 0,
+  };
+};
+
+/** 与后端一致：只有最终类型是笔记才写正文，其余字段整行覆盖。 */
+const updateCaptureFor = (input: UpdateCaptureInput): Capture => {
+  const index = captures.findIndex((entry) => entry.id === input.id);
+  if (index < 0) throw new Error(`预览数据里没有这条随手记：${input.id}`);
+  const next: CaptureSummary = {
+    ...captures[index],
+    kind: input.kind,
+    source: input.source,
+    url: input.url,
+    title: input.title,
+    summary: input.summary,
+    note: input.note,
+    updatedAt: new Date().toISOString(),
+  };
+  captures[index] = next;
+  if (input.kind === "note") {
+    if (input.body) bodies[input.id] = input.body;
+    else delete bodies[input.id];
+  }
+  return {
+    ...next,
+    body: bodies[input.id] ?? null,
+    enrichAttemptedAt: null,
+    enrichFailures: 0,
+  };
+};
+
 const commentsFor = (id: string): ThreadComments => {
   const comments = commentsForThread(id);
   return {
@@ -1384,6 +1425,8 @@ export const fixtures = {
   pageFor,
   threadsFor,
   bodyFor,
+  captureFor,
+  updateCaptureFor,
   detailFor: threadDetail,
   commentsFor,
   search: (query: string) =>

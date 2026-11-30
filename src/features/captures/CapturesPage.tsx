@@ -4,14 +4,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { Badge, Button, ListItem, ListItemMeta, ListItemTitle, Tabs } from "../../components/ui";
+import { cn } from "../../components/ui/cn";
 import {
   archiveCapture,
   archiveCaptures,
   countCaptures,
   createTag,
-  fetchCaptureBody,
   getCapture,
-  getCaptureBody,
   getCaptureTags,
   listCapturesPage,
   listTags,
@@ -21,7 +20,7 @@ import {
   retryCaptureEnrich,
   searchCaptures,
   setCaptureTags,
-  type CaptureBody,
+  type Capture,
   type CaptureCounts,
   type CaptureKind,
   type CaptureSort,
@@ -31,7 +30,8 @@ import {
 } from "../../lib/api";
 import { notifyCapturesChanged } from "../../lib/events";
 import { formatDate } from "../../lib/format";
-import CaptureDetail from "./CaptureDetail";
+import CaptureDetailPage from "./CaptureDetailPage";
+import CapturePane from "./CapturePane";
 import {
   captureTagPreview,
   describeCapture,
@@ -63,9 +63,7 @@ function CapturesPage() {
   const [tagFiltersExpanded, setTagFiltersExpanded] = useState(false);
   const [selectedCaptureIds, setSelectedCaptureIds] = useState<Set<string>>(() => new Set());
   const [selectedTags, setSelectedTags] = useState<Tag[]>([]);
-  const [detailBody, setDetailBody] = useState<CaptureBody | null>(null);
-  const [bodyLoading, setBodyLoading] = useState(false);
-  const [bodyError, setBodyError] = useState<string | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>("active");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
@@ -80,10 +78,6 @@ function CapturesPage() {
   const [newTagName, setNewTagName] = useState("");
   /** 正在请求后台补全标题，避免连点重复开窗口。 */
   const [enrichBusy, setEnrichBusy] = useState(false);
-  /** 正在用浏览器读全文：按钮要立刻有反馈，结果等事件回来。 */
-  const [bodyBusy, setBodyBusy] = useState(false);
-  /** 正文没读到时的提示；与 `bodyError` 分开，后者是请求本身出错。 */
-  const [bodyNotice, setBodyNotice] = useState<string | null>(null);
   const requestId = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -269,72 +263,6 @@ function CapturesPage() {
 
   const selectedCapture = captures.find((capture) => capture.id === selectedId) ?? null;
 
-  // 详情正文按需加载：切换选中项时才请求，列表页不携带全文。
-  useEffect(() => {
-    if (!selectedId) {
-      setDetailBody(null);
-      setBodyError(null);
-      setBodyLoading(false);
-      setBodyBusy(false);
-      setBodyNotice(null);
-      return;
-    }
-    let disposed = false;
-    setBodyLoading(true);
-    setBodyError(null);
-    setDetailBody(null);
-    // 换一条记录就丢掉上一条的「读取中」，否则新记录会显示成正在读全文。
-    setBodyBusy(false);
-    setBodyNotice(null);
-    void getCaptureBody(selectedId)
-      .then((body) => {
-        if (!disposed) setDetailBody(body);
-      })
-      .catch((loadError) => {
-        if (disposed) return;
-        setBodyError(loadError instanceof Error ? loadError.message : "正文加载失败。");
-      })
-      .finally(() => {
-        if (!disposed) setBodyLoading(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [selectedId]);
-
-  // 正文由后台抓完后回填：只认当前选中的那条，切换记录时不把旧结果盖上来。
-  useEffect(() => {
-    if (!isTauri() || !selectedId) return;
-    let disposed = false;
-    const ready = getCurrentWindow().listen<string>("capture-body-ready", (event) => {
-      if (disposed || event.payload !== selectedId) return;
-      void getCaptureBody(selectedId)
-        .then((next) => {
-          if (!disposed) setDetailBody(next);
-        })
-        .catch(() => {
-          // 抓取本身成功了，回读失败只让面板空一格；下次打开详情会再取一次。
-        })
-        .finally(() => {
-          if (!disposed) setBodyBusy(false);
-        });
-    });
-    const failed = getCurrentWindow().listen<string>("capture-body-failed", (event) => {
-      if (disposed || event.payload !== selectedId) return;
-      setBodyBusy(false);
-      setBodyNotice(
-        "没能读到正文。登录墙站点需要先在「设置 · 网页抓取」里登录，或直接打开原链接。",
-      );
-    });
-    const listeners = Promise.all([ready, failed]).then(
-      (stops) => () => stops.forEach((stop) => stop()),
-    );
-    return () => {
-      disposed = true;
-      void listeners.then((stop) => stop()).catch(() => {});
-    };
-  }, [selectedId]);
-
   useEffect(() => {
     if (!selectedId) {
       setSelectedTags([]);
@@ -404,6 +332,7 @@ function CapturesPage() {
       // 筛选在后端完成，归档后不再匹配当前筛选的行要就地移除。
       const stillMatches =
         archivedFilter === "all" || Boolean(updated.archivedAt) === (archivedFilter === "archived");
+      if (!stillMatches) setDetailOpen(false);
       setCaptures((current) =>
         stillMatches
           ? current.map((capture) =>
@@ -573,21 +502,6 @@ function CapturesPage() {
     }
   }
 
-  /** 用浏览器读全文：命令立刻返回，正文由事件回填，不阻塞面板。 */
-  async function readBodyWithBrowser() {
-    if (!selectedCapture || bodyBusy || !isTauri()) return;
-    setBodyBusy(true);
-    setBodyNotice(null);
-    setBodyError(null);
-    try {
-      setDetailBody(await fetchCaptureBody(selectedCapture.id));
-    } catch (readError) {
-      // 派发失败（例如链接无效）不会有事件回来，这里必须自己把按钮放开。
-      setBodyBusy(false);
-      setError(readError instanceof Error ? readError.message : "读取正文失败，请重试。");
-    }
-  }
-
   const archivedTabs = useMemo(
     () => [
       { id: "active", label: "未归档", count: counts.active },
@@ -596,6 +510,57 @@ function CapturesPage() {
     ],
     [counts],
   );
+
+  if (detailOpen && selectedCapture) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <CaptureDetailPage
+          key={selectedCapture.id}
+          capture={selectedCapture}
+          tags={tags}
+          selectedTags={selectedTags}
+          tagSaving={tagSaving}
+          mutating={mutating}
+          enrichBusy={enrichBusy}
+          newTagName={newTagName}
+          error={error}
+          onNewTagNameChange={setNewTagName}
+          onOpenLink={() => void openSelectedLink()}
+          onToggleArchived={() => void toggleArchived()}
+          onToggleTag={(tagId) => void toggleTag(tagId)}
+          onAddTag={addTag}
+          onRetryEnrich={() => void retrySelectedEnrich()}
+          onOpenLogin={() => void openSelectedLogin()}
+          onBack={() => setDetailOpen(false)}
+          onSaved={(updated: Capture) => {
+            // updated 是完整 Capture（带正文），列表行只挑摘要字段，别把全文带进来。
+            setCaptures((current) =>
+              current.map((row) =>
+                row.id === updated.id
+                  ? {
+                      ...row,
+                      kind: updated.kind,
+                      source: updated.source,
+                      url: updated.url,
+                      title: updated.title,
+                      summary: updated.summary,
+                      note: updated.note,
+                      labelSource: updated.labelSource,
+                      enrichState: updated.enrichState,
+                      archivedAt: updated.archivedAt,
+                      createdAt: updated.createdAt,
+                      updatedAt: updated.updatedAt,
+                    }
+                  : row,
+              ),
+            );
+            setError(null);
+            notifyCapturesChanged();
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -791,14 +756,15 @@ function CapturesPage() {
                     checked={selected}
                     aria-label={`选择：${getCaptureLabel(capture)}`}
                     onChange={(event) => {
-                      const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
+                      // React 用 click 触发 checkbox 的 onChange，原生事件带修饰键。
+                      const nativeEvent = event.nativeEvent as MouseEvent;
                       toggleCaptureSelection(capture.id, Boolean(nativeEvent.shiftKey));
                     }}
                   />
                   <ListItem
                     active={capture.id === selectedId}
                     flush
-                    className={`px-4 py-3 pl-10${selected ? " bg-accent/30" : ""}`}
+                    className={cn("pr-4 py-3 pl-10", selected && "bg-accent/30")}
                     aria-current={capture.id === selectedId ? "true" : undefined}
                     onClick={() => setSelectedId(capture.id)}
                   >
@@ -856,27 +822,10 @@ function CapturesPage() {
           ) : null}
         </section>
 
-        <CaptureDetail
+        <CapturePane
           capture={selectedCapture}
-          body={detailBody}
-          bodyLoading={bodyLoading}
-          bodyError={bodyError}
-          bodyNotice={bodyNotice}
-          bodyBusy={bodyBusy}
-          tags={tags}
-          selectedTags={selectedTags}
-          tagSaving={tagSaving}
-          mutating={mutating}
-          enrichBusy={enrichBusy}
-          newTagName={newTagName}
-          onNewTagNameChange={setNewTagName}
           onOpenLink={() => void openSelectedLink()}
-          onToggleArchived={() => void toggleArchived()}
-          onToggleTag={(tagId) => void toggleTag(tagId)}
-          onAddTag={addTag}
-          onRetryEnrich={() => void retrySelectedEnrich()}
-          onOpenLogin={() => void openSelectedLogin()}
-          onReadBody={() => void readBodyWithBrowser()}
+          onOpenDetail={() => setDetailOpen(true)}
         />
       </div>
     </div>

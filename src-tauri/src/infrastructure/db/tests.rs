@@ -159,6 +159,10 @@ fn fts_tracks_capture_insert_update_and_delete() {
     captures.update(&changed).unwrap();
     assert!(captures.search("handbook").unwrap().is_empty());
     assert_eq!(captures.search("SQLite").unwrap()[0].id, created.id);
+    assert_eq!(
+        captures.get(&created.id).unwrap().unwrap().body.as_deref(),
+        Some("updated searchable content")
+    );
 
     captures.delete(&created.id).unwrap();
     assert!(captures.search("SQLite").unwrap().is_empty());

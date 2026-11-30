@@ -18,6 +18,14 @@ use super::{
     error::{CommandError, CommandResult},
 };
 
+/** 比较标题/摘要时忽略首尾空格并把空串视作 null：前端保存会 trim，直接比原值会误判。 */
+fn normalized_label(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 pub(super) fn create_capture_in(
     database: &Database,
     input: CreateCaptureInput,
@@ -90,8 +98,14 @@ pub(super) fn update_capture_in(
             id: input.id.clone(),
         },
     )?;
-    // 用户改过标题或摘要就归人工所有：后台补全不能再覆盖，也不该继续提示「未能抓取」。
-    let labels_edited = capture.title != input.title || capture.summary != input.summary;
+    // 用户改过标题或摘要才归人工所有：后台补全不能再覆盖，也不该继续提示「未能抓取」。
+    // 「只改备注」或「打开详情原样保存」不能被判成人工改动，链接从此不再补全。
+    let labels_edited = normalized_label(&capture.title) != normalized_label(&input.title)
+        || normalized_label(&capture.summary) != normalized_label(&input.summary);
+    // 链接正文由回源维护；切换成链接的同一请求也不能覆盖正文。
+    if input.kind == CaptureKind::Note {
+        capture.body = (!input.body.is_empty()).then_some(input.body);
+    }
     capture.kind = input.kind;
     capture.source = input.source;
     capture.url = input.url;

@@ -41,10 +41,15 @@ function walk(dir) {
 }
 
 const violations = [];
+/**
+ * 类名紧贴模板插值（`pl-10${...}`）时，Tailwind v4 扫描器会把整段当成无效候选，
+ * 产物 CSS 里静默缺类，而 build / lint 都不会报错。按全文匹配，模板串可能跨行。
+ */
+const templateGlue = /className=\{`[^`]*?[A-Za-z0-9\-/]\$\{/g;
 for (const file of walk(SOURCE_DIR)) {
+  const normalized = file.replaceAll("\\", "/");
   const text = readFileSync(file, "utf8");
   text.split("\n").forEach((line, index) => {
-    const normalized = file.replaceAll("\\", "/");
     for (const rule of forbidden) {
       if (rule.pattern.test(line)) {
         violations.push(`${normalized}:${index + 1}  ${rule.note} → ${line.trim()}`);
@@ -58,6 +63,11 @@ for (const file of walk(SOURCE_DIR)) {
       violations.push(`${normalized}:${index + 1}  ${rule.note} → ${line.trim()}`);
     }
   });
+  for (const match of text.matchAll(templateGlue)) {
+    const line = text.slice(0, match.index).split("\n").length;
+    const snippet = match[0].replaceAll("\n", " ").slice(0, 90);
+    violations.push(`${normalized}:${line}  className 模板串类名紧贴 \${ → ${snippet}`);
+  }
 }
 
 if (violations.length > 0) {

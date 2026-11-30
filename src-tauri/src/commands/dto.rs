@@ -109,12 +109,19 @@ pub struct UpdateCaptureInput {
     pub title: Option<String>,
     pub summary: Option<String>,
     pub note: Option<String>,
+    pub body: String,
 }
 
 impl UpdateCaptureInput {
     pub(super) fn validate(mut self) -> CommandResult<Self> {
         self.id = required_text("id", self.id, MAX_ID_LENGTH)?;
         self.source = required_text("source", self.source, 4096)?;
+        // 正文与其它入参共用同一上限：编辑入口是整行覆盖，不能绕过长度校验。
+        if self.body.chars().count() > MAX_BODY_LENGTH {
+            return Err(CommandError::validation(format!(
+                "body cannot exceed {MAX_BODY_LENGTH} characters"
+            )));
+        }
         Ok(self)
     }
 }

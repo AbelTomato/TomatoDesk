@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-import { Button, ListItem, ListItemMeta, ListItemTitle } from "../../components/ui";
-import { getCaptureBody, searchCaptures, type CaptureSummary } from "../../lib/api";
+import { ListItem, ListItemMeta, ListItemTitle } from "../../components/ui";
+import { searchCaptures, type CaptureSummary } from "../../lib/api";
 import { formatDate } from "../../lib/format";
 import { getCaptureLabel, kindLabels } from "../captures/shared";
+import CapturePane from "../captures/CapturePane";
 
 const SEARCH_LIMIT = 100;
 
@@ -16,8 +17,6 @@ function SearchPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [body, setBody] = useState<string | null>(null);
-  const [bodyLoading, setBodyLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestId = useRef(0);
 
@@ -55,28 +54,6 @@ function SearchPage() {
   }, [query]);
 
   const selected = results.find((capture) => capture.id === selectedId) ?? null;
-
-  useEffect(() => {
-    if (!selectedId) {
-      setBody(null);
-      return;
-    }
-    let disposed = false;
-    setBodyLoading(true);
-    void getCaptureBody(selectedId)
-      .then((value) => {
-        if (!disposed) setBody(value.body);
-      })
-      .catch(() => {
-        if (!disposed) setBody(null);
-      })
-      .finally(() => {
-        if (!disposed) setBodyLoading(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [selectedId]);
 
   async function openLink(url: string) {
     try {
@@ -148,50 +125,12 @@ function SearchPage() {
           </div>
         </div>
 
-        <div className="min-w-0 overflow-y-auto bg-card px-5 py-6 sm:px-7">
-          {selected ? (
-            <div className="mx-auto max-w-2xl">
-              <h3 className="text-xl leading-snug font-bold tracking-tight break-words">
-                {getCaptureLabel(selected)}
-              </h3>
-              <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {selected.source} · 更新于 {formatDate(selected.updatedAt)}
-              </p>
-              {selected.url ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="mt-3"
-                  onClick={() => selected.url && void openLink(selected.url)}
-                >
-                  打开链接
-                </Button>
-              ) : null}
-              <div className="mt-5">
-                <p className="text-xs font-medium text-muted-foreground">正文</p>
-                {bodyLoading ? (
-                  <div className="mt-2 space-y-2" role="status" aria-label="正在加载正文">
-                    {Array.from({ length: 3 }).map((_, index) => (
-                      <div
-                        key={index}
-                        className="h-3 animate-pulse rounded bg-muted"
-                        style={{ width: `${90 - index * 15}%` }}
-                      />
-                    ))}
-                  </div>
-                ) : body?.trim() ? (
-                  <p className="mt-2 text-sm leading-7 whitespace-pre-wrap">{body}</p>
-                ) : (
-                  <p className="mt-2 text-sm text-muted-foreground">这条随手记没有正文。</p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex min-h-48 items-center justify-center text-center text-sm text-muted-foreground">
-              选择一条结果查看正文
-            </div>
-          )}
-        </div>
+        <CapturePane
+          capture={selected}
+          onOpenLink={() => {
+            if (selected?.url) void openLink(selected.url);
+          }}
+        />
       </div>
     </div>
   );

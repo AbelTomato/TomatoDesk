@@ -3,6 +3,25 @@ import type { CaptureKind, CaptureSummary, LabelSource, TagRef, TagWithCount } f
 const TAG_FILTER_LIMIT = 10;
 const CAPTURE_TAG_PREVIEW_LIMIT = 3;
 
+export interface CaptureDraftValues {
+  title: string;
+  summary: string;
+  note: string;
+  body: string;
+}
+
+export function isCaptureDraftDirty(
+  draft: CaptureDraftValues,
+  original: CaptureDraftValues,
+): boolean {
+  return (
+    draft.title !== original.title ||
+    draft.summary !== original.summary ||
+    draft.note !== original.note ||
+    draft.body !== original.body
+  );
+}
+
 export const kindLabels: Record<CaptureKind, string> = {
   note: "笔记",
   link: "链接",

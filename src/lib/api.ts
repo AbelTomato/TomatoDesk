@@ -125,13 +125,14 @@ export interface UpdateCaptureInput {
   title: string | null;
   summary: string | null;
   note: string | null;
+  body: string;
 }
 
 /**
  * 列表行转成更新入参：后端拒绝未知字段，所以只挑 DTO 里的字段，
  * 不能直接展开 `CaptureSummary`（会带上 createdAt / updatedAt / repoId / archivedAt）。
  */
-export function toUpdateCaptureInput(capture: CaptureSummary): UpdateCaptureInput {
+export function toUpdateCaptureInput(capture: CaptureSummary, body: string): UpdateCaptureInput {
   return {
     id: capture.id,
     kind: capture.kind,
@@ -140,6 +141,7 @@ export function toUpdateCaptureInput(capture: CaptureSummary): UpdateCaptureInpu
     title: capture.title,
     summary: capture.summary,
     note: capture.note,
+    body,
   };
 }
 
@@ -687,8 +689,10 @@ export function notifyUpdateAvailable(version: string): Promise<void> {
   return call<void>("notify_update_available", { version });
 }
 
-export function getCapture(id: string): Promise<Capture> {
-  return call("get_capture", { input: { id } });
+/** 详情页保存前会重读一次最新记录，预览模式也要能走通。 */
+export async function getCapture(id: string): Promise<Capture> {
+  const mocked = await preview((data) => data.captureFor(id));
+  return mocked ?? call("get_capture", { input: { id } });
 }
 
 export async function listCapturesPage(input: CapturePageInput): Promise<CapturePage> {
@@ -716,8 +720,10 @@ export async function fetchCaptureBody(id: string): Promise<CaptureBody> {
   return mocked ?? call("fetch_capture_body", { input: { id } });
 }
 
-export function updateCapture(input: UpdateCaptureInput): Promise<Capture> {
-  return call("update_capture", { input });
+/** 详情保存是阶段 3 的主交互，预览模式接一份就地更新的 mock，避免走查时必报错。 */
+export async function updateCapture(input: UpdateCaptureInput): Promise<Capture> {
+  const mocked = await preview((data) => data.updateCaptureFor(input));
+  return mocked ?? call("update_capture", { input });
 }
 
 export function archiveCapture(id: string): Promise<Capture> {

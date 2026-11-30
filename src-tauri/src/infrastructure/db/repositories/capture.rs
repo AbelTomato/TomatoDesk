@@ -265,12 +265,12 @@ impl CaptureRepository {
                 "capture source cannot be empty".into(),
             ));
         }
-        // body 只由同步或回源写入，用户编辑不动它；归档走 set_archived。
+        // 归档走 set_archived；用户编辑的正文与标签一并通过整行更新保存。
         self.database.with_connection(|connection| {
             let changed = connection.execute(
                 "UPDATE captures
                  SET kind = ?2, source = ?3, url = ?4, title = ?5, summary = ?6,
-                     note = ?7, label_source = ?8, enrich_state = ?9,
+                     note = ?7, body = ?8, label_source = ?9, enrich_state = ?10,
                      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                  WHERE id = ?1",
                 params![
@@ -281,6 +281,7 @@ impl CaptureRepository {
                     capture.title,
                     capture.summary,
                     capture.note,
+                    capture.body,
                     capture.label_source.map(LabelSource::as_str),
                     capture.enrich_state.as_str()
                 ],

@@ -15,7 +15,8 @@ use crate::{
         inbox, repos, tags, tasks,
     },
     domain::{
-        CaptureKind, CaptureSort, CaptureSummary, InboxSourceKind, TaskStatus, TriageOutcome,
+        CaptureKind, CaptureSort, CaptureSummary, EnrichState, InboxSourceKind, LabelSource,
+        TaskStatus, TriageOutcome,
     },
     infrastructure::db::Database,
 };
@@ -87,10 +88,12 @@ fn capture_commands_support_create_list_search_update_and_archive() {
             title: Some("Example".into()),
             summary: None,
             note: None,
+            body: "updated note body".into(),
         },
     )
     .unwrap();
     assert_eq!(updated.kind, CaptureKind::Link);
+    assert_eq!(updated.body.as_deref(), Some("save this"));
     assert!(
         captures::search_captures_in(
             &database,
@@ -784,6 +787,7 @@ fn captures_can_be_scoped_to_a_repository() {
             title: Some("仓库笔记".into()),
             summary: None,
             note: Some("改一条".into()),
+            body: "更新正文".into(),
         },
     )
     .unwrap();
@@ -791,6 +795,124 @@ fn captures_can_be_scoped_to_a_repository() {
         updated.repo_id.as_deref(),
         Some(repo.id.as_str()),
         "editing a capture keeps its repository association"
+    );
+}
+
+#[test]
+fn link_body_cannot_be_replaced_by_capture_edits() {
+    let database = Database::in_memory().unwrap();
+    let created = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/article".into()),
+            title: Some("Article".into()),
+            summary: Some("Cached summary".into()),
+            note: None,
+            body: Some("grabbed body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+
+    let updated = captures::update_capture_in(
+        &database,
+        UpdateCaptureInput {
+            id: created.id,
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/article".into()),
+            title: Some("Edited title".into()),
+            summary: Some("Edited summary".into()),
+            note: None,
+            body: "manual body".into(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(updated.body.as_deref(), Some("grabbed body"));
+}
+
+#[test]
+fn capture_edits_only_claim_manual_labels_when_text_really_changes() {
+    let database = Database::in_memory().unwrap();
+    let created = captures::create_capture_in(
+        &database,
+        CreateCaptureInput {
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/article".into()),
+            // 抓取写入的标题/摘要可能带首尾空格，前端保存会 trim。
+            title: Some(" Article ".into()),
+            summary: Some(" Summary ".into()),
+            note: None,
+            body: Some("grabbed body".into()),
+            repo_id: None,
+        },
+    )
+    .unwrap();
+
+    // 后台补全写入的标题/摘要可能带首尾空格；把来源与状态还原成「待补全」以便观察误判。
+    let mut stored = database.captures().get(&created.id).unwrap().unwrap();
+    stored.title = Some(" Article ".into());
+    stored.summary = Some(" Summary ".into());
+    stored.label_source = Some(LabelSource::Url);
+    stored.enrich_state = EnrichState::Pending;
+    database.captures().update(&stored).unwrap();
+
+    // 只改备注、标题/摘要按前端规则 trim 后提交：不该被判成人工改标签。
+    let unchanged = captures::update_capture_in(
+        &database,
+        UpdateCaptureInput {
+            id: created.id.clone(),
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/article".into()),
+            title: Some("Article".into()),
+            summary: Some("Summary".into()),
+            note: Some("只改备注".into()),
+            body: "grabbed body".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(unchanged.label_source, Some(LabelSource::Url));
+    assert_eq!(unchanged.enrich_state, EnrichState::Pending);
+
+    // 真改标题才归人工所有，后台不再补全。
+    let edited = captures::update_capture_in(
+        &database,
+        UpdateCaptureInput {
+            id: created.id,
+            kind: CaptureKind::Link,
+            source: "quick_capture".into(),
+            url: Some("https://example.com/article".into()),
+            title: Some("Another title".into()),
+            summary: Some("Summary".into()),
+            note: Some("只改备注".into()),
+            body: "grabbed body".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(edited.label_source, Some(LabelSource::Manual));
+    assert_eq!(edited.enrich_state, EnrichState::Skipped);
+}
+
+#[test]
+fn update_capture_rejects_oversized_body() {
+    let input = UpdateCaptureInput {
+        id: "capture-1".into(),
+        kind: CaptureKind::Note,
+        source: "quick_capture".into(),
+        url: None,
+        title: None,
+        summary: None,
+        note: None,
+        body: "x".repeat(65_537),
+    };
+    assert!(
+        input.validate().is_err(),
+        "body longer than 65_536 chars is rejected"
     );
 }
 

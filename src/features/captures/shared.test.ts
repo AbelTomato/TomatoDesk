@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TagRef, TagWithCount } from "../../lib/api";
+import type { CaptureDraftValues } from "./shared";
 import * as captureShared from "./shared";
 
 const sortTagCounts = Reflect.get(captureShared, "sortTagCounts") as
@@ -21,8 +22,19 @@ const toggleCaptureSelection = Reflect.get(captureShared, "toggleCaptureSelectio
   | undefined;
 const selectLoadedCaptures = Reflect.get(captureShared, "selectLoadedCaptures") as
   ((visibleIds: string[]) => Set<string>) | undefined;
+const isCaptureDraftDirty = Reflect.get(captureShared, "isCaptureDraftDirty") as
+  ((draft: CaptureDraftValues, original: CaptureDraftValues) => boolean) | undefined;
 
 describe("capture list helpers", () => {
+  it("detects changes across the complete editable capture draft", () => {
+    expect(isCaptureDraftDirty).toBeTypeOf("function");
+    const original = { title: "Title", summary: "Summary", note: "Note", body: "Body" };
+
+    expect(isCaptureDraftDirty?.({ ...original }, original)).toBe(false);
+    expect(isCaptureDraftDirty?.({ ...original, body: "Edited body" }, original)).toBe(true);
+    expect(isCaptureDraftDirty?.({ ...original, note: "Edited note" }, original)).toBe(true);
+  });
+
   it("sorts tag counts and shows the ten most used unless expanded", () => {
     expect(sortTagCounts).toBeTypeOf("function");
     expect(visibleTagCounts).toBeTypeOf("function");

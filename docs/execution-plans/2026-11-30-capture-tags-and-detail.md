@@ -1,6 +1,6 @@
 # 实施计划：随手记详情页、删除、标签体系与收件箱已读修正
 
-- 状态：实施中（阶段 0–2 已完成，`nextAfterRemoval` helper 留待阶段 4；阶段 3–5 未开工）
+- 状态：实施中（阶段 0–3 已完成，`nextAfterRemoval` helper 留待阶段 4；阶段 4–5 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -71,14 +71,14 @@
 
 ### 阶段 3：详情页与全字段编辑
 
-18. [ ] 拆分组件：`CapturePane`（右栏概览：来源、时间、标签、摘要，只读）/ `CaptureDetailPage`（整页，可编辑）；`CapturesPage` 内部用 `selectedId` 切换，不改 `AppShell` 路由。
-19. [ ] 抽取 `useCaptureBody(id)`，删除 `CapturesPage` 与 `SearchPage` 各写一遍的正文加载与事件监听；`SearchPage` 右栏改用只读 `CapturePane`。
-20. [ ] 正文渲染分两路：`kind = note` 走 `Markdown`；`kind = link` 保持 `whitespace-pre-wrap`（抓取结果是纯文本，硬渲染会吃掉缩进）。
-21. [ ] 编辑：显式保存。维护 `draft` 与 `dirty`，顶部显示「保存 / 放弃」，`Cmd+S` 保存；切走或按 Esc 时若有脏状态，拦截一次确认。
-22. [ ] `update_capture` 放开 `body`：DTO、application、仓储 UPDATE 增加 body，并改写「body 只由同步写入」的注释。
+18. [x] 拆分组件：`CapturePane`（右栏概览：来源、时间、标签、摘要，只读）/ `CaptureDetailPage`（整页，可编辑）；`CapturesPage` 内部用 `selectedId` 切换，不改 `AppShell` 路由。
+19. [x] 抽取 `useCaptureBody(id)`，删除 `CapturesPage` 与 `SearchPage` 各写一遍的正文加载与事件监听；`SearchPage` 右栏改用只读 `CapturePane`。
+20. [x] 正文渲染分两路：`kind = note` 走 `Markdown`；`kind = link` 保持 `whitespace-pre-wrap`（抓取结果是纯文本，硬渲染会吃掉缩进）。
+21. [x] 编辑：显式保存。维护 `draft` 与 `dirty`，顶部显示「保存 / 放弃」，`Cmd+S` 保存；切走或按 Esc 时若有脏状态，拦截一次确认。
+22. [x] `update_capture` 放开 `body`：DTO、application、仓储 UPDATE 增加 body，并改写「body 只由同步写入」的注释。
     **决策点 D1**：链接类正文是否可编辑。回源补全会覆盖手写正文，默认方案是 `note` 可编辑、`link` 正文只读；若要求都放开，需增加 `body_source` 字段并在回源时跳过。
-23. [ ] `kind` / `url` 只读：改 kind 会切换渲染路径，改 url 语义上等于换了一条记录且要重抓。
-24. [ ] 摘要与正文的关系：保存正文后 `summary` 不自动重算。**决策点 D2**：保留旧摘要并在 UI 标注，或清空摘要触发重新补全。默认取前者（不引入隐式网络请求）。
+23. [x] `kind` / `url` 只读：改 kind 会切换渲染路径，改 url 语义上等于换了一条记录且要重抓。
+24. [x] 摘要与正文的关系：保存正文后 `summary` 不自动重算。**决策点 D2**：保留旧摘要并在 UI 标注，或清空摘要触发重新补全。默认取前者（不引入隐式网络请求）。
 
 ### 阶段 4：删除
 
@@ -129,7 +129,7 @@
 
 - [ ] 忽略一条后未读数立即减少，且远端（GitHub / 邮件）同步后不复活。
 - [ ] 随手记可删除、可多选批量归档与删除，删除后选中落到相邻项。
-- [ ] 详情页可改标题、备注、摘要（及笔记类正文），显式保存，脏状态有拦截。
+- [x] 详情页可改标题、备注、摘要（及笔记类正文），显式保存，脏状态有拦截。
 - [ ] 标签可按多选 AND 筛选，列表行可见标签，标签页可重命名 / 合并 / 删除。
 - [ ] 开发日志与 `docs/releases` 记录本次变更。
 
@@ -149,4 +149,9 @@
   - 验证：Windows Cargo `fmt --check`、`test`（163 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets -- -D warnings` 均通过；`pnpm lint`、`test`（27 项）、`build`、`format:check`、`check:design` 均通过。
   - 注意：构建仍提示单个 JS chunk 超过 500 kB；Cargo 提示 `imap-proto v0.10.2` 有未来 Rust 兼容性告警。自动检查未替代真实桌面预览与客户端验收。
 - 2026-11-30 11:20：阶段 2 功能与对应计划/日志已提交为 `9fd596b`（`feat(capture): add tag filtering and bulk archive`），尚未推送。
-- 未完成：阶段 3–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 2 尚未做真实桌面预览或客户端验收。
+- 2026-11-30 11:51：阶段 3（步骤 18–24）完成。新增只读 `CapturePane` 与整页 `CaptureDetailPage`，详情通过 `CapturesPage` 内部状态进入，不改 `AppShell`；抽取 `useCaptureBody(id)` 并由搜索和概览共用；笔记正文按 Markdown 渲染，链接正文保留纯文本换行。详情支持标题、摘要、备注和笔记正文编辑、显式保存 / 放弃、`Cmd/Ctrl+S`，以及返回 / Esc 的脏状态确认；`kind` / `url` 只读。D1 采用笔记正文可编辑、链接正文只读，并在后端限制最终类型不是 `note` 时不写正文；D2 保留旧摘要并在编辑页标注。
+  - 新增仓储正文更新断言、完整草稿 dirty 测试、链接正文只读命令测试；独立审查发现并修复 Note→Link 同次更新覆盖正文的边界。
+  - 验证：Windows Cargo `fmt --check`、`test`（164 + 16 通过，1 个手工邮箱用例忽略）、`check --all-targets`、`clippy --all-targets`；前端 `tsc --noEmit`、`lint`、`test`（28 项）、`build`、`format:check`、`check:design` 均通过。
+  - 注意：`pnpm build` 仍提示 JS chunk 超过 500 kB；Cargo 提示 `imap-proto v0.10.2` future-incompat。开发版已启动，但保存和脏状态交互尚未手工验证，也无客户端验收。
+- 2026-11-30 12:34：阶段 3 实机反馈与复审收尾（非新增步骤）。修复列表行 `pl-10` 未被 Tailwind 生成导致复选框压住标题（改 `cn(...)` + `check:design` 防回归规则）、后端标题/摘要归一化与正文长度校验、`?preview` 保存链路 mock、正文事件超时兜底、详情页脏状态基准/保存冲突确认/effect deps/summary 字段收敛/Markdown baseUrl、Shift 连选类型。全量门禁通过（Cargo 166 + 16、前端 28），代码仍未提交、未实机验收。阶段 4–5 与 `nextAfterRemoval` 仍未开工。详见当天开发日志 `##12:34:45-stage3-review-fixes`。
+- 未完成：阶段 4–5；阶段 4 步骤 29 仍需抽取 `nextAfterRemoval` helper。删除留到阶段 4（用户确认）；阶段 3 开发版已启动，但保存和脏状态交互尚未手工验证，也无客户端验收。
