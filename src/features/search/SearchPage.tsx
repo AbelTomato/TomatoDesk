@@ -127,6 +127,7 @@ function SearchPage() {
 
         <CapturePane
           capture={selected}
+          showBody
           onOpenLink={() => {
             if (selected?.url) void openLink(selected.url);
           }}
