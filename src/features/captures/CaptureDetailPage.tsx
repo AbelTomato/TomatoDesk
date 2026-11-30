@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Input, Textarea } from "../../components/ui";
 import Markdown from "../../components/markdown/Markdown";
 import { useNavigation } from "../../app/useNavigation";
 import { useNavigationGuard } from "../../app/useNavigationGuard";
+import { useToolbarSlot } from "../../app/useToolbar";
 import {
   getCapture,
   toUpdateCaptureInput,
@@ -161,10 +162,43 @@ function CaptureDetailPage({
     }
   }, [bodyLoading, capture.id, capture.kind, dirty, draft, onSaved, saving, updateBody]);
 
-  function discard() {
+  const discard = useCallback(() => {
     setDraft(baselineRef.current.values);
     setSaveError(null);
-  }
+  }, []);
+
+  /**
+   * `save` 依赖草稿，每敲一个字都会换新；顶栏按钮用 ref 转一道，
+   * 这样动作元素只在 dirty / saving / bodyLoading 变化时才重建，
+   * 不会让顶栏跟着每次输入重新注册一遍。
+   */
+  const saveRef = useRef(save);
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+
+  /** 顶栏右侧主操作：只有草稿脏了才出现，保存与放弃都只留在这一处。 */
+  const toolbarActions = useMemo(
+    () =>
+      dirty ? (
+        <>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={discard}>
+            放弃
+          </Button>
+          <Button size="sm" disabled={saving || bodyLoading} onClick={() => void saveRef.current()}>
+            {saving ? "保存中…" : "保存"}
+          </Button>
+        </>
+      ) : null,
+    [bodyLoading, discard, dirty, saving],
+  );
+
+  // 压住底下的列表页：标题取自已保存的摘要，草稿里的改动保存后才反映到顶栏。
+  useToolbarSlot({
+    title: getCaptureLabel(capture),
+    actions: toolbarActions,
+    layer: 1,
+  });
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -191,22 +225,15 @@ function CaptureDetailPage({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <article className="mx-auto max-w-3xl px-5 py-5 sm:px-7">
-        <header className="flex flex-wrap items-center gap-2 border-b border-border pb-4">
-          <Button variant="ghost" size="sm" onClick={requestBack}>
-            返回列表
-          </Button>
+        {/* 返回与保存都在顶栏：这一段只留类型、更新时间与原链接入口。 */}
+        <header className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
           <span className="font-mono text-xs text-muted-foreground">
             {kindLabels[capture.kind]} · 更新于 {formatDate(capture.updatedAt)}
           </span>
-          {dirty ? (
-            <div className="ml-auto flex items-center gap-2">
-              <Button variant="ghost" size="sm" disabled={saving} onClick={discard}>
-                放弃
-              </Button>
-              <Button size="sm" disabled={saving || bodyLoading} onClick={() => void save()}>
-                {saving ? "保存中…" : "保存"}
-              </Button>
-            </div>
+          {capture.url ? (
+            <Button className="ml-auto" size="sm" variant="outline" onClick={onOpenLink}>
+              打开原链接
+            </Button>
           ) : null}
         </header>
 
@@ -215,17 +242,6 @@ function CaptureDetailPage({
             {saveError ?? error ?? bodyError}
           </p>
         ) : null}
-
-        <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
-          <h2 className="min-w-0 flex-1 text-xl leading-snug font-bold break-words">
-            {getCaptureLabel(capture)}
-          </h2>
-          {capture.url ? (
-            <Button size="sm" variant="outline" onClick={onOpenLink}>
-              打开原链接
-            </Button>
-          ) : null}
-        </div>
 
         {capture.kind === "link" ? (
           <EnrichStatus

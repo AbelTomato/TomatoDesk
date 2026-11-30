@@ -62,7 +62,7 @@ interface CapturesPageProps {
 
 /** 随记：长期保留的个人资产，默认只看未归档，归档只是收起来而不是删除。 */
 function CapturesPage({ initialTagIds }: CapturesPageProps) {
-  /** 详情是不是打开着由导航栈表达：整页替换改成覆盖层是阶段 3 的事。 */
+  /** 详情是不是打开着由导航栈表达；打开时详情作为覆盖层压在这两栏之上。 */
   const { route, push, back } = useNavigation();
   const detailId = route.kind === "capture" ? route.captureId : null;
   const [captures, setCaptures] = useState<CaptureSummary[]>([]);
@@ -330,6 +330,8 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
   useEffect(() => {
     function selectAllLoaded(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
+      // 覆盖层打开时列表已经 inert，这里再拦一次，避免焦点还留在列表里时批量选中。
+      if (openCapture !== null) return;
       if (initialLoading || visibleCaptures.length === 0) return;
       const target = event.target;
       if (!(target instanceof Node) || !captureListRef.current?.contains(target)) return;
@@ -340,7 +342,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
     }
     window.addEventListener("keydown", selectAllLoaded);
     return () => window.removeEventListener("keydown", selectAllLoaded);
-  }, [initialLoading, visibleCaptures]);
+  }, [initialLoading, openCapture, visibleCaptures]);
 
   useEffect(() => {
     if (visibleCaptures.length === 0) {
@@ -575,354 +577,364 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
 
   useToolbarSlot({ title: "随记", meta: `未归档 ${counts.active} / 共 ${counts.all}` });
 
-  if (openCapture) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <CaptureDetailPage
-          key={openCapture.id}
-          capture={openCapture}
-          tags={tags}
-          selectedTags={captureTags.tags}
-          tagSaving={captureTags.saving}
-          mutating={mutating}
-          enrichBusy={enrichBusy}
-          newTagName={newTagName}
-          error={error}
-          onNewTagNameChange={setNewTagName}
-          onOpenLink={() => void openSelectedLink()}
-          onToggleArchived={() => void toggleArchived()}
-          onDelete={() => void deleteCurrentCapture()}
-          onToggleTag={(tagId) => void toggleTag(tagId)}
-          onAddTag={addTag}
-          onRetryEnrich={() => void retrySelectedEnrich()}
-          onOpenLogin={() => void openSelectedLogin()}
-          onSaved={(updated: Capture) => {
-            // updated 是完整 Capture（带正文），列表行只挑摘要字段，别把全文带进来。
-            setCaptures((current) =>
-              current.map((row) =>
-                row.id === updated.id
-                  ? {
-                      ...row,
-                      kind: updated.kind,
-                      source: updated.source,
-                      url: updated.url,
-                      title: updated.title,
-                      summary: updated.summary,
-                      note: updated.note,
-                      labelSource: updated.labelSource,
-                      enrichState: updated.enrichState,
-                      archivedAt: updated.archivedAt,
-                      createdAt: updated.createdAt,
-                      updatedAt: updated.updatedAt,
-                    }
-                  : row,
-              ),
-            );
-            setError(null);
-            notifyCapturesChanged();
-          }}
-        />
-      </div>
-    );
-  }
-
   return (
-    <div className="flex min-h-0 flex-1">
-      <TagRail
-        tags={tagCounts}
-        totalCount={railTotal}
-        selectedTagIds={tagIds}
-        onTagIdsChange={setTagIds}
-        onChanged={() => void loadFirstPage()}
-      />
+    <div className="relative flex min-h-0 flex-1">
+      {/* 详情是覆盖层：底层两栏留在原地，返回时滚动位置、筛选与分页进度都还在。 */}
+      <div
+        className="flex min-h-0 flex-1"
+        inert={openCapture !== null}
+        aria-hidden={openCapture !== null ? true : undefined}
+      >
+        <TagRail
+          tags={tagCounts}
+          totalCount={railTotal}
+          selectedTagIds={tagIds}
+          onTagIdsChange={setTagIds}
+          onChanged={() => void loadFirstPage()}
+        />
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="px-5 pt-4 sm:px-7">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:max-w-md">
-              <label className="relative min-w-0 flex-1">
-                <span className="sr-only">搜索标题、正文和来源</span>
-                <input
-                  ref={searchRef}
-                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 pr-16 text-sm outline-none transition placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                  type="search"
-                  value={query}
-                  placeholder="搜索标题、正文和来源"
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-                <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                  Ctrl K
-                </kbd>
-              </label>
-              <Button variant="ghost" size="sm" onClick={() => void loadFirstPage()}>
-                刷新
-              </Button>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="px-5 pt-4 sm:px-7">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:max-w-md">
+                <label className="relative min-w-0 flex-1">
+                  <span className="sr-only">搜索标题、正文和来源</span>
+                  <input
+                    ref={searchRef}
+                    className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 pr-16 text-sm outline-none transition placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                    type="search"
+                    value={query}
+                    placeholder="搜索标题、正文和来源"
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                  <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                    Ctrl K
+                  </kbd>
+                </label>
+                <Button variant="ghost" size="sm" onClick={() => void loadFirstPage()}>
+                  刷新
+                </Button>
+              </div>
             </div>
-          </div>
 
-          <div className="mt-3">
-            <Tabs
-              items={archivedTabs}
-              value={archivedFilter}
-              onChange={(id) => setArchivedFilter(id as ArchivedFilter)}
-              trailing={
-                <>
-                  <select
-                    className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                    value={kindFilter}
-                    onChange={(event) => setKindFilter(event.target.value as KindFilter)}
+            <div className="mt-3">
+              <Tabs
+                items={archivedTabs}
+                value={archivedFilter}
+                onChange={(id) => setArchivedFilter(id as ArchivedFilter)}
+                trailing={
+                  <>
+                    <select
+                      className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                      value={kindFilter}
+                      onChange={(event) => setKindFilter(event.target.value as KindFilter)}
+                    >
+                      <option value="all">全部类型</option>
+                      <option value="note">笔记</option>
+                      <option value="link">链接</option>
+                    </select>
+                    <span aria-hidden className="h-4 w-px bg-border" />
+                    <select
+                      className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                      value={sortOrder}
+                      onChange={(event) => setSortOrder(event.target.value as CaptureSort)}
+                    >
+                      <option value="updated">最近更新</option>
+                      <option value="created">最近创建</option>
+                    </select>
+                  </>
+                }
+              />
+            </div>
+            {tagCounts.length > 0 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2 lg:hidden">
+                <span className="mr-1 font-mono text-[11px] text-muted-foreground">标签</span>
+                {visibleTagCounts(tagCounts, tagFiltersExpanded, selectedTagIds).map((tag) => {
+                  const selected = selectedTagIds.has(tag.id);
+                  return (
+                    <Button
+                      key={tag.id}
+                      variant={selected ? "default" : "outline"}
+                      size="sm"
+                      aria-pressed={selected}
+                      onClick={() => toggleTagFilter(tag.id)}
+                    >
+                      <span className="max-w-32 truncate">{tag.name}</span>
+                      <span className="font-mono text-[10px] opacity-75">{tag.count}</span>
+                    </Button>
+                  );
+                })}
+                {tagCounts.length > 10 ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-expanded={tagFiltersExpanded}
+                    onClick={() => setTagFiltersExpanded((expanded) => !expanded)}
                   >
-                    <option value="all">全部类型</option>
-                    <option value="note">笔记</option>
-                    <option value="link">链接</option>
-                  </select>
-                  <span aria-hidden className="h-4 w-px bg-border" />
-                  <select
-                    className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                    value={sortOrder}
-                    onChange={(event) => setSortOrder(event.target.value as CaptureSort)}
+                    {tagFiltersExpanded ? "收起" : "更多标签"}
+                  </Button>
+                ) : null}
+                {selectedTagIds.size > 0 ? (
+                  <Button variant="ghost" size="sm" onClick={() => setTagIds([])}>
+                    清除
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </header>
+
+          <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(16rem,0.9fr)_minmax(20rem,1.1fr)]">
+            <section
+              ref={captureListRef}
+              className="min-h-72 overflow-y-auto border-b border-border lg:border-r lg:border-b-0"
+              aria-label="随记列表"
+              aria-busy={initialLoading}
+            >
+              {selectedCaptureIds.size > 0 ? (
+                <div
+                  className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2"
+                  role="toolbar"
+                  aria-label="随记批量操作"
+                >
+                  <span className="mr-auto font-mono text-xs text-muted-foreground">
+                    已选 {selectedCaptureIds.size} 条
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={mutating}
+                    onClick={() => void archiveSelected(true)}
                   >
-                    <option value="updated">最近更新</option>
-                    <option value="created">最近创建</option>
-                  </select>
-                </>
-              }
+                    归档
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={mutating}
+                    onClick={() => void archiveSelected(false)}
+                  >
+                    取消归档
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={mutating}
+                    onClick={() => {
+                      setSelectedCaptureIds(new Set());
+                      selectionAnchorId.current = null;
+                    }}
+                  >
+                    取消选择
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={mutating}
+                    onClick={() => void deleteSelected()}
+                  >
+                    {confirmingDelete ? `删除 ${selectedCaptureIds.size} 条？` : "删除"}
+                  </Button>
+                </div>
+              ) : null}
+              {initialLoading ? (
+                <div className="divide-y divide-border" role="status" aria-label="正在加载">
+                  {Array.from({ length: 6 }).map((_, index) => (
+                    <div key={index} className="space-y-2 px-4 py-3" aria-hidden>
+                      <div className="h-3.5 w-3/5 animate-pulse rounded bg-muted" />
+                      <div className="h-3 w-4/5 animate-pulse rounded bg-muted/70" />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {!initialLoading && error ? (
+                <div className="m-4 callout callout-error px-4 py-3 text-sm text-destructive">
+                  <p>{error}</p>
+                  <button
+                    className="mt-2 text-xs font-medium underline"
+                    type="button"
+                    onClick={() => void loadFirstPage()}
+                  >
+                    重新加载
+                  </button>
+                </div>
+              ) : null}
+              {!initialLoading && !error && visibleCaptures.length === 0 ? (
+                <div className="px-4 py-10 text-center">
+                  <p className="text-sm text-foreground">
+                    {searching
+                      ? "没有匹配的内容"
+                      : tagIds.length > 0
+                        ? "没有同时带这些标签的随记"
+                        : archivedFilter === "archived"
+                          ? "还没有归档的随记"
+                          : "还没有随记"}
+                  </p>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {searching
+                      ? "换一个关键词，或清除搜索条件。"
+                      : tagIds.length > 0
+                        ? "标签之间是「且」的关系，取消其中一个会放宽结果。"
+                        : "按 Ctrl + Shift + Space 随记下链接或想法。"}
+                  </p>
+                  {!searching && tagIds.length > 0 ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="mt-3"
+                      onClick={() => setTagIds([])}
+                    >
+                      清除标签筛选
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="divide-y divide-border">
+                {visibleCaptures.map((capture) => {
+                  const enrichHint = describeEnrichState(capture);
+                  const selected = selectedCaptureIds.has(capture.id);
+                  const tagPreview = captureTagPreview(capture.tags);
+                  return (
+                    <div key={capture.id} className="relative">
+                      <input
+                        className="absolute top-4 left-4 z-10 size-4 accent-primary"
+                        type="checkbox"
+                        checked={selected}
+                        aria-label={`选择：${getCaptureLabel(capture)}`}
+                        onChange={(event) => {
+                          // React 用 click 触发 checkbox 的 onChange，原生事件带修饰键。
+                          const nativeEvent = event.nativeEvent as MouseEvent;
+                          toggleCaptureSelection(capture.id, Boolean(nativeEvent.shiftKey));
+                        }}
+                      />
+                      <ListItem
+                        active={capture.id === selectedId}
+                        flush
+                        className={cn("pr-4 py-3 pl-10", selected && "bg-accent/30")}
+                        aria-current={capture.id === selectedId ? "true" : undefined}
+                        onClick={() => setSelectedId(capture.id)}
+                      >
+                        <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
+                        <p className="line-clamp-1 text-sm text-muted-foreground">
+                          {describeCapture(capture)}
+                        </p>
+                        {tagPreview.visible.length > 0 ? (
+                          <div className="flex min-w-0 flex-wrap gap-1" aria-label="标签">
+                            {tagPreview.visible.map((tag) => (
+                              <span
+                                key={tag.id}
+                                className="max-w-32 truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground"
+                              >
+                                {tag.name}
+                              </span>
+                            ))}
+                            {tagPreview.overflow > 0 ? (
+                              <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                                +{tagPreview.overflow}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <ListItemMeta>
+                          <span>{kindLabels[capture.kind]}</span>
+                          {enrichHint ? (
+                            <Badge tone={enrichHint.tone}>{enrichHint.text}</Badge>
+                          ) : null}
+                          {capture.archivedAt ? <span>已归档</span> : null}
+                          <time className="ml-auto" dateTime={capture.updatedAt}>
+                            {formatDate(capture.updatedAt)}
+                          </time>
+                        </ListItemMeta>
+                      </ListItem>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!initialLoading && !error ? (
+                <div ref={sentinelRef} className="flex justify-center px-4 py-4">
+                  {searching ? (
+                    <span className="font-mono text-xs text-muted-foreground">
+                      搜索结果最多 {SEARCH_LIMIT} 条
+                    </span>
+                  ) : loadingMore ? (
+                    <span className="font-mono text-xs text-muted-foreground">正在加载更多…</span>
+                  ) : hasMore ? (
+                    <Button variant="outline" size="sm" onClick={() => void loadMore()}>
+                      加载更多
+                    </Button>
+                  ) : visibleCaptures.length > 0 ? (
+                    <span className="font-mono text-xs text-muted-foreground">已显示全部</span>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+
+            <CapturePane
+              capture={selectedCapture}
+              onOpenLink={() => void openSelectedLink()}
+              onOpenDetail={() => {
+                if (selectedCapture) push({ kind: "capture", captureId: selectedCapture.id });
+              }}
+              tagEditor={{
+                tags: tagCounts,
+                saving: captureTags.saving,
+                onToggle: toggleTag,
+                onCreate: captureTags.attachNew,
+              }}
             />
           </div>
-          {tagCounts.length > 0 ? (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2 lg:hidden">
-              <span className="mr-1 font-mono text-[11px] text-muted-foreground">标签</span>
-              {visibleTagCounts(tagCounts, tagFiltersExpanded, selectedTagIds).map((tag) => {
-                const selected = selectedTagIds.has(tag.id);
-                return (
-                  <Button
-                    key={tag.id}
-                    variant={selected ? "default" : "outline"}
-                    size="sm"
-                    aria-pressed={selected}
-                    onClick={() => toggleTagFilter(tag.id)}
-                  >
-                    <span className="max-w-32 truncate">{tag.name}</span>
-                    <span className="font-mono text-[10px] opacity-75">{tag.count}</span>
-                  </Button>
-                );
-              })}
-              {tagCounts.length > 10 ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-expanded={tagFiltersExpanded}
-                  onClick={() => setTagFiltersExpanded((expanded) => !expanded)}
-                >
-                  {tagFiltersExpanded ? "收起" : "更多标签"}
-                </Button>
-              ) : null}
-              {selectedTagIds.size > 0 ? (
-                <Button variant="ghost" size="sm" onClick={() => setTagIds([])}>
-                  清除
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-        </header>
+        </div>
+      </div>
 
-        <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(16rem,0.9fr)_minmax(20rem,1.1fr)]">
-          <section
-            ref={captureListRef}
-            className="min-h-72 overflow-y-auto border-b border-border lg:border-r lg:border-b-0"
-            aria-label="随记列表"
-            aria-busy={initialLoading}
-          >
-            {selectedCaptureIds.size > 0 ? (
-              <div
-                className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2"
-                role="toolbar"
-                aria-label="随记批量操作"
-              >
-                <span className="mr-auto font-mono text-xs text-muted-foreground">
-                  已选 {selectedCaptureIds.size} 条
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={mutating}
-                  onClick={() => void archiveSelected(true)}
-                >
-                  归档
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={mutating}
-                  onClick={() => void archiveSelected(false)}
-                >
-                  取消归档
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={mutating}
-                  onClick={() => {
-                    setSelectedCaptureIds(new Set());
-                    selectionAnchorId.current = null;
-                  }}
-                >
-                  取消选择
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={mutating}
-                  onClick={() => void deleteSelected()}
-                >
-                  {confirmingDelete ? `删除 ${selectedCaptureIds.size} 条？` : "删除"}
-                </Button>
-              </div>
-            ) : null}
-            {initialLoading ? (
-              <div className="divide-y divide-border" role="status" aria-label="正在加载">
-                {Array.from({ length: 6 }).map((_, index) => (
-                  <div key={index} className="space-y-2 px-4 py-3" aria-hidden>
-                    <div className="h-3.5 w-3/5 animate-pulse rounded bg-muted" />
-                    <div className="h-3 w-4/5 animate-pulse rounded bg-muted/70" />
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            {!initialLoading && error ? (
-              <div className="m-4 callout callout-error px-4 py-3 text-sm text-destructive">
-                <p>{error}</p>
-                <button
-                  className="mt-2 text-xs font-medium underline"
-                  type="button"
-                  onClick={() => void loadFirstPage()}
-                >
-                  重新加载
-                </button>
-              </div>
-            ) : null}
-            {!initialLoading && !error && visibleCaptures.length === 0 ? (
-              <div className="px-4 py-10 text-center">
-                <p className="text-sm text-foreground">
-                  {searching
-                    ? "没有匹配的内容"
-                    : tagIds.length > 0
-                      ? "没有同时带这些标签的随记"
-                      : archivedFilter === "archived"
-                        ? "还没有归档的随记"
-                        : "还没有随记"}
-                </p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {searching
-                    ? "换一个关键词，或清除搜索条件。"
-                    : tagIds.length > 0
-                      ? "标签之间是「且」的关系，取消其中一个会放宽结果。"
-                      : "按 Ctrl + Shift + Space 随记下链接或想法。"}
-                </p>
-                {!searching && tagIds.length > 0 ? (
-                  <Button variant="ghost" size="sm" className="mt-3" onClick={() => setTagIds([])}>
-                    清除标签筛选
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-
-            <div className="divide-y divide-border">
-              {visibleCaptures.map((capture) => {
-                const enrichHint = describeEnrichState(capture);
-                const selected = selectedCaptureIds.has(capture.id);
-                const tagPreview = captureTagPreview(capture.tags);
-                return (
-                  <div key={capture.id} className="relative">
-                    <input
-                      className="absolute top-4 left-4 z-10 size-4 accent-primary"
-                      type="checkbox"
-                      checked={selected}
-                      aria-label={`选择：${getCaptureLabel(capture)}`}
-                      onChange={(event) => {
-                        // React 用 click 触发 checkbox 的 onChange，原生事件带修饰键。
-                        const nativeEvent = event.nativeEvent as MouseEvent;
-                        toggleCaptureSelection(capture.id, Boolean(nativeEvent.shiftKey));
-                      }}
-                    />
-                    <ListItem
-                      active={capture.id === selectedId}
-                      flush
-                      className={cn("pr-4 py-3 pl-10", selected && "bg-accent/30")}
-                      aria-current={capture.id === selectedId ? "true" : undefined}
-                      onClick={() => setSelectedId(capture.id)}
-                    >
-                      <ListItemTitle>{getCaptureLabel(capture)}</ListItemTitle>
-                      <p className="line-clamp-1 text-sm text-muted-foreground">
-                        {describeCapture(capture)}
-                      </p>
-                      {tagPreview.visible.length > 0 ? (
-                        <div className="flex min-w-0 flex-wrap gap-1" aria-label="标签">
-                          {tagPreview.visible.map((tag) => (
-                            <span
-                              key={tag.id}
-                              className="max-w-32 truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground"
-                            >
-                              {tag.name}
-                            </span>
-                          ))}
-                          {tagPreview.overflow > 0 ? (
-                            <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
-                              +{tagPreview.overflow}
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      <ListItemMeta>
-                        <span>{kindLabels[capture.kind]}</span>
-                        {enrichHint ? (
-                          <Badge tone={enrichHint.tone}>{enrichHint.text}</Badge>
-                        ) : null}
-                        {capture.archivedAt ? <span>已归档</span> : null}
-                        <time className="ml-auto" dateTime={capture.updatedAt}>
-                          {formatDate(capture.updatedAt)}
-                        </time>
-                      </ListItemMeta>
-                    </ListItem>
-                  </div>
-                );
-              })}
-            </div>
-
-            {!initialLoading && !error ? (
-              <div ref={sentinelRef} className="flex justify-center px-4 py-4">
-                {searching ? (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    搜索结果最多 {SEARCH_LIMIT} 条
-                  </span>
-                ) : loadingMore ? (
-                  <span className="font-mono text-xs text-muted-foreground">正在加载更多…</span>
-                ) : hasMore ? (
-                  <Button variant="outline" size="sm" onClick={() => void loadMore()}>
-                    加载更多
-                  </Button>
-                ) : visibleCaptures.length > 0 ? (
-                  <span className="font-mono text-xs text-muted-foreground">已显示全部</span>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          <CapturePane
-            capture={selectedCapture}
+      {openCapture ? (
+        <div className="absolute inset-0 z-10 flex flex-col bg-background">
+          <CaptureDetailPage
+            key={openCapture.id}
+            capture={openCapture}
+            tags={tags}
+            selectedTags={captureTags.tags}
+            tagSaving={captureTags.saving}
+            mutating={mutating}
+            enrichBusy={enrichBusy}
+            newTagName={newTagName}
+            error={error}
+            onNewTagNameChange={setNewTagName}
             onOpenLink={() => void openSelectedLink()}
-            onOpenDetail={() => {
-              if (selectedCapture) push({ kind: "capture", captureId: selectedCapture.id });
-            }}
-            tagEditor={{
-              tags: tagCounts,
-              saving: captureTags.saving,
-              onToggle: toggleTag,
-              onCreate: captureTags.attachNew,
+            onToggleArchived={() => void toggleArchived()}
+            onDelete={() => void deleteCurrentCapture()}
+            onToggleTag={(tagId) => void toggleTag(tagId)}
+            onAddTag={addTag}
+            onRetryEnrich={() => void retrySelectedEnrich()}
+            onOpenLogin={() => void openSelectedLogin()}
+            onSaved={(updated: Capture) => {
+              // updated 是完整 Capture（带正文），列表行只挑摘要字段，别把全文带进来。
+              setCaptures((current) =>
+                current.map((row) =>
+                  row.id === updated.id
+                    ? {
+                        ...row,
+                        kind: updated.kind,
+                        source: updated.source,
+                        url: updated.url,
+                        title: updated.title,
+                        summary: updated.summary,
+                        note: updated.note,
+                        labelSource: updated.labelSource,
+                        enrichState: updated.enrichState,
+                        archivedAt: updated.archivedAt,
+                        createdAt: updated.createdAt,
+                        updatedAt: updated.updatedAt,
+                      }
+                    : row,
+                ),
+              );
+              setError(null);
+              notifyCapturesChanged();
             }}
           />
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment } from "react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 
 import { IconButton } from "../components/ui";
@@ -6,17 +6,13 @@ import { routeLabel } from "./navigation";
 import { useNavigation } from "./useNavigation";
 import { useToolbarCrumb } from "./useToolbar";
 
-interface TopBarProps {
-  /** 右侧主操作插槽，阶段 3 起由页面通过 toolbar 上下文注册。 */
-  actions?: ReactNode;
-}
-
 /**
  * 主内容区顶栏：40px、不透明底、`border-b` 分隔。
  * 窄屏下随页面滚动吸顶；`lg` 以上内容区自身是固定高度的 flex 列，顶栏就是普通第一行。
  * 这里不用 `backdrop-blur`：设计检查脚本限定模糊只出现在浮层组件。
+ * 右侧主操作由页面通过 `useToolbarSlot` 的 `actions` 注册，顶栏只留插槽。
  */
-export function TopBar({ actions }: TopBarProps) {
+export function TopBar() {
   const crumb = useToolbarCrumb();
   const { state, route, canBack, canForward, back, forward, jumpTo } = useNavigation();
 
@@ -64,7 +60,9 @@ export function TopBar({ actions }: TopBarProps) {
         ) : null}
       </nav>
 
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {crumb?.actions ? (
+        <div className="flex shrink-0 items-center gap-2">{crumb.actions}</div>
+      ) : null}
     </div>
   );
 }

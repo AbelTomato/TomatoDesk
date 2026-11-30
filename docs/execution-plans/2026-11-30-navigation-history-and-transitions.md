@@ -1,6 +1,6 @@
 # 实施计划：导航历史、固定顶栏与页面转场
 
-- 状态：进行中（阶段 1–2 完成，阶段 3 未开工）
+- 状态：进行中（阶段 1–3 完成，阶段 4–5 未开工）
 - 创建日期：2026-11-30
 - 最后更新：2026-11-30
 - 负责人：AbelTomato
@@ -137,12 +137,12 @@
 
 ### 阶段 3：随记详情覆盖层与保存上移
 
-14. [ ] `CapturesPage` 布局改为 `relative` 外层 + 底层两栏（`inert={route.kind === "capture"}`）+ 条件渲染的覆盖层，参照 `RepoDetail.tsx:886-993`。
-15. [ ] `selectAllLoaded`（`:321`）增加判断：覆盖层打开时不响应全选。
-16. [ ] 新增 `src/app/toolbar.tsx`：`ToolbarProvider` + `useToolbarSlot({ crumb, actions })`。**注意**：`actions` 每次 render 都是新数组，必须用 ref 存最新值、仅在稳定标识变化时提交给顶栏，否则会无限重渲染。（阶段 1 已建好 `ToolbarProvider` 与 `useToolbarSlot(crumb)` 的面包屑部分，本步只需补 `actions`。）
-17. [ ] `CaptureDetailPage` 删除 `article > header` 内的「返回列表」（`:185-187`）与「放弃 / 保存」（`:191-200`），改为 `useToolbarSlot` 注册到顶栏；页内 header 保留类型与更新时间等元信息（已确认保留）。
-18. [ ] 确认 `useCaptureBody` 不会因覆盖层的挂载时机变化而重复请求；`key={selectedCapture.id}`（`:569`）保持不变，保证切换条目时正文状态重置。
-19. [ ] `Esc` 快捷键（`:159`）改为触发栈 `pop`，与顶栏后退保持同一路径。
+14. [x] `CapturesPage` 布局改为 `relative` 外层 + 底层两栏（`inert={route.kind === "capture"}`）+ 条件渲染的覆盖层，参照 `RepoDetail.tsx:886-993`。
+15. [x] `selectAllLoaded`（`:321`）增加判断：覆盖层打开时不响应全选。
+16. [x] 新增 `src/app/toolbar.tsx`：`ToolbarProvider` + `useToolbarSlot({ crumb, actions })`。**注意**：`actions` 每次 render 都是新数组，必须用 ref 存最新值、仅在稳定标识变化时提交给顶栏，否则会无限重渲染。（阶段 1 已建好 `ToolbarProvider` 与 `useToolbarSlot(crumb)` 的面包屑部分，本步只需补 `actions`。）
+17. [x] `CaptureDetailPage` 删除 `article > header` 内的「返回列表」（`:185-187`）与「放弃 / 保存」（`:191-200`），改为 `useToolbarSlot` 注册到顶栏；页内 header 保留类型与更新时间等元信息（已确认保留）。
+18. [x] 确认 `useCaptureBody` 不会因覆盖层的挂载时机变化而重复请求；`key={selectedCapture.id}`（`:569`）保持不变，保证切换条目时正文状态重置。
+19. [x] `Esc` 快捷键（`:159`）改为触发栈 `pop`，与顶栏后退保持同一路径。
 
 ### 阶段 4：转场
 
@@ -208,11 +208,11 @@
 
 ## 完成标准
 
-- [ ] 顶栏在任何滚动位置都可见，后退 / 前进按钮状态正确。
-- [ ] 侧边栏切换不累积历史，进入详情才加深栈。
-- [ ] 从详情返回列表，滚动位置、筛选与分页进度均保留。
-- [ ] 详情页内无任何返回或保存按钮，全部由顶栏承载。
-- [ ] 未保存修改在后退时被拦截，取消后停留原地。
+- [x] 顶栏在任何滚动位置都可见，后退 / 前进按钮状态正确。
+- [x] 侧边栏切换不累积历史，进入详情才加深栈。
+- [x] 从详情返回列表，滚动位置、筛选与分页进度均保留。
+- [x] 详情页内无任何返回或保存按钮，全部由顶栏承载。
+- [x] 未保存修改在后退时被拦截，取消后停留原地。
 - [ ] 三类转场按 D6 参数生效，`prefers-reduced-motion` 下可关闭。
 - [ ] `window.confirm` 在 `src/` 中不再出现。
 - [ ] 门禁命令全绿，手工清单 10 条通过。
@@ -227,3 +227,5 @@
 - 2026-11-30 21:35：D9 验证——`tsc` / `eslint`（0 warning）/ `vitest`（39）/ `prettier` / `check:design` / `build` 全绿；无头 Chrome 复截六个视图（1440×900）与随记窄屏（820×700），面包屑「随记 未归档 0 / 共 0」不截断，页头无重复标题。
 - 2026-11-30 22:00：阶段 2（导航栈）完成。`navigation.ts` 放 `Route` / reducer / `sameRoute` / `viewOf` / `routeLabel` / `parseInitialNavigation`（纯函数，无 React）；`useNavigation.ts` 只放上下文与 hook，`NavigationProvider.tsx` 只放组件——分开是为了让 react-refresh 不退化成整页刷新（同工具栏那两个文件的处理）。reducer 的 `push` 对相同路由直接返回原 state，连点不叠层；历史中间 `push` 截断后面的前进条目，与浏览器一致。`jumpTo(index)` 只允许往上退，供面包屑使用，同样过守卫；`reset` 预留。`AppShell` 删掉四个 `useState`，`navigate` → `replace`，`openRepo` / `openThread` / `openRepoThread` / `openInboxMessage` → `push`，`RepoDetail` 的 `onBack` 直接接 `back`。`CapturesPage` 的 `detailOpen` / `selectedId` 拆成「路由里的 `captureId`」与「最近一次选中的 `selectedId`」：路由是 `capture` 且能查到就用它，查不到退回 `selectedId`，删除或归档后由页面主动 `back`。`RepoDetail` 的 `openThreadId` 改为外部传入的 `openThreadId` 属性，`setOpenThreadId` 全部换 `onOpenThread` / `onBack`。`CaptureDetailPage` 用 `useNavigationGuard` 注册「保存中拦下 / 脏草稿弹确认」，`requestBack` 简化为 `back()`。新增 `navigation.test.ts` 覆盖 push 截断、replace 不加深栈、边界 back/forward、相同路由去重、深链接层级展开。
 - 2026-11-30 22:00：阶段 2 验证——`tsc` / `eslint` / `vitest`（57，8 个文件）/ `prettier` / `check:design` / `vite build` 全绿。用 DevTools 协议驱动无头 Chrome 跑 27 项导航走查，全通过：首屏箭头双禁用、进详情后可后退、URL 不随导航改变、后退回列表后前进回到详情、脏状态后退弹确认且取消后原地不动、详情页直接切侧边栏只压一层（`[随记, 搜索]`）、后退一次即回随记列表、仓库 → 仓库详情 → 线程两级面包屑且线程为覆盖层、后退回仓库 tab 仍停在 Pull Requests、收件箱深链接展开成两层且可逐层退回、深链接进入时栈深为 1。另截 820×700 窄屏确认侧边栏折成宫格后顶栏面包屑不裁切。**说明**：走查跑在 `?preview` 假数据上，真实 Tauri 数据未过；`window.confirm` 仍是原生弹层（阶段 5 换）。
+- 2026-11-30 22:20：阶段 3（覆盖层 + 保存上移）完成。`useToolbar.ts` 从单槽改成注册表，拆成两个上下文：页面订阅的注册接口（稳定引用）与 `TopBar` 订阅的内容，避免「页面重渲染 → 重新注册 → 内容变化 → 页面再渲染」这个环；`Crumb` 新增 `actions` 与 `layer`，六个既有视图页的调用点一行未改。覆盖层用 `layer: 1`，宿主列表页在计数刷新时重新注册也顶不掉它——这是单槽方案做不到的（单槽下详情关闭时清空会把父页的标题一起抹掉）。`TopBar` 去掉没人传的 `actions` 属性，改从面包屑读。`CapturesPage` 外层 `relative`，底层两栏加一层 `inert` + `aria-hidden` 包住，详情作为 `absolute inset-0 z-10 bg-background` 覆盖；`key` 仍是 `openCapture.id`，`selectAllLoaded` 在覆盖层打开时直接返回。`CaptureDetailPage` 删掉「返回列表」「放弃 / 保存」与正文里的 `h2`（标题交给顶栏），页内 header 只留类型、更新时间与「打开原链接」；`discard` 改 `useCallback`、`save` 经 ref 转发，`toolbarActions` 用 `useMemo` 只随 `dirty / saving / bodyLoading` 重建。`Esc` 仍走 `requestBack` → `back()`，与顶栏后退同一条路径。
+- 2026-11-30 22:20：阶段 3 验证——`tsc` / `eslint`（0 warning）/ `vitest`（57）/ `prettier` / `check:design` / `vite build` 全绿。无头 Chrome 走查 18 项全通过：进详情后列表是**同一个 DOM 节点**且 `scrollTop` 保持、底层带 `inert` + `aria-hidden`、页内已无「返回列表」、顶栏面包屑为「随记 / 标题」、改标题后顶栏出现「放弃 / 保存」、覆盖层下 `Ctrl+A` 不产生批量选中、脏状态 `Esc` 弹确认且取消后留在原地、确认后回列表且滚动位置与节点不变、返回后 `inert` 解除、顶栏恢复「随记 未归档 1214 / 共 1284」、前进按钮可用、顶栏后退在干净状态下直接回列表、820×700 下覆盖层正好铺满内容区（顶栏仍可见）、窄屏长标题不撑破 40px 单行。另验证列表行点击仍切换概览、覆盖层里只有详情自己的 `article`。**未验证**：详情内删除后回列表（`?preview` 没 mock `delete_captures`，点击后只报错，无法在浏览器里走完）；真实 Tauri 数据与阶段 4 的转场未开始。
