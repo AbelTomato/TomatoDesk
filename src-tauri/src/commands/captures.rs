@@ -321,7 +321,7 @@ pub async fn fetch_capture_body(
             .and_then(|value| Url::parse(value).ok())
             .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
         if !fetchable {
-            return Err(CommandError::validation("这条随手记没有可读取的链接"));
+            return Err(CommandError::validation("这条随记没有可读取的链接"));
         }
         application::captures::spawn_body_fetch(database.inner().clone(), app, body.id.clone());
     }
@@ -389,10 +389,10 @@ pub fn retry_capture_enrich(
     let input = parse_input::<IdInput>(input)?.validate()?;
     let capture = get_capture_in(&database, IdInput { id: input.id })?;
     if capture.kind != CaptureKind::Link {
-        return Err(CommandError::validation("只有链接类随手记需要抓取标题"));
+        return Err(CommandError::validation("只有链接类随记需要抓取标题"));
     }
     let url = application::captures::capture_link_url(&capture)
-        .ok_or_else(|| CommandError::validation("这条随手记没有可抓取的链接"))?;
+        .ok_or_else(|| CommandError::validation("这条随记没有可抓取的链接"))?;
 
     application::captures::retry_link_enrichment(&database, &app, &capture, url)
         .map_err(CommandError::from)?;
@@ -412,7 +412,7 @@ pub async fn open_capture_login(
     let input = parse_input::<IdInput>(input)?.validate()?;
     let capture = get_capture_in(&database, IdInput { id: input.id })?;
     let url = application::captures::capture_link_url(&capture)
-        .ok_or_else(|| CommandError::validation("这条随手记没有可抓取的链接"))?;
+        .ok_or_else(|| CommandError::validation("这条随记没有可抓取的链接"))?;
 
     let database = database.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {

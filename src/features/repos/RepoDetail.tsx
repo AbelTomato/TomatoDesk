@@ -213,7 +213,7 @@ function OverviewTab({
               ["Issue", repo.counts.openIssues],
               ["评审", repo.counts.reviews],
               ["Release", repo.counts.releases],
-              ["相关随手记", repo.counts.captures],
+              ["相关随记", repo.counts.captures],
             ].map(([label, value]) => (
               <div key={label} className="flex items-baseline justify-between gap-3 py-1.5">
                 <dt className="text-muted-foreground">{label}</dt>
@@ -638,7 +638,7 @@ function RepoCapturesTab({ repoId }: { repoId: string }) {
       setCursor(page.nextCursor);
       setHasMore(page.hasMore);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载随手记失败。");
+      setError(loadError instanceof Error ? loadError.message : "加载随记失败。");
     } finally {
       setLoading(false);
     }
@@ -687,7 +687,7 @@ function RepoCapturesTab({ repoId }: { repoId: string }) {
       await load();
       notifyCapturesChanged();
     } catch (createError) {
-      setError(createError instanceof Error ? createError.message : "添加随手记失败。");
+      setError(createError instanceof Error ? createError.message : "添加随记失败。");
     } finally {
       setBusy(false);
     }
@@ -723,7 +723,7 @@ function RepoCapturesTab({ repoId }: { repoId: string }) {
             onChange={(event) => setDraft(event.target.value)}
           />
           <Button type="submit" className="self-start" disabled={busy || !draft.trim()}>
-            添加随手记
+            添加随记
           </Button>
         </form>
 
@@ -734,7 +734,7 @@ function RepoCapturesTab({ repoId }: { repoId: string }) {
         <p className="px-5 py-6 font-mono text-xs text-muted-foreground sm:px-7">正在加载…</p>
       ) : captures.length === 0 ? (
         <p className="px-5 py-6 text-sm text-muted-foreground sm:px-7">
-          还没有挂在这个仓库下的随手记，可以在上面记一条。
+          还没有挂在这个仓库下的随记，可以在上面记一条。
         </p>
       ) : (
         <div className="divide-y divide-border border-t border-border">
@@ -875,7 +875,7 @@ function RepoDetail({
       { id: "issues", label: "Issues", count: repo?.counts.openIssues },
       { id: "reviews", label: "评审", count: repo?.counts.reviews },
       { id: "releases", label: "Release", count: repo?.counts.releases },
-      { id: "captures", label: "相关随手记", count: repo?.counts.captures },
+      { id: "captures", label: "相关随记", count: repo?.counts.captures },
     ],
     [repo],
   );

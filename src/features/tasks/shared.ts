@@ -16,7 +16,7 @@ export const taskStatusTones: Record<TaskStatus, BadgeTone> = {
 const originLabels: Record<string, string> = {
   manual: "手动创建",
   inbox: "来自收件箱",
-  capture: "来自随手记",
+  capture: "来自随记",
 };
 
 /** 收件箱待办再往前追一层：是哪个连接器送进收件箱的。 */

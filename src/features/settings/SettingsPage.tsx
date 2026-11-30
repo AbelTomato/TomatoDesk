@@ -463,7 +463,7 @@ function SettingsPage() {
     try {
       const result =
         format === "json" ? await exportCapturesJson() : await exportCapturesMarkdown();
-      if (result) setExportMessage(`已导出 ${result.captureCount} 条随手记。`);
+      if (result) setExportMessage(`已导出 ${result.captureCount} 条随记。`);
     } catch (exportError) {
       setExportFailed(true);
       setExportMessage(exportError instanceof Error ? exportError.message : "导出失败，请重试。");

@@ -74,7 +74,7 @@ pub fn to_json(bundle: &ExportBundle) -> Result<String, String> {
 
 pub fn to_markdown(bundle: &ExportBundle) -> String {
     let mut output = format!(
-        "# TomatoDesk 导出\n\n- 导出时间：{}\n- 随手记数：{}\n\n",
+        "# TomatoDesk 导出\n\n- 导出时间：{}\n- 随记数：{}\n\n",
         bundle.exported_at,
         bundle.captures.len()
     );
@@ -100,7 +100,7 @@ pub fn to_markdown(bundle: &ExportBundle) -> String {
         output.push('\n');
     }
 
-    output.push_str("## 随手记\n\n");
+    output.push_str("## 随记\n\n");
     for exported in &bundle.captures {
         let capture = &exported.capture;
         let title = capture

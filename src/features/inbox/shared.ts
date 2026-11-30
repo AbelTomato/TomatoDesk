@@ -43,7 +43,7 @@ export const sourceKindLabels: Record<InboxSourceKind, string> = {
 export const triageLabels: Record<TriageOutcome, string> = {
   dismissed: "已忽略",
   task: "已转待办",
-  capture: "已转为随手记",
+  capture: "已转为随记",
 };
 
 /** 操作条与撤销提示共用同一组动词，避免「忽略 / 已忽略 / 删除」三种叫法。 */

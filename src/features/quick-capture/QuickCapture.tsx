@@ -146,7 +146,7 @@ function QuickCapture() {
       <form className="mx-auto flex max-w-xl flex-col gap-3" onSubmit={submit}>
         <header className="flex items-center justify-between gap-3 border-b border-border pb-2">
           <div className="flex items-baseline gap-2">
-            <h1 className="text-base font-bold tracking-tight">随手记一条</h1>
+            <h1 className="text-base font-bold tracking-tight">新建随记</h1>
             <span className="font-mono text-xs text-muted-foreground">
               {linkUrl ? "链接" : "笔记"}
             </span>
@@ -185,7 +185,7 @@ function QuickCapture() {
               />
             </label>
             <p className="text-xs leading-5 text-muted-foreground">
-              保存后先用站点和路径命名，网页标题会在后台补全；需要登录的站点会在随手记里提示登录一次。
+              保存后先用站点和路径命名，网页标题会在后台补全；需要登录的站点会在随记里提示登录一次。
             </p>
           </>
         ) : (
@@ -211,7 +211,7 @@ function QuickCapture() {
             role="status"
           >
             {saved
-              ? "已保存到随手记"
+              ? "已保存到随记"
               : (error ?? (overLimit ? `内容不能超过 ${MAX_CAPTURE_LENGTH} 个字符。` : ""))}
           </p>
           <Button
@@ -219,7 +219,7 @@ function QuickCapture() {
             className="shrink-0"
             disabled={!value.trim() || overLimit || saving || saved}
           >
-            {saved ? "已保存" : saving ? "保存中…" : "保存到随手记"}
+            {saved ? "已保存" : saving ? "保存中…" : "保存到随记"}
           </Button>
         </footer>
       </form>

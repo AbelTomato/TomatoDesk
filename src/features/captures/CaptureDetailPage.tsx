@@ -123,7 +123,7 @@ function CaptureDetailPage({
         normalize(latest.summary) !== normalize(baseline.summary)
       ) {
         const confirmed = window.confirm(
-          "这条随手记的标题或摘要在后台更新过，保存会用当前编辑覆盖它。继续吗？",
+          "这条随记的标题或摘要在后台更新过，保存会用当前编辑覆盖它。继续吗？",
         );
         if (!confirmed) return;
       }
