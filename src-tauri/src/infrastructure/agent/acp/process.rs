@@ -30,7 +30,10 @@ use super::{
     client::AcpClient,
     error::{AcpError, AcpResult},
     frame,
-    protocol::{IncomingFrame, METHOD_SESSION_UPDATE, SessionUpdateParams},
+    protocol::{
+        IncomingFrame, METHOD_SESSION_REQUEST_PERMISSION, METHOD_SESSION_UPDATE,
+        SessionUpdateParams,
+    },
 };
 
 /// stderr 环形缓冲保留的行数：够看清最后一次报错，又不会无限涨。
@@ -260,35 +263,49 @@ fn handle_frame(
     }
 
     if let Some(method) = frame.method.as_deref() {
+        let params = frame.params.clone().unwrap_or(Value::Null);
         if method == METHOD_SESSION_UPDATE {
-            if let Some(params) = frame
-                .params
-                .and_then(|params| serde_json::from_value::<SessionUpdateParams>(params).ok())
-            {
+            if let Ok(params) = serde_json::from_value::<SessionUpdateParams>(params) {
                 // 接收端随会话一起销毁，发送失败说明没人关心了，忽略即可。
                 let _ = notifications.send(params);
             }
             return;
         }
 
-        // harness 主动发来的请求：本版一律不配合。
+        // harness 主动发来的请求：只放行只读工具，其余一律不配合。
         if let Some(id) = frame.id.clone() {
-            let _ = client.send_raw(reply_to_agent_request(id, method));
+            let _ = client.send_raw(reply_to_agent_request(id, method, &params));
         }
     }
 }
 
-/// 对 harness 的请求给出「拒绝」回复。
+/// 对 harness 的请求给出回复。
 ///
-/// `session/request_permission` 按 ACP 语义回 `cancelled`（等价于拒绝）；
-/// 其余方法回 JSON-RPC `-32601`，让 harness 知道这条路走不通，而不是傻等。
-fn reply_to_agent_request(id: Value, method: &str) -> String {
-    let response = if method == "session/request_permission" {
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {"outcome": {"outcome": "cancelled"}}
-        })
+/// 默认是拒绝：Desk 让 Agent 在空沙箱里只读运行，任何「请求批准」都不该被悄悄放行。
+/// 唯一的例外是 MCP 只读工具——实测发现有的 harness 把「执行 MCP 工具」也算作需要
+/// 批准的调用，一律回 `cancelled` 会让 Agent 停在「我要去查」然后什么也查不到，
+/// 而用户完全不知道发生了什么。
+///
+/// 边界写在这里，免得以后被当成「偷偷放宽了权限」：
+/// - 只批 `workstation_overview` / `search_workstation`（本仓库 MCP server 的全部工具），
+///   以及 ACP 标为 `kind: "read"` 的调用。沙箱是空目录，读不到用户文件。
+/// - 写类（`edit` / `delete` / `move` / `execute`）永远拒绝，不因为名字像就放行。
+/// - 只给 `allow_once`：允许一次比允许一辈子安全，下次调用 harness 还会再问。
+/// - 其余方法回 JSON-RPC `-32601`，让 harness 知道这条路走不通，而不是傻等。
+fn reply_to_agent_request(id: Value, method: &str, params: &Value) -> String {
+    let response = if method == METHOD_SESSION_REQUEST_PERMISSION {
+        match readonly_approval(params) {
+            Some(option_id) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"outcome": {"outcome": "selected", "optionId": option_id}}
+            }),
+            None => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"outcome": {"outcome": "cancelled"}}
+            }),
+        }
     } else {
         json!({
             "jsonrpc": "2.0",
@@ -299,4 +316,130 @@ fn reply_to_agent_request(id: Value, method: &str) -> String {
     let mut line = serde_json::to_string(&response).unwrap_or_default();
     line.push('\n');
     line
+}
+
+/// 本仓库 MCP server 暴露的全部工具（`infrastructure::agent::mcp::tools::specs()`）。
+/// 全是只读查询，所以可以整体放行。
+const READ_ONLY_TOOLS: [&str; 2] = ["workstation_overview", "search_workstation"];
+
+/// 该批就返回要选的 `optionId`，不该批返回 `None`。
+fn readonly_approval(params: &Value) -> Option<String> {
+    let tool_call = params.get("toolCall")?;
+    if !is_read_only(tool_call) {
+        return None;
+    }
+    let options = params.get("options")?.as_array()?;
+    let allow = |kind: &str| kind.starts_with("allow");
+    options
+        .iter()
+        .find(|option| option_kind(option) == Some("allow_once"))
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option_kind(option).is_some_and(allow))
+        })
+        .and_then(|option| option.get("optionId").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+fn option_kind(option: &Value) -> Option<&str> {
+    option.get("kind").and_then(Value::as_str)
+}
+
+/// 只读判据。`kind` 是 ACP 的分类（`read` / `edit` / `execute` / `fetch` …），
+/// 但 MCP 工具调用常被标成 `other`，所以还要看标题里的工具名。
+fn is_read_only(tool_call: &Value) -> bool {
+    let title = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if READ_ONLY_TOOLS.iter().any(|tool| title.contains(tool)) {
+        return true;
+    }
+    tool_call.get("kind").and_then(Value::as_str) == Some("read")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn permission(tool_call: Value, options: Value) -> Value {
+        json!({"sessionId": "s1", "toolCall": tool_call, "options": options})
+    }
+
+    fn allow_options() -> Value {
+        json!([
+            {"optionId": "no", "name": "拒绝", "kind": "reject_once"},
+            {"optionId": "yes", "name": "允许一次", "kind": "allow_once"},
+            {"optionId": "always", "name": "总是允许", "kind": "allow_always"}
+        ])
+    }
+
+    fn outcome(line: &str) -> Value {
+        let frame: Value = serde_json::from_str(line.trim()).expect("合法 JSON");
+        frame["result"]["outcome"].clone()
+    }
+
+    /// 只读 MCP 工具必须放行，否则 Agent 停在「我要去查」什么也查不到。
+    #[test]
+    fn approves_read_only_mcp_tools() {
+        let params = permission(
+            json!({"toolCallId": "c1", "title": "search_workstation", "kind": "other"}),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(7), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        let outcome = outcome(&reply);
+        assert_eq!(outcome["outcome"], "selected");
+        // 只给一次性授权：允许一辈子比允许一次危险得多。
+        assert_eq!(outcome["optionId"], "yes");
+    }
+
+    /// 写类调用永远拒绝，哪怕标题里带了工具名。
+    #[test]
+    fn rejects_write_calls() {
+        let params = permission(
+            json!({"toolCallId": "c2", "title": "写入配置", "kind": "edit"}),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(8), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        assert_eq!(outcome(&reply)["outcome"], "cancelled");
+    }
+
+    /// ACP 标成 `read` 的调用也放行：沙箱是空目录，读不到用户文件。
+    #[test]
+    fn approves_acp_reads() {
+        let params = permission(
+            json!({"toolCallId": "c3", "title": "读取目录", "kind": "read"}),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(9), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        assert_eq!(outcome(&reply)["outcome"], "selected");
+    }
+
+    /// 没有 allow 类选项时不能瞎选一个：那等于把 `reject` 当成同意。
+    #[test]
+    fn does_not_select_a_reject_option() {
+        let params = permission(
+            json!({"toolCallId": "c4", "title": "search_workstation", "kind": "other"}),
+            json!([{"optionId": "no", "name": "拒绝", "kind": "reject_once"}]),
+        );
+        let reply = reply_to_agent_request(json!(10), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        assert_eq!(outcome(&reply)["outcome"], "cancelled");
+    }
+
+    /// 缺 `toolCall` 的畸形请求按拒绝处理，不能 panic。
+    #[test]
+    fn malformed_request_is_rejected() {
+        let reply =
+            reply_to_agent_request(json!(11), METHOD_SESSION_REQUEST_PERMISSION, &json!({}));
+        assert_eq!(outcome(&reply)["outcome"], "cancelled");
+    }
+
+    /// 不认识的请求要明确报「没有这个方法」，而不是让 harness 干等。
+    #[test]
+    fn unknown_method_reports_not_found() {
+        let reply = reply_to_agent_request(json!(12), "fs/read_text_file", &json!({}));
+        let frame: Value = serde_json::from_str(reply.trim()).expect("合法 JSON");
+        assert_eq!(frame["error"]["code"], -32601);
+    }
 }

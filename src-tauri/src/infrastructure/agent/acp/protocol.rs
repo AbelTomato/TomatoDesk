@@ -17,6 +17,8 @@ pub const METHOD_SESSION_NEW: &str = "session/new";
 pub const METHOD_SESSION_PROMPT: &str = "session/prompt";
 pub const METHOD_SESSION_CANCEL: &str = "session/cancel";
 pub const METHOD_SESSION_UPDATE: &str = "session/update";
+/// harness 反过来问 Desk「这个调用能批吗」。Desk 是客户端，所以要由它回。
+pub const METHOD_SESSION_REQUEST_PERMISSION: &str = "session/request_permission";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JsonRpcRequest<'a> {
