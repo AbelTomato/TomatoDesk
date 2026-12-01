@@ -3,16 +3,19 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::{
-    application::agent::{AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW},
+    application::agent::{
+        AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW, RouterConfigService,
+        RouterConfigView, SaveOutcome,
+    },
     domain::agent::{Conversation, ConversationSummary, Message, Provider},
 };
 
 use super::{
     dto::{
         AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
-        SendAgentMessageInput, parse_input,
+        RouterProviderKeyInput, SaveRouterConfigInput, SendAgentMessageInput, parse_input,
     },
-    error::CommandResult,
+    error::{CommandError, CommandResult},
 };
 
 /// 左栏会话列表。M1 不做分页：会话数量以十计，一次取完更简单。
@@ -155,4 +158,68 @@ pub async fn ensure_agent_gateway(
 pub async fn stop_agent_gateway(gateway: State<'_, Arc<GatewayRuntime>>) -> CommandResult<bool> {
     let gateway = Arc::clone(gateway.inner());
     Ok(gateway.stop().await)
+}
+
+/// 读网关配置：表单打开时调用。文件不存在也给一份可编辑的默认值。
+pub(super) fn get_agent_router_config_in(
+    service: &RouterConfigService,
+) -> CommandResult<RouterConfigView> {
+    service.view().map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub fn get_agent_router_config(
+    service: State<'_, Arc<RouterConfigService>>,
+) -> CommandResult<RouterConfigView> {
+    get_agent_router_config_in(&service)
+}
+
+/// 保存网关配置：`--check` 过了才落盘，然后让运行中的实例重载。
+///
+/// 校验失败也返回 `Ok`（`saved == false` + Router 原文）：那是用户改一改就能过的
+/// 情况，不该被包成「命令失败」——界面需要把原话展示出来。
+pub(super) async fn save_agent_router_config_in(
+    service: &RouterConfigService,
+    gateway: &GatewayRuntime,
+    input: SaveRouterConfigInput,
+) -> CommandResult<SaveOutcome> {
+    let (config, expected_hash) = input.validate()?;
+    let mut outcome = service
+        .save(&config, expected_hash.as_deref())
+        .await
+        .map_err(CommandError::internal)?;
+    if outcome.saved {
+        outcome.reload = gateway.reload().await;
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn save_agent_router_config(
+    service: State<'_, Arc<RouterConfigService>>,
+    gateway: State<'_, Arc<GatewayRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<SaveOutcome> {
+    let service = Arc::clone(service.inner());
+    let gateway = Arc::clone(gateway.inner());
+    save_agent_router_config_in(&service, &gateway, parse_input(input)?).await
+}
+
+/// 存/删 provider 密钥。返回「现在是否有密钥」，不回声任何内容。
+pub(super) fn save_agent_router_key_in(
+    service: &RouterConfigService,
+    input: RouterProviderKeyInput,
+) -> CommandResult<bool> {
+    let (provider_id, key) = input.validate()?;
+    service
+        .save_key(&provider_id, &key)
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub fn save_agent_router_key(
+    service: State<'_, Arc<RouterConfigService>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<bool> {
+    save_agent_router_key_in(&service, parse_input(input)?)
 }

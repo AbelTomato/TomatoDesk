@@ -15,5 +15,7 @@ pub use config::{
     CheckError, CheckReport, ProviderSection, RouteSection, RouterConfig, ServerSection, WireApi,
     check,
 };
-pub use probe::{DEFAULT_PORT, ProviderHealth, RouterMode, RouterStatus, probe, read_providers};
+pub use probe::{
+    DEFAULT_PORT, ProviderHealth, RouterMode, RouterStatus, admin_reload, probe, read_providers,
+};
 pub use spawn::{ManagedRouter, SpawnFailure, resolve_binary, spawn};

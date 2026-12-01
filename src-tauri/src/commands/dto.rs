@@ -10,6 +10,7 @@ use crate::{
         InboxScope, InboxTab, NewInboxMessage, TaskCursor, TaskPageQuery, TaskStatus, ThreadKind,
         ThreadQuery, ThreadRelationship, ThreadState,
     },
+    infrastructure::agent::router::RouterConfig,
 };
 
 const MAX_ID_LENGTH: usize = 128;
@@ -983,6 +984,113 @@ impl SendAgentMessageInput {
         Ok((
             required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)?,
             required_text("text", self.text, MAX_AGENT_MESSAGE_LENGTH)?,
+        ))
+    }
+}
+
+/// 保存网关配置。`config` 的字段名与 `router.toml` 一致（snake_case）：
+/// 它同时是「文件里的形状」和「表单里的形状」，多一层转换只会多一处漂移。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveRouterConfigInput {
+    pub config: RouterConfig,
+    /// 打开表单时拿到的内容指纹。带上它才能发现「文件被外部改过」。
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+}
+
+impl SaveRouterConfigInput {
+    /// 只做「尺寸与形状」的上限，不复制 Router 的语义校验：
+    /// 地址合不合法、路由链有没有指向不存在的 provider，都交给 `--check` 判。
+    pub(super) fn validate(self) -> CommandResult<(RouterConfig, Option<String>)> {
+        let RouterConfig {
+            server,
+            mut providers,
+            mut routes,
+        } = self.config;
+
+        if providers.len() > 16 {
+            return Err(CommandError::validation("provider 最多 16 个"));
+        }
+        let mut seen = HashSet::new();
+        for provider in &mut providers {
+            provider.id = provider.id.trim().to_owned();
+            if provider.id.is_empty() {
+                return Err(CommandError::validation("provider id 不能为空"));
+            }
+            if provider.id.chars().count() > MAX_PROVIDER_ID_LENGTH {
+                return Err(CommandError::validation(format!(
+                    "provider id 不能超过 {MAX_PROVIDER_ID_LENGTH} 个字符"
+                )));
+            }
+            if !seen.insert(provider.id.clone()) {
+                return Err(CommandError::validation(format!(
+                    "provider id 重复：{}",
+                    provider.id
+                )));
+            }
+            provider.base_url = provider.base_url.trim().to_owned();
+            if provider.base_url.chars().count() > MAX_BASE_URL_LENGTH {
+                return Err(CommandError::validation(format!(
+                    "base_url 不能超过 {MAX_BASE_URL_LENGTH} 个字符"
+                )));
+            }
+            if let Some(name) = provider.name.as_mut() {
+                *name = name.trim().to_owned();
+                if name.is_empty() {
+                    provider.name = None;
+                }
+            }
+        }
+
+        if routes.len() > MAX_ROUTES {
+            return Err(CommandError::validation(format!(
+                "路由链最多 {MAX_ROUTES} 条"
+            )));
+        }
+        for route in &mut routes {
+            route.model = route.model.trim().to_owned();
+            if route.model.is_empty() {
+                return Err(CommandError::validation("路由的模型名不能为空"));
+            }
+            route.chain = route
+                .chain
+                .iter()
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if route.chain.is_empty() {
+                return Err(CommandError::validation(format!(
+                    "模型 {} 的路由链不能为空",
+                    route.model
+                )));
+            }
+        }
+
+        Ok((
+            RouterConfig {
+                server,
+                providers,
+                routes,
+            },
+            self.expected_hash,
+        ))
+    }
+}
+
+/// 存一个 provider 的上游密钥。空密钥等于删除（表单清空输入框就是不想留）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouterProviderKeyInput {
+    pub provider_id: String,
+    pub key: String,
+}
+
+impl RouterProviderKeyInput {
+    pub(super) fn validate(self) -> CommandResult<(String, String)> {
+        Ok((
+            required_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
+            optional_text("key", Some(self.key), MAX_AGENT_MESSAGE_LENGTH)?.unwrap_or_default(),
         ))
     }
 }

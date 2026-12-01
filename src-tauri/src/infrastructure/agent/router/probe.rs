@@ -223,6 +223,31 @@ pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
     status
 }
 
+/// 让运行中的实例重新读配置。
+///
+/// 只有保存闸在落盘成功之后才调它：配置没变就不需要打扰网关。失败不重试——
+/// 用户下次点「启动网关」时还会读到同一份文件，重试只是把同一件事再做一遍。
+pub async fn admin_reload(port: u16, token: Option<&str>) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .build()
+        .map_err(|error| format!("无法创建请求客户端：{error}"))?;
+    let mut request = client.post(format!("http://127.0.0.1:{port}/admin/reload"));
+    if let Some(token) = token.filter(|value| !value.trim().is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("请求 /admin/reload 失败：{error}"))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("/admin/reload 返回 {}", response.status()))
+    }
+}
+
 /// `/admin/status` 里 Desk 会展示的部分。
 ///
 /// 只取「是不是健康」用得上的字段：`auth.detail` 可能带密钥变量的说明，

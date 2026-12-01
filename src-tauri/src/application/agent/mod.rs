@@ -4,9 +4,11 @@
 //! 换 harness 只动 `infrastructure/agent/acp`，换网关只动 `infrastructure/agent/router`。
 
 pub mod gateway;
+pub mod router_config;
 pub mod session;
 pub mod stream;
 
 pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource};
+pub use router_config::{RouterConfigService, RouterConfigView, SaveOutcome};
 pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, TurnTimeouts};
 pub use stream::{EventSink, StreamHub, TauriSink};

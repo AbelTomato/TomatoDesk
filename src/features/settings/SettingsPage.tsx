@@ -41,6 +41,7 @@ import {
   describeServer,
   suggestServer,
 } from "./emailAccounts";
+import AgentSection from "./AgentSection";
 import InboxRulesSection from "./InboxRulesSection";
 
 function Section({
@@ -807,6 +808,8 @@ function SettingsPage() {
             </Section>
 
             <InboxRulesSection />
+
+            <AgentSection />
 
             <Section
               title="关注的仓库"

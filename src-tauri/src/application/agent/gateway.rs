@@ -203,6 +203,23 @@ impl GatewayRuntime {
         }
     }
 
+    /// 让运行中的实例重新读配置。保存闸成功后调用。
+    ///
+    /// 没有可用实例时返回 `None`：先改配置、再点「启动网关」也是正常顺序，
+    /// 不该把它当成保存失败。重载失败只作为提示带回——文件已经落盘了。
+    pub async fn reload(&self) -> Option<String> {
+        let state = self.state.lock().await;
+        let token = self.token.as_deref();
+        let status = router::probe(state.port, token).await;
+        if !status.is_usable() {
+            return None;
+        }
+        Some(match router::admin_reload(state.port, token).await {
+            Ok(()) => "网关已重新加载配置".into(),
+            Err(error) => format!("配置已保存，但网关重载失败：{error}"),
+        })
+    }
+
     /// 显式停止自己拉起的实例。用户手动起的实例不受影响。
     pub async fn stop(&self) -> bool {
         let mut state = self.state.lock().await;

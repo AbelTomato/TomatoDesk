@@ -127,7 +127,10 @@ pub fn run() {
             commands::probe_agent_providers,
             commands::get_agent_router_status,
             commands::ensure_agent_gateway,
-            commands::stop_agent_gateway
+            commands::stop_agent_gateway,
+            commands::get_agent_router_config,
+            commands::save_agent_router_config,
+            commands::save_agent_router_key
         ])
         .setup(|app| {
             let database_path = app.path().app_data_dir()?.join("tomatodesk.sqlite3");
@@ -157,11 +160,17 @@ pub fn run() {
             // 网关：优先 8787（写死在 Codex Desktop 的配置里），开发时用环境变量改到
             // 18787，免得碰到 Desktop 正在用的实例。配置真源是 app_data 下的 router.toml。
             let app_data = app.path().app_data_dir()?;
+            let config_path = app_data.join("router").join("router.toml");
             let gateway = Arc::new(application::agent::GatewayRuntime::new(
                 router_port(),
-                app_data.join("router").join("router.toml"),
+                config_path.clone(),
                 infrastructure::secrets::get_router_token().ok().flatten(),
             ));
+            // 配置表单与网关共用同一份文件：真源只有 `router.toml` 一个。
+            app.manage(Arc::new(application::agent::RouterConfigService::new(
+                config_path,
+                router_port(),
+            )));
             // 启动时判定一次托管/附着。失败只记日志：没有网关时工作站其他功能照常。
             let boot = Arc::clone(&gateway);
             tauri::async_runtime::spawn(async move {

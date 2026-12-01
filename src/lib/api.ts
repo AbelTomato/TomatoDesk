@@ -1272,3 +1272,100 @@ export function ensureAgentGateway(): Promise<AgentGatewayReport> {
 export function stopAgentGateway(): Promise<boolean> {
   return call("stop_agent_gateway");
 }
+
+// ---------------------------------------------------------------- 网关配置
+
+/** 上游协议，对应 Router 的三条适配路径。 */
+export type RouterWireApi = "responses" | "chat" | "messages";
+
+/**
+ * 一份 provider 配置。字段名与 `router.toml` 一致（snake_case）：
+ * 它同时是文件形状与表单形状，多一层命名转换只会多一处漂移。
+ */
+export interface RouterProviderConfig {
+  id: string;
+  name?: string | null;
+  base_url: string;
+  wire_api: RouterWireApi;
+  /** 只存变量名；密钥本身在 Credential Manager。 */
+  api_key_env?: string | null;
+  /** 客户端模型名 → 上游模型名。 */
+  models: Record<string, string>;
+  max_concurrency: number;
+  max_queue: number;
+  queue_timeout_ms: number;
+  cooldown_ms: number;
+  failure_threshold: number;
+}
+
+/** 严格优先级链：`chain` 的顺序就是尝试顺序。 */
+export interface RouterRouteConfig {
+  model: string;
+  chain: string[];
+}
+
+export interface RouterServerConfig {
+  listen: string;
+  require_auth?: boolean;
+  api_keys?: string[];
+  shutdown_grace_ms?: number;
+}
+
+export interface RouterConfig {
+  server: RouterServerConfig;
+  providers: RouterProviderConfig[];
+  routes: RouterRouteConfig[];
+}
+
+export interface RouterConfigView {
+  path: string;
+  exists: boolean;
+  config: RouterConfig;
+  /** 打开时的内容指纹；保存时带回，用来发现文件被外部改过。 */
+  hash: string | null;
+  /** 已经有密钥的 provider id。只报有/没有，不回传密钥。 */
+  keyProviders: string[];
+  /** 文件存在但不是合法 TOML：表单只读，保存会被拒绝。 */
+  parseError: string | null;
+}
+
+export interface RouterCheckError {
+  code: string;
+  message: string;
+  provider?: string | null;
+}
+
+export interface RouterCheckReport {
+  ok: boolean;
+  stage: string;
+  errors: RouterCheckError[];
+}
+
+export interface RouterSaveOutcome {
+  saved: boolean;
+  /** 文件在打开后被外部改过，本次没有写入。 */
+  stale: boolean;
+  path: string;
+  hash: string | null;
+  report: RouterCheckReport | null;
+  message: string;
+  reload: string | null;
+}
+
+export function getAgentRouterConfig(): Promise<RouterConfigView> {
+  return call("get_agent_router_config");
+}
+
+export function saveAgentRouterConfig(input: {
+  config: RouterConfig;
+  expectedHash?: string | null;
+}): Promise<RouterSaveOutcome> {
+  return call("save_agent_router_config", {
+    input: { config: input.config, expectedHash: input.expectedHash ?? null },
+  });
+}
+
+/** 存/删一个 provider 的密钥；传空字符串等于删除。返回「现在是否有密钥」。 */
+export function saveAgentRouterKey(providerId: string, key: string): Promise<boolean> {
+  return call("save_agent_router_key", { input: { providerId, key } });
+}

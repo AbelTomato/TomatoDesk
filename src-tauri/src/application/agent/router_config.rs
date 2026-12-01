@@ -1,0 +1,389 @@
+//! 网关配置的读写闸：表单 → 临时文件 → Router 自己的 `--check` → 落盘。
+//!
+//! 三个约束来自规范 §5.4 与计划 §M2.6：
+//!
+//! 1. **只信 Router 的校验。** Desk 不复制规则，生成临时文件交给 `tomato-router`
+//!    去判；自己写一套，两边一定漂移，漂移的表现是「表单说没问题、网关起不来」。
+//! 2. **非法配置不落盘。** 校验失败时目标文件一个字节都不动，用户原来的配置还在。
+//! 3. **外部改过的文件不覆盖。** 表单打开时记下内容指纹，保存时对不上就停下，
+//!    让用户重新加载——覆盖掉用户手改的配置比保存失败难受得多。
+//!
+//! 密钥不进文件：表单收的密钥写 Credential Manager，配置文件里只留环境变量名。
+
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+use crate::infrastructure::{
+    agent::router::{self, CheckReport, RouterConfig},
+    secrets,
+};
+
+/// 打开表单时看到的配置。`hash` 是内容指纹，保存时原样带回。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouterConfigView {
+    pub path: String,
+    pub exists: bool,
+    pub config: RouterConfig,
+    /// 文件当前内容的指纹；文件不存在时为 `None`。
+    pub hash: Option<String>,
+    /// 已经有密钥的 provider id（只报有/没有，不回传密钥本身）。
+    pub key_providers: Vec<String>,
+    /// 文件存在但解析不了（用户手改坏了）。此时表单只读，保存一律拒绝，
+    /// 否则「用一份空表单覆盖掉用户正在修的文件」比报错难受得多。
+    pub parse_error: Option<String>,
+}
+
+/// 一次保存的结果。
+///
+/// `saved == false` 不是错误：配置非法、文件被外部改过都是用户能自己处理的情况，
+/// 界面要把 Router 的原话展示出来，而不是弹一句「操作失败」。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveOutcome {
+    pub saved: bool,
+    /// 文件在打开之后被别的程序改过，本次没有写入。
+    pub stale: bool,
+    pub path: String,
+    /// 保存成功后文件的新指纹，界面据此继续编辑而不会被判成「外部修改」。
+    pub hash: Option<String>,
+    pub report: Option<CheckReport>,
+    /// 给用户看的一句话：校验通过 / Router 原文摘要 / 为什么没写。
+    pub message: String,
+    /// 保存后是否成功让运行中的网关重新加载。`None` 表示当时没有可用实例。
+    pub reload: Option<String>,
+}
+
+pub struct RouterConfigService {
+    path: PathBuf,
+    port: u16,
+}
+
+impl RouterConfigService {
+    pub fn new(path: PathBuf, port: u16) -> Self {
+        Self { path, port }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读当前配置。文件不存在时给一份以当前端口为监听地址的空配置：
+    /// 表单第一次打开就有地方填，不需要「新建文件」这一步。
+    pub fn view(&self) -> Result<RouterConfigView, String> {
+        if !self.path.exists() {
+            return Ok(RouterConfigView {
+                path: self.path.display().to_string(),
+                exists: false,
+                config: RouterConfig::new(self.port),
+                hash: None,
+                key_providers: Vec::new(),
+                parse_error: None,
+            });
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
+        let hash = Some(fingerprint(&text));
+        let config: RouterConfig = match toml::from_str(&text) {
+            Ok(config) => config,
+            Err(error) => {
+                // 解析失败也把视图交出去：界面要能显示错误并提供「打开文件」，
+                // 直接报错会让用户连逃生口都看不到。
+                return Ok(RouterConfigView {
+                    path: self.path.display().to_string(),
+                    exists: true,
+                    config: RouterConfig::new(self.port),
+                    hash,
+                    key_providers: Vec::new(),
+                    parse_error: Some(format!("{} 不是合法的 TOML：{error}", self.path.display())),
+                });
+            }
+        };
+        let key_providers = config
+            .providers
+            .iter()
+            .filter(|provider| {
+                secrets::get_router_provider_key(&provider.id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+            .map(|provider| provider.id.clone())
+            .collect();
+        Ok(RouterConfigView {
+            path: self.path.display().to_string(),
+            exists: true,
+            config,
+            hash,
+            key_providers,
+            parse_error: None,
+        })
+    }
+
+    /// 保存：指纹核对 → 临时文件 → `--check` → 落盘。
+    ///
+    /// 返回 `Err` 只表示「校验这件事没做成」（找不到 Router、写临时文件失败），
+    /// 与「配置非法」严格区分：前者是环境问题，后者是用户改一改就能过。
+    pub async fn save(
+        &self,
+        config: &RouterConfig,
+        expected_hash: Option<&str>,
+    ) -> Result<SaveOutcome, String> {
+        if self.path.exists() {
+            let text = std::fs::read_to_string(&self.path)
+                .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
+            let current = fingerprint(&text);
+            // 文件坏了就先修文件：拿表单覆盖一份用户正在修的内容，等于把人家的手改丢掉。
+            if let Err(error) = toml::from_str::<RouterConfig>(&text) {
+                return Ok(SaveOutcome {
+                    saved: false,
+                    stale: true,
+                    path: self.path.display().to_string(),
+                    hash: Some(current),
+                    report: None,
+                    message: format!(
+                        "现有配置文件不是合法的 TOML（{error}），为避免覆盖没有写入；\
+                         请打开文件手工修复或删掉它再保存。"
+                    ),
+                    reload: None,
+                });
+            }
+            if let Some(expected) = expected_hash
+                && current != expected
+            {
+                return Ok(SaveOutcome {
+                    saved: false,
+                    stale: true,
+                    path: self.path.display().to_string(),
+                    hash: Some(current),
+                    report: None,
+                    message: "配置文件在打开之后被外部修改过，本次没有写入。请重新加载后再改。"
+                        .into(),
+                    reload: None,
+                });
+            }
+        }
+
+        let bin = router::resolve_binary()
+            .ok_or_else(|| "找不到 tomato-router 可执行文件，无法校验配置".to_owned())?;
+        let toml = config.to_toml()?;
+        let temporary = self.path.with_extension("check.toml");
+        if let Some(parent) = temporary.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("创建配置目录失败：{error}"))?;
+        }
+        std::fs::write(&temporary, &toml).map_err(|error| format!("写入临时配置失败：{error}"))?;
+
+        let checked = router::check(&bin, &temporary).await;
+        // 临时文件与目标文件同目录：留在那里会被下次扫描当成用户配置。
+        let _ = std::fs::remove_file(&temporary);
+
+        match checked {
+            Ok(report) if !report.ok => Ok(SaveOutcome {
+                saved: false,
+                stale: false,
+                path: self.path.display().to_string(),
+                hash: self.current_hash()?,
+                message: report.summary(),
+                report: Some(report),
+                reload: None,
+            }),
+            Ok(report) => {
+                config.write_to(&self.path)?;
+                Ok(SaveOutcome {
+                    saved: true,
+                    stale: false,
+                    path: self.path.display().to_string(),
+                    hash: Some(fingerprint(&toml)),
+                    message: "配置已保存并通过校验".into(),
+                    report: Some(report),
+                    reload: None,
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 存密钥。空值按「删除」处理：表单里清空输入框就是想去掉它。
+    pub fn save_key(&self, provider_id: &str, key: &str) -> Result<bool, String> {
+        let key = key.trim();
+        if provider_id.trim().is_empty() {
+            return Err("provider id 不能为空".into());
+        }
+        if key.is_empty() {
+            secrets::delete_router_provider_key(provider_id)?;
+            return Ok(false);
+        }
+        secrets::save_router_provider_key(provider_id, key)?;
+        Ok(true)
+    }
+
+    fn current_hash(&self) -> Result<Option<String>, String> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
+        Ok(Some(fingerprint(&text)))
+    }
+}
+
+/// 内容指纹。不是加密哈希——只用来回答「这份文件还是我打开时那份吗」，
+/// 碰撞概率在这个用途下可以忽略，且不引入新依赖。
+fn fingerprint(text: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::agent::router::{ProviderSection, RouteSection, WireApi};
+
+    fn valid_config(port: u16) -> RouterConfig {
+        let mut provider = ProviderSection::new("relay");
+        provider.base_url = "http://127.0.0.1:1/v1".into();
+        provider.wire_api = WireApi::Chat;
+        provider.api_key_env = Some("RELAY_KEY".into());
+        provider.models.insert("luna".into(), "luna".into());
+        RouterConfig {
+            server: router::ServerSection::loopback(port),
+            providers: vec![provider],
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec!["relay".into()],
+            }],
+        }
+    }
+
+    /// 保存闸要调真实的 `tomato-router --check`。CI 上没有这个二进制
+    /// （M0 与 M2 是两个仓库），那就跳过——不能因为隔壁仓没构建就判红。
+    fn router_available() -> bool {
+        router::resolve_binary().is_some()
+    }
+
+    fn service(name: &str) -> RouterConfigService {
+        RouterConfigService::new(
+            std::env::temp_dir()
+                .join(format!("tomatodesk-router-{name}-{}", uuid::Uuid::new_v4()))
+                .join("router.toml"),
+            18799,
+        )
+    }
+
+    #[test]
+    fn missing_file_returns_an_editable_default() {
+        let service = service("missing");
+        let view = service.view().expect("view");
+        assert!(!view.exists);
+        assert!(view.hash.is_none());
+        assert_eq!(view.config.server.listen, "127.0.0.1:18799");
+        assert!(view.config.providers.is_empty());
+    }
+
+    #[test]
+    fn fingerprint_changes_with_content() {
+        assert_ne!(fingerprint("a"), fingerprint("b"));
+        assert_eq!(fingerprint("a"), fingerprint("a"));
+    }
+
+    /// 外部改过的文件不能被表单覆盖：这是「用户手改配置」唯一的保护。
+    #[tokio::test]
+    async fn stale_file_is_not_overwritten() {
+        let service = service("stale");
+        // 直接落一份合法 TOML，绕开 `--check`：这条用例验的是指纹，不是校验。
+        std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
+        std::fs::write(service.path(), valid_config(18799).to_toml().expect("toml")).expect("seed");
+        let view = service.view().expect("view");
+
+        // 模拟用户在编辑器里手改：加一行注释，内容指纹随之变化。
+        let edited = format!(
+            "{}\n# 用户手写的注释\n",
+            std::fs::read_to_string(service.path()).expect("read")
+        );
+        std::fs::write(service.path(), &edited).expect("write");
+
+        let outcome = service
+            .save(&valid_config(18799), view.hash.as_deref())
+            .await
+            .expect("save should run");
+        assert!(!outcome.saved);
+        assert!(outcome.stale);
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            edited,
+            "外部内容必须原样保留"
+        );
+    }
+
+    /// 非法配置不落盘：Router 的 `--check` 说不行，文件就不该出现。
+    #[tokio::test]
+    async fn invalid_config_never_reaches_the_disk() {
+        if !router_available() {
+            return;
+        }
+        let service = service("invalid");
+        let mut config = valid_config(18799);
+        // 空 base_url 是 Router 结构校验能拦下的错误。
+        config.providers[0].base_url = String::new();
+
+        let outcome = service.save(&config, None).await.expect("save should run");
+        assert!(!outcome.saved, "{}", outcome.message);
+        assert!(!outcome.stale);
+        assert!(outcome.report.is_some_and(|report| !report.ok));
+        assert!(!service.path().exists(), "非法配置不能落盘");
+    }
+
+    #[tokio::test]
+    async fn broken_file_is_shown_but_never_overwritten() {
+        let service = service("broken");
+        std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
+        std::fs::write(service.path(), "这不是 TOML").expect("write");
+
+        let view = service.view().expect("view should not fail");
+        assert!(view.parse_error.is_some(), "要能把错误显示出来");
+        assert!(view.hash.is_some(), "仍然要能识别外部改动");
+
+        let outcome = service
+            .save(&valid_config(18799), view.hash.as_deref())
+            .await
+            .expect("save should run");
+        assert!(!outcome.saved);
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            "这不是 TOML",
+            "坏文件不能被表单覆盖"
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_config_is_written_and_the_hash_is_current() {
+        if !router_available() {
+            return;
+        }
+        let service = service("valid");
+        let outcome = service
+            .save(&valid_config(18799), None)
+            .await
+            .expect("save should run");
+        assert!(outcome.saved, "{}", outcome.message);
+        assert!(service.path().exists());
+
+        let view = service.view().expect("view");
+        assert_eq!(view.hash, outcome.hash, "保存后不该被自己判成外部修改");
+        assert_eq!(view.config.providers[0].id, "relay");
+    }
+
+    #[test]
+    fn blank_key_deletes_instead_of_storing_an_empty_string() {
+        // 不碰真实 Credential Manager 里的既有条目：用一个不会与真实 provider 重名的 id。
+        let service = service("keys");
+        assert!(!service.save_key("test-blank-key", "   ").expect("save"));
+    }
+}
