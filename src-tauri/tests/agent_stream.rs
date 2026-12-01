@@ -13,7 +13,7 @@ use std::{
 };
 
 use tomatodesk_lib::{
-    application::agent::{AgentRuntime, EventSink, StreamHub},
+    application::agent::{AgentRuntime, EventSink, StreamHub, TurnTimeouts},
     domain::agent::{
         AgentEvent, McpInjection, MessagePartKind, MessageStatus, ProbeStatus, Provider,
         ProviderEndpoint, ProviderKind, StreamBatch,
@@ -70,6 +70,15 @@ struct Harness {
 
 impl Harness {
     fn new(args: &[&str]) -> Self {
+        Self::build(args, None)
+    }
+
+    /// 静默预算调到毫秒级：两条「卡住」用例不该真等 45 秒。
+    fn with_timeouts(args: &[&str], timeouts: TurnTimeouts) -> Self {
+        Self::build(args, Some(timeouts))
+    }
+
+    fn build(args: &[&str], timeouts: Option<TurnTimeouts>) -> Self {
         let database = Database::in_memory().expect("database");
         let provider = Provider {
             id: PROVIDER_ID.to_owned(),
@@ -100,9 +109,14 @@ impl Harness {
         let hub = StreamHub::start_in_current_runtime(sink.clone());
         let sandbox_root =
             std::env::temp_dir().join(format!("tomatodesk-agent-sandbox-{}", uuid::Uuid::new_v4()));
-        let runtime = Arc::new(AgentRuntime::new(database.clone(), hub, sandbox_root));
+        let runtime = Arc::new(match timeouts {
+            Some(timeouts) => {
+                AgentRuntime::new(database.clone(), hub, sandbox_root).with_turn_timeouts(timeouts)
+            }
+            None => AgentRuntime::new(database.clone(), hub, sandbox_root),
+        });
         let conversation = runtime
-            .create_conversation(None)
+            .create_conversation(Some(PROVIDER_ID), None)
             .expect("conversation should be created");
 
         Self {
@@ -226,6 +240,113 @@ async fn cancel_keeps_partial_reply() {
     harness.runtime.shutdown().await;
 }
 
+/// 卡在第一帧之前：模型没有任何输出。这条以前会永远转圈，只能用户手动取消。
+#[tokio::test]
+async fn silent_harness_fails_before_the_first_chunk() {
+    let harness = Harness::with_timeouts(
+        &["--delay-ms", "1", "--stall-first-ms", "5000"],
+        TurnTimeouts {
+            first_chunk: Duration::from_millis(200),
+            idle: Duration::from_secs(30),
+        },
+    );
+    let assistant = harness
+        .runtime
+        .send(&harness.conversation_id, "在吗".into())
+        .await
+        .expect("send should be accepted");
+
+    let failed = harness
+        .wait_for(
+            |harness| {
+                harness
+                    .sink
+                    .has_event(|event| matches!(event, AgentEvent::TurnFailed { .. }))
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    assert!(failed, "首块预算用完应发出 turn.failed");
+
+    let stored = harness.message(&assistant.id);
+    assert_eq!(stored.status, MessageStatus::Failed);
+    assert_eq!(
+        stored.error_code.as_deref(),
+        Some("timeout"),
+        "超时要落到稳定的 error_code，前端据此选文案"
+    );
+    assert!(
+        stored.content.is_empty(),
+        "一个字都没收到，不该凭空写出正文"
+    );
+
+    let message = harness
+        .sink
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            AgentEvent::TurnFailed { message, .. } => Some(message),
+            _ => None,
+        })
+        .expect("turn.failed 带文案");
+    assert!(
+        message.contains("没有开始响应"),
+        "文案要说清是模型没开始，而不是「已取消」，实际：{message}"
+    );
+
+    harness.runtime.shutdown().await;
+}
+
+/// 中途卡住：已经吐了一些字，然后长时间没有任何 update。
+#[tokio::test]
+async fn stalled_between_chunks_fails_as_idle() {
+    let harness = Harness::with_timeouts(
+        &["--delay-ms", "1", "--stall-gap-ms", "5000"],
+        TurnTimeouts {
+            first_chunk: Duration::from_secs(30),
+            idle: Duration::from_millis(300),
+        },
+    );
+    let assistant = harness
+        .runtime
+        .send(&harness.conversation_id, "讲一段长话".into())
+        .await
+        .expect("send should be accepted");
+
+    let failed = harness
+        .wait_for(
+            |harness| {
+                harness
+                    .sink
+                    .has_event(|event| matches!(event, AgentEvent::TurnFailed { .. }))
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    assert!(failed, "块间预算用完应发出 turn.failed");
+
+    let stored = harness.message(&assistant.id);
+    assert_eq!(stored.status, MessageStatus::Failed);
+    assert_eq!(stored.error_code.as_deref(), Some("timeout"));
+    assert!(!stored.content.is_empty(), "卡住之前已经吐出来的字要保留");
+
+    let message = harness
+        .sink
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            AgentEvent::TurnFailed { message, .. } => Some(message),
+            _ => None,
+        })
+        .expect("turn.failed 带文案");
+    assert!(
+        message.contains("没有新输出"),
+        "块间超时的文案要和「首块超时」区分开，实际：{message}"
+    );
+
+    harness.runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn crash_marks_message_failed() {
     let harness = Harness::new(&["--delay-ms", "1", "--crash-at", "5"]);
@@ -336,6 +457,101 @@ async fn restart_turns_leftover_streaming_into_interrupted() {
     assert_eq!(stored.status, MessageStatus::Interrupted);
     assert_eq!(stored.error_code.as_deref(), Some("interrupted_by_restart"));
     assert_eq!(stored.content, "半截回复", "已生成的内容不能丢");
+
+    harness.runtime.shutdown().await;
+}
+
+/// 会话重放：harness 进程没了（Desk 重启、进程崩溃）之后，下一条 prompt 要带上历史。
+///
+/// 没有这一步，「多轮」只是假象：`loadSession` 是 false，新进程对上一轮一无所知。
+#[tokio::test]
+async fn fresh_harness_receives_the_previous_turns() {
+    let harness = Harness::new(&["--delay-ms", "1"]);
+    let first = harness
+        .runtime
+        .send(&harness.conversation_id, "第一轮问题".into())
+        .await
+        .expect("send should be accepted");
+    assert!(
+        harness
+            .wait_for(
+                |harness| harness.message(&first.id).status == MessageStatus::Complete,
+                Duration::from_secs(10)
+            )
+            .await,
+        "第一轮应当完成"
+    );
+
+    // 模拟 Desk 重启：会话表清空，下一轮重新 spawn。
+    harness.runtime.shutdown().await;
+    assert!(
+        harness
+            .runtime
+            .harness_stderr(&harness.conversation_id)
+            .await
+            .is_empty(),
+        "进程被杀后不该还留着会话"
+    );
+
+    let second = harness
+        .runtime
+        .send(&harness.conversation_id, "第二轮追问".into())
+        .await
+        .expect("send should be accepted");
+    assert!(
+        harness
+            .wait_for(
+                |harness| harness.message(&second.id).status == MessageStatus::Complete,
+                Duration::from_secs(10)
+            )
+            .await,
+        "第二轮应当完成"
+    );
+
+    // 假 agent 把收到的 prompt 回显到 stderr，这是断言「重放真的发出去了」的入口。
+    let stderr = harness
+        .runtime
+        .harness_stderr(&harness.conversation_id)
+        .await
+        .join("\n");
+    assert!(stderr.contains("之前的对话记录"), "{stderr}");
+    assert!(stderr.contains("第一轮问题"), "历史没被重放：{stderr}");
+    assert!(stderr.contains("第二轮追问"), "{stderr}");
+
+    harness.runtime.shutdown().await;
+}
+
+/// 同一个进程里的第二轮不该重放：harness 自己记得上下文，塞进去等于让模型看两遍。
+#[tokio::test]
+async fn live_harness_is_not_replayed_again() {
+    let harness = Harness::new(&["--delay-ms", "1"]);
+    for text in ["第一句", "第二句"] {
+        let message = harness
+            .runtime
+            .send(&harness.conversation_id, text.into())
+            .await
+            .expect("send should be accepted");
+        assert!(
+            harness
+                .wait_for(
+                    |harness| harness.message(&message.id).status == MessageStatus::Complete,
+                    Duration::from_secs(10)
+                )
+                .await,
+            "{text} 应当完成"
+        );
+    }
+
+    let stderr = harness
+        .runtime
+        .harness_stderr(&harness.conversation_id)
+        .await
+        .join("\n");
+    assert!(stderr.contains("第二句"), "{stderr}");
+    assert!(
+        !stderr.contains("之前的对话记录"),
+        "同一进程内重复重放：{stderr}"
+    );
 
     harness.runtime.shutdown().await;
 }

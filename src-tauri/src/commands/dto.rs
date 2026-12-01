@@ -949,17 +949,25 @@ fn required_text(field: &str, value: String, max_length: usize) -> CommandResult
 /// 单条消息上限：够贴一段长文，又不至于把一轮 prompt 撑爆。
 const MAX_AGENT_MESSAGE_LENGTH: usize = 32_768;
 const MAX_MODEL_LENGTH: usize = 128;
+const MAX_PROVIDER_ID_LENGTH: usize = 64;
+const MAX_BASE_URL_LENGTH: usize = 2_048;
+const MAX_ROUTES: usize = 64;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateAgentConversationInput {
-    /// 留空表示用描述符的默认模型；M1 的假 agent 不读这个字段。
+    /// 留空表示交给后端挑一个可用的 harness。
+    pub provider_id: Option<String>,
+    /// 留空表示用描述符的默认模型。
     pub model: Option<String>,
 }
 
 impl CreateAgentConversationInput {
-    pub(super) fn validate(self) -> CommandResult<Option<String>> {
-        optional_text("model", self.model, MAX_MODEL_LENGTH)
+    pub(super) fn validate(self) -> CommandResult<(Option<String>, Option<String>)> {
+        Ok((
+            optional_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
+            optional_text("model", self.model, MAX_MODEL_LENGTH)?,
+        ))
     }
 }
 

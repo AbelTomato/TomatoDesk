@@ -8,5 +8,6 @@ export { ListItem, ListItemMeta, ListItemTitle } from "./ListItem";
 export { Panel, PanelBody, PanelHeader, PanelTitle } from "./Panel";
 export { Row } from "./Row";
 export { SectionTitle } from "./SectionTitle";
+export { Select } from "./Select";
 export { StateMark, type StateTone } from "./StateMark";
 export { Tabs, type TabItem } from "./Tabs";

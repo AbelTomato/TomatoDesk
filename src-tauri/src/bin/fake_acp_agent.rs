@@ -13,6 +13,11 @@
 //! - `FAKE_ACP_CRASH_AT=<n>`：吐到第 n 个 chunk 直接 exit(1)，用于测中途退出。
 //! - `FAKE_ACP_DELAY_MS=<ms>`：吐字间隔，测试里调小以免等 6 秒。
 //! - `FAKE_ACP_STDERR_BYTES=<n>`：启动后台写 n 字节 stderr，验证客户端排空正确。
+//! - `FAKE_ACP_STALL_FIRST_MS=<ms>`：收下 prompt 后先干等这么久再吐第一个分片，
+//!   用来测「首块超时」。
+//! - `FAKE_ACP_STALL_GAP_MS=<ms>`：吐到第 30 个字符时插一段静默，用来测「块间超时」。
+//!   两段静默都不回 `session/prompt`，也不理会 `session/cancel`——真实 harness 卡死时
+//!   就是这个样子，客户端只能靠自己的预算收尾。
 
 use std::{
     collections::HashMap,
@@ -110,8 +115,19 @@ fn main() {
                 // 一轮对话在自己的线程里跑：主循环必须继续读 stdin，否则取消永远进不来。
                 let crash_at = options.crash_at;
                 let delay = options.delay_ms;
+                let stall_first = options.stall_first_ms;
+                let stall_gap = options.stall_gap_ms;
                 thread::spawn(move || {
-                    stream_reply(&stdout, id, &text, flag, delay, crash_at);
+                    stream_reply(
+                        &stdout,
+                        id,
+                        &text,
+                        flag,
+                        delay,
+                        crash_at,
+                        stall_first,
+                        stall_gap,
+                    );
                 });
             }
             "session/cancel" => {
@@ -134,6 +150,7 @@ fn main() {
 }
 
 /// 逐字吐正文，中途插思考与工具调用，最后回 `end_turn`。
+#[allow(clippy::too_many_arguments)]
 fn stream_reply(
     stdout: &Arc<Mutex<()>>,
     id: Value,
@@ -141,9 +158,16 @@ fn stream_reply(
     cancelled: Arc<AtomicBool>,
     delay: u64,
     crash_at: Option<u64>,
+    stall_first: Option<u64>,
+    stall_gap: Option<u64>,
 ) {
     // 用户说了什么要能被看见：回显到 stderr 便于排查（stdout 只放协议帧）。
     eprintln!("fake-acp-agent: prompt={prompt}");
+
+    if let Some(ms) = stall_first {
+        // 卡死不理会取消：真实的卡死也不会因为一句 cancel 就活过来。
+        thread::sleep(Duration::from_millis(ms));
+    }
 
     for (index, character) in REPLY.chars().enumerate() {
         if cancelled.load(Ordering::SeqCst) {
@@ -153,6 +177,11 @@ fn stream_reply(
         if crash_at == Some(index as u64) {
             eprintln!("fake-acp-agent: crashing at chunk {index} as requested");
             std::process::exit(1);
+        }
+        if index == 30
+            && let Some(ms) = stall_gap
+        {
+            thread::sleep(Duration::from_millis(ms));
         }
 
         notify(
@@ -268,6 +297,8 @@ struct Options {
     delay_ms: u64,
     crash_at: Option<u64>,
     stderr_bytes: Option<u64>,
+    stall_first_ms: Option<u64>,
+    stall_gap_ms: Option<u64>,
 }
 
 impl Options {
@@ -276,6 +307,8 @@ impl Options {
             delay_ms: env_u64("FAKE_ACP_DELAY_MS").unwrap_or(30),
             crash_at: env_u64("FAKE_ACP_CRASH_AT"),
             stderr_bytes: env_u64("FAKE_ACP_STDERR_BYTES"),
+            stall_first_ms: env_u64("FAKE_ACP_STALL_FIRST_MS"),
+            stall_gap_ms: env_u64("FAKE_ACP_STALL_GAP_MS"),
         };
 
         let mut args = std::env::args().skip(1);
@@ -287,6 +320,8 @@ impl Options {
                 "--delay-ms" => options.delay_ms = value.unwrap_or(options.delay_ms),
                 "--crash-at" => options.crash_at = value.or(options.crash_at),
                 "--stderr-bytes" => options.stderr_bytes = value.or(options.stderr_bytes),
+                "--stall-first-ms" => options.stall_first_ms = value.or(options.stall_first_ms),
+                "--stall-gap-ms" => options.stall_gap_ms = value.or(options.stall_gap_ms),
                 _ => {}
             }
         }

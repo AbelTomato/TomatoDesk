@@ -26,8 +26,10 @@ pub(super) fn create_agent_conversation_in(
     runtime: &AgentRuntime,
     input: CreateAgentConversationInput,
 ) -> CommandResult<Conversation> {
-    let model = input.validate()?;
-    runtime.create_conversation(model).map_err(Into::into)
+    let (provider_id, model) = input.validate()?;
+    runtime
+        .create_conversation(provider_id.as_deref(), model)
+        .map_err(Into::into)
 }
 
 pub(super) fn get_agent_messages_in(

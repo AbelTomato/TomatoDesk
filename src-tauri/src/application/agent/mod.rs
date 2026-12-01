@@ -8,5 +8,5 @@ pub mod session;
 pub mod stream;
 
 pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource};
-pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW};
+pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, TurnTimeouts};
 pub use stream::{EventSink, StreamHub, TauriSink};

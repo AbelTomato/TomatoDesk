@@ -1187,8 +1187,18 @@ export async function listAgentConversations(): Promise<AgentConversationSummary
   return call("list_agent_conversations");
 }
 
-export function createAgentConversation(model?: string | null): Promise<AgentConversation> {
-  return call("create_agent_conversation", { input: { model: model ?? null } });
+/** 新会话归属哪个 harness、用哪个模型；两个都留空表示交给后端挑。 */
+export interface NewAgentConversation {
+  providerId?: string | null;
+  model?: string | null;
+}
+
+export function createAgentConversation(
+  input: NewAgentConversation = {},
+): Promise<AgentConversation> {
+  return call("create_agent_conversation", {
+    input: { providerId: input.providerId ?? null, model: input.model ?? null },
+  });
 }
 
 export function getAgentMessages(conversationId: string, limit?: number): Promise<AgentMessage[]> {

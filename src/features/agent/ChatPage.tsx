@@ -8,10 +8,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useToolbarSlot } from "../../app/useToolbar";
-import { Badge, Button, Row } from "../../components/ui";
+import { Badge, Button, Row, Select } from "../../components/ui";
 import { ensureAgentGateway, getAgentRouterStatus, type AgentGatewayReport } from "../../lib/api";
 import { formatRelative } from "../../lib/format";
-import { agentStore, hasUsableProvider, MESSAGE_WINDOW } from "./agentStore";
+import {
+  agentStore,
+  hasUsableProvider,
+  MESSAGE_WINDOW,
+  type NewConversationChoice,
+} from "./agentStore";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
@@ -28,6 +33,8 @@ function ChatPage() {
   const [probing, setProbing] = useState(false);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [startingGateway, setStartingGateway] = useState(false);
+  // 只影响「下一次新建」：已有会话的归属在创建时就定了，改这里不该偷偷改它们。
+  const [choice, setChoice] = useState<NewConversationChoice>({ providerId: null, model: null });
 
   useEffect(() => {
     if (bootstrapped) return;
@@ -76,6 +83,17 @@ function ChatPage() {
     return "无可用后端";
   }, [state.providers]);
 
+  /** 可选 harness：只列启用的，禁用项选了也建不出会话。 */
+  const providerOptions = useMemo(
+    () => state.providers.filter((provider) => provider.enabled),
+    [state.providers],
+  );
+  const modelOptions = useMemo(() => gateway?.status.models ?? [], [gateway]);
+
+  const createConversation = useCallback(() => {
+    void agentStore.createConversation(choice);
+  }, [choice]);
+
   const actions = useMemo(() => {
     const badge = gateway ? describeRouter(gateway) : null;
     const providers = gateway ? describeProviders(gateway) : null;
@@ -101,13 +119,60 @@ function ChatPage() {
             {providers.label}
           </Badge>
         ) : null}
-        <Badge tone="outline">{providerLabel}</Badge>
-        <Button size="sm" variant="ghost" onClick={() => void agentStore.createConversation()}>
+        {/* 只有一个后端时不做选择：下拉里只有一项，等于给用户添一次点击。 */}
+        {providerOptions.length > 1 ? (
+          <Select
+            aria-label="新会话使用的 harness"
+            title="新会话使用的 harness"
+            className="max-w-36"
+            value={choice.providerId ?? ""}
+            onChange={(event) =>
+              setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
+            }
+          >
+            <option value="">自动选择后端</option>
+            {providerOptions.map((provider) => (
+              <option key={provider.id} value={provider.id}>
+                {provider.label}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Badge tone="outline">{providerLabel}</Badge>
+        )}
+        {modelOptions.length > 0 ? (
+          <Select
+            aria-label="新会话使用的模型"
+            title="新会话使用的模型（来自网关 /v1/models）"
+            className="max-w-40"
+            value={choice.model ?? ""}
+            onChange={(event) =>
+              setChoice((prev) => ({ ...prev, model: event.target.value || null }))
+            }
+          >
+            <option value="">默认模型</option>
+            {modelOptions.map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
+            ))}
+          </Select>
+        ) : null}
+        <Button size="sm" variant="ghost" onClick={createConversation}>
           新对话
         </Button>
       </div>
     );
-  }, [gateway, startingGateway, providerLabel, startGateway]);
+  }, [
+    gateway,
+    startingGateway,
+    providerLabel,
+    providerOptions,
+    modelOptions,
+    choice,
+    startGateway,
+    createConversation,
+  ]);
 
   useToolbarSlot({
     title: "对话",
@@ -129,7 +194,7 @@ function ChatPage() {
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border lg:flex">
         <div className="flex items-center justify-between px-3 py-2">
           <span className="text-xs font-medium text-muted-foreground">会话</span>
-          <Button size="sm" variant="ghost" onClick={() => void agentStore.createConversation()}>
+          <Button size="sm" variant="ghost" onClick={createConversation}>
             新建
           </Button>
         </div>

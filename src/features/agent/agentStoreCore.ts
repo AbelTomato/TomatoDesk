@@ -23,9 +23,15 @@ import type {
 /** 长会话只渲染最近 80 条，向上滚动再按需扩大窗口。 */
 export const MESSAGE_WINDOW = 80;
 
+/** 新会话的归属；两个都省略时由后端挑一个可用的 harness。 */
+export interface NewConversationChoice {
+  providerId?: string | null;
+  model?: string | null;
+}
+
 export interface AgentGateway {
   listConversations(): Promise<AgentConversationSummary[]>;
-  createConversation(): Promise<{ id: string }>;
+  createConversation(choice?: NewConversationChoice): Promise<{ id: string }>;
   messages(conversationId: string, limit: number): Promise<AgentMessage[]>;
   send(conversationId: string, text: string): Promise<AgentMessage>;
   cancel(conversationId: string): Promise<void>;
@@ -65,7 +71,7 @@ export interface AgentStore {
   getMessage(id: string): AgentMessageView | undefined;
   bootstrap(): Promise<void>;
   selectConversation(id: string): Promise<void>;
-  createConversation(): Promise<void>;
+  createConversation(choice?: NewConversationChoice): Promise<void>;
   reload(): Promise<void>;
   loadOlder(): Promise<void>;
   send(text: string): Promise<void>;
@@ -263,9 +269,9 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       }
     },
 
-    async createConversation() {
+    async createConversation(choice) {
       try {
-        const conversation = await gateway.createConversation();
+        const conversation = await gateway.createConversation(choice);
         await refreshConversations();
         await store.selectConversation(conversation.id);
       } catch (error) {

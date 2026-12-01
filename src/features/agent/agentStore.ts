@@ -16,7 +16,7 @@ import { createAgentStore, type AgentGateway } from "./agentStoreCore";
 
 const gateway: AgentGateway = {
   listConversations: () => listAgentConversations(),
-  createConversation: () => createAgentConversation(),
+  createConversation: (choice) => createAgentConversation(choice),
   messages: (conversationId, limit) => getAgentMessages(conversationId, limit),
   send: (conversationId, text) => sendAgentMessage(conversationId, text),
   cancel: (conversationId) => cancelAgentTurn(conversationId),
@@ -25,5 +25,11 @@ const gateway: AgentGateway = {
 
 export const agentStore = createAgentStore(gateway);
 
-export type { AgentMessageView, AgentState, AgentStore, AgentToolEntry } from "./agentStoreCore";
+export type {
+  AgentMessageView,
+  AgentState,
+  AgentStore,
+  AgentToolEntry,
+  NewConversationChoice,
+} from "./agentStoreCore";
 export { MESSAGE_WINDOW, hasUsableProvider } from "./agentStoreCore";
