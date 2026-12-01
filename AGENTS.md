@@ -14,6 +14,7 @@
 - `README.md`：项目背景与功能基本介绍。
 - `docs/development.md`：开发环境、常用命令、安装包构建、CI 与发布流程。涉及构建、发布或 Windows Cargo 时加载。
 - `docs/git-conventions.md`：分支、提交信息、提交前检查、版本标签、PR 和禁止事项。涉及 `commit`、`push`、`tag`、PR 时加载。
+- `docs/design/`：设计规范。`workstation-positioning.md` 是产品定位判据，`agent-integration.md` 是 v1.0.0 Agent 接入的产品与架构规范，`agent-acp-contract.md` 是交给 TomatoAgent 侧的契约。
 - `docs/execution-plans/`：实施计划，开始任务前查看相关计划恢复上下文。
 - `docs/development-logs/`：按日期归档的开发日志，查看最近记录恢复上下文。
 - `docs/releases/`：版本发布说明，正文由 Release workflow 直接发布。

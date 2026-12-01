@@ -32,6 +32,39 @@ pnpm tauri:dev
 
 - 邮件连接器联调可用 `src-tauri/tests/email_probe.rs`（默认 `#[ignore]`）：设置 `TOMATODESK_IMAP_HOST` / `TOMATODESK_IMAP_USER` / `TOMATODESK_IMAP_PASS` 后运行 `cargo test --manifest-path src-tauri/Cargo.toml probe_imap -- --ignored --nocapture`；不设账号时只验证 TLS 握手与服务器问候。包装脚本会吞掉裸 `--`，这条直接调 cargo。背景见 `docs/execution-plans/2026-11-26-inbox-email-connector.md`。
 
+## Agent 联调与假 harness
+
+M1 的 ACP 链路不依赖真实 harness：`src-tauri/src/bin/fake_acp_agent.rs` 是一个只吐协议帧的假 agent，由 `fixtures` feature 门控，**发布构建不带它**。
+
+```bash
+cd src-tauri
+# 单测 + 集成测试（帧编解码、请求路由、合帧、迁移、流式/取消/崩溃）
+cargo test --features fixtures
+# 只编假 agent，供 `pnpm tauri:dev` 里的对话页探测
+cargo build --features fixtures --bin fake-acp-agent
+```
+
+- 集成测试用 `env!("CARGO_BIN_EXE_fake-acp-agent")` 定位可执行文件，覆盖正常流式、取消、中途崩溃（`--crash-at`）、1MB stderr 压力、探测、重启恢复六个场景。
+- 手工联调时假 agent 与 `tomatodesk.exe` 同目录（调试构建产物），`probe_agent_providers` 会优先读环境变量 `TOMATODESK_FAKE_ACP`，其次找同目录的同名文件。
+- 假 agent 的开关都是参数优先、环境变量兜底：`--delay-ms`、`--crash-at`、`--stderr-bytes`，对应 `FAKE_ACP_DELAY_MS` / `FAKE_ACP_CRASH_AT` / `FAKE_ACP_STDERR_BYTES`。
+- 没有 harness 时应用照常可用：对话页显示引导态，采集、收件箱、待办不受影响。
+
+## Agent 出网：Router 探测与托管
+
+`src-tauri/src/infrastructure/agent/router/` 负责三件事：探测 8787 上是什么、把表单投影成 `router.toml`、按需拉起 Router。开发期注意：
+
+```bash
+cd src-tauri
+# 探测 + 托管 + --check 闸的集成测试（依赖真实 tomato-router，缺失则跳过）
+cargo test --features fixtures --test router_gateway
+```
+
+- 可执行文件查找顺序：`TOMATODESK_ROUTER_BIN` → 主程序同级目录（含 `resources/`）→ `PATH` → 调试构建下的同级仓库产物 `../Tomato-Router/target/release/`。所以本地开发不必设环境变量。
+- 探测端口默认 8787；开发时用 `TOMATODESK_ROUTER_PORT` 改到 18787，避免碰到 Codex Desktop 正在用的实例。
+- 探测与就绪轮询的 HTTP 客户端一律 `no_proxy()`：reqwest 默认读 `HTTP_PROXY`，本机装了代理工具时会把发往 127.0.0.1 的请求也丢给代理，表现为「网关活着但探测超时」。
+- 托管模式**不传** `--parent-pid`：托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop（规范 §5.2 / D19）。
+- 上游密钥只进子进程环境：`router.toml` 里写 `api_key_env` 的变量名，值在 Credential Manager（键名 `router-key:<provider id>`）。
+
 工程进度和验证记录见 `docs/execution-plans/` 与 `docs/development-logs/`。
 
 ## 历史链接回填脚本
