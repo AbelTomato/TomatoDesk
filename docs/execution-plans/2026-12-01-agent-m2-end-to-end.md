@@ -1,8 +1,8 @@
 # 实施计划：M2 · 端到端（Desk + Router）
 
-- 状态：进行中（M2.1 完成，M2.2 主体完成）
+- 状态：进行中（M2.1–M2.3 完成；M2.5 重放完成、端到端待 harness；M2.6 首版完成；M2.4 未动）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01 17:15
+- 最后更新：2026-12-01 17:50
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M2 展开）
 - 前置：M0 已完成（Router `0.2.0`，63 单测 + 16 集成）、M1 已完成（Desk 骨架，196 单测 + 7 集成）
 - 规范依据：`docs/design/agent-integration.md` §3.2、§4、§5.3–§5.7、§6、§8
@@ -147,42 +147,42 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 4. [x] `config.rs`：Desk 侧数据结构 → TOML 投影。字段只覆盖规范 §5.4 表单那三组（provider / 模型映射 / 路由链），`api_key_env` 只写变量名，值在 spawn 时注入。
 5. [x] `spawn.rs`：托管路径 = 生成 `router.toml` 到 `app_data/router/` → `tomato-router.exe --config <path> --listen 127.0.0.1:8787` → 轮询 `/healthz`（上限 10s）→ 失败则带出 stderr 尾部 5 行。**不传 `--parent-pid`**（见 §2.5）。
 6. [x] 退出时**不关停**托管实例（规范 §5.2）：`ManagedRouter` 不实现 Drop 里 kill，只有显式 `shutdown()` 才停。
-7. [ ] 附着路径：不 spawn、不改配置，只读 `/v1/models` 与 `/admin/status`；UI 标「使用外部网关实例」。**探测与 401 判定已完成，`/admin/status` 读取与模式标注未做。**
-8. [ ] 端口策略：优先 8787；被非 Router 占用时退随机端口，并在 UI 明示「Codex Desktop 需改配置才能共用」。**常量与 `TOMATODESK_ROUTER_PORT` 覆盖已完成，随机端口回退未做。**
+7. [x] 附着路径：不 spawn、不改配置，只读 `/v1/models` 与 `/admin/status`；UI 标「使用外部网关实例」。探测、401 判定与 `/admin/status`（`read_providers`）读取已完成，模式标注由 `GatewaySource` 带回界面。
+8. [x] 端口策略：优先 8787；被非 Router 占用时退随机端口，并在 UI 明示「Codex Desktop 需改配置才能共用」。常量、`TOMATODESK_ROUTER_PORT` 覆盖与 `free_port()` 回退均已完成。
 
 **这一阶段的独立验收**：Desk 启动后能列出 3 个模型；杀掉 Desk 进程后 Router 仍在；再启动 Desk 走附着而不是重复 spawn。
 
 ### M2.3 · MCP 数据面最小集（stdio）
 
-9. [ ] `src-tauri/src/bin/mcp_stdio.rs`（`tomatodesk --mcp-stdio` 子命令，同 crate，只读 `rusqlite` 连接）：实现 MCP 的 `initialize` / `tools/list` / `tools/call`，JSONL over stdio。
-10. [ ] 两个工具：`workstation_overview`（计数 + 最近活动 + 同步健康）、`search_workstation`（复用现有 FTS5 检索）。
-11. [ ] 字段白名单先做最小版（不出凭据、不出 `payload_json` 原文）+ 单次响应硬截断 8KB 带 `truncated`。完整白名单与按域开关留 M3。
-12. [ ] `session/new` 的 `mcpServers` 注入：`{name:"tomatodesk", command:<exe 绝对路径>, args:["--mcp-stdio"], env:{...}}`。`env` 里带一个会话级随机串，用于把「哪个会话在读数据」记进日志。
+9. [x] `src-tauri/src/main.rs` 在 Tauri 初始化前拦 `--mcp-stdio`，转发到 `infrastructure/agent/mcp` 的 `run_stdio()`；实现 `initialize` / `tools/list` / `tools/call` / `ping`，JSONL over stdio，日志只走 stderr。
+10. [x] 两个工具：`workstation_overview`（计数 + 最近 5 条随记 + 最近 3 次同步）、`search_workstation`（随记走 FTS5，待办与收件箱走 LIKE）。
+11. [x] 字段白名单逐字段列出（不出 `body`、不出 `payload_json`）；单次响应 8KB 硬截断带 `truncated`。完整白名单与按域开关留 M3。
+12. [x] `session/new` 的 `mcpServers` 注入：`{name:"tomatodesk", command:<exe 绝对路径>, args:["--mcp-stdio"], env:{TOMATODESK_DB_PATH}}`。**未加**会话级随机串（原本想用来把会话写进日志，但工具侧没有日志出口，加了也读不到，等 M3 需要时再加）。
 
 **独立验收**：`echo '{"jsonrpc":"2.0","id":1,"method":"tools/call",...}' | tomatodesk.exe --mcp-stdio` 能拿到真实条目与 id，不需要任何 harness。
 
 ### M2.4 · OpenCode 描述符与配置投影
 
-13. [ ] 装 OpenCode（`npm i -g opencode-ai` 或官方安装脚本），确认 `opencode acp` 能起。
+13. [ ] 装 OpenCode（`npm i -g opencode-ai` 或官方安装脚本），确认 `opencode acp` 能起。**本机尚未安装，这一条没做。**
 14. [ ] 描述符：`kind=acp`、`command="opencode"`、`args=["acp"]`、`cwd`=空沙箱、`endpoint=chat`、`mcp_injection=acp`、`readonly=true`。
 15. [ ] 投影 `OPENCODE_CONFIG`：`providers.tomatodesk`（`settings.baseURL` 指向 `http://127.0.0.1:8787/v1`、`env:["TOMATODESK_LLM_KEY"]`）+ 顶层 `model` + `policies` deny 编辑与 shell。生成文件必须**自包含**（`OPENCODE_CONFIG` 可能是整体替换，见 §5 spike）。
-16. [ ] 会话入参改造（§2.2）：`create_conversation(provider_id, model)`；前端加后端与模型两个选择器（模型来自 `/v1/models`）。
-17. [ ] 补 `session/prompt` 首块 45s / 块间 90s 超时（§2.3）。
-18. [ ] spike 结论落地：`session/request_permission` 是否挡 MCP 工具（§2.4）；`OPENCODE_CONFIG` 替换还是合并；`opencode acp` 是否连用户级共享后台服务。
+16. [x] 会话入参改造（§2.2）：`create_conversation(provider_id, model)`；未指定时按「探测通过优先」挑一个启用的 harness；前端加后端与模型两个选择器（模型来自 `/v1/models`）。
+17. [x] 补 `session/prompt` 首块 45s / 块间 90s 超时（§2.3）：用 `watch` 版本号做看门狗，任何 `session/update` 都算「还活着」；超时先发 `cancel` 而不是杀进程，文案区分「没开始」与「卡住」。
+18. [ ] spike 结论落地：`session/request_permission` 已按 §2.4 放行只读工具（`workstation_overview` / `search_workstation` + ACP `kind=read`，只给 `allow_once`），**真实 harness 是否真会问仍需 OpenCode 复验**；`OPENCODE_CONFIG` 替换还是合并、`opencode acp` 是否连共享后台服务，随 13–15 一起做。
 
 **独立验收**：不注入 MCP，先让 OpenCode 正常出字（证明 Router + 投影 + 模型选择都对），再注入 MCP 看工具是否出现。
 
 ### M2.5 · 合体与多轮语义
 
-19. [ ] 端到端跑通：提问「我最近收了什么」→ 工具时间线出现 `search_workstation` → 回答带真实条目与 id。
-20. [ ] **会话重放**（规范 §3.1 坑 2 / D15）：`loadSession` 为 false，Desk 重开会话时把最近 6 轮拼进首条 prompt。M1 没做，M2 之后重启 Desk 续聊会失忆，这条不补的话「多轮」只是假象。
-21. [ ] 三条负向用例：杀掉 harness 进程 / 关掉 Router / 把上游密钥改错。三条都要给可读错误，且不影响采集、收件箱、待办、GitHub 同步。
+19. [ ] 端到端跑通：提问「我最近收了什么」→ 工具时间线出现 `search_workstation` → 回答带真实条目与 id。**阻塞于 M2.4（没有真实 harness 可跑）。**
+20. [x] **会话重放**（规范 §3.1 坑 2 / D15）：`loadSession` 为 false，Desk 重开会话时把最近 6 轮拼进首条 prompt；单条裁剪 1500 字、总量 6000 字，超预算从最早一轮丢。只在**新起的 harness 进程**上重放，进程内续聊不重复塞。
+21. [ ] 三条负向用例：杀掉 harness 进程 / 关掉 Router / 把上游密钥改错。「杀 harness」已有集成测试（`crash_marks_message_failed`）与「静默卡死」两条；Router 关闭与错密钥要等端到端链路。
 
 ### M2.6 · 表单与保存闸
 
-22. [ ] 设置页「Agent」一节：provider 三组表单（含密钥录入走 Credential Manager）、模型映射增删行、路由链上下排序。
-23. [ ] 保存闸：生成临时 TOML → `tomato-router.exe --config <tmp> --check --structure-only --check-json` → 通过才落盘 → 无活跃流时 `POST /admin/reload`；任一步失败回滚文件并原样展示 `errors[].message`。
-24. [ ] 逃生口：「打开原始文件」；检测到文件被外部修改就切只读展示，不覆盖。
+22. [x] 设置页「Agent」一节：provider 表单（id / 显示名 / 上游地址 / 协议 / 密钥环境变量名）、模型映射增删行、路由链上下排序与增删；密钥单独动作写 Credential Manager，输入框留空即删除。
+23. [x] 保存闸：生成临时 TOML → `tomato-router.exe --config <tmp> --check --structure-only --check-json` → 通过才落盘 → 有可用实例时 `POST /admin/reload`；校验失败保留原文件并逐条展示 Router 的 `code：message`。
+24. [x] 逃生口：「打开配置文件」（不存在时打开所在目录）；内容指纹对不上、或文件已不是合法 TOML 时拒绝写入并切只读展示。
 
 ### M2.7 · 收口
 
@@ -196,7 +196,7 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 | S1 | `opencode acp` 是否吃 `session/new` 的 `mcpServers` | 不吃就得标 `mcp_injection=config`，两边都配会重复出现工具 | 起会话后让 Agent 列工具，看有没有 `search_workstation` |
 | S2 | `OPENCODE_CONFIG` 是替换还是合并 | 替换则生成文件必须自包含 | 只在生成文件里配一个 provider，看用户级配置是否还在 |
 | S3 | `opencode acp` 是否连用户级共享后台服务 | 会的话会话与 TUI 混在一起 | 开两个 `opencode acp`，看是否互相干扰 |
-| S4 | `session/request_permission` 拒绝是否挡掉 MCP 工具调用 | 挡掉则要按 §2.4 放行只读工具 | 让 Agent 调一次工具，看是否卡在等待批准 |
+| S4 | `session/request_permission` 拒绝是否挡掉 MCP 工具调用 | 挡掉则要按 §2.4 放行只读工具 | 已按 §2.4 实现放行（只读工具 + `kind=read`，仅 `allow_once`，边界写在 `process.rs` 注释里）；**真实 harness 是否真会发这个请求仍需 OpenCode 复验**（S1–S3 同样待 13–15） |
 
 ## 6. 涉及文件与模块
 
@@ -293,8 +293,29 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 2. **`spawn` 的 `parent_pid` 改成 `Option<u32>`**，默认 `None`（理由见 §2.5）。
 3. **新增 `toml = "0.8"` 依赖**（已在锁文件里，无新增下载）。手写 TOML 拼接在字符串转义上必然出错，不值得省这一个 crate。
 
+### 2026-12-01 17:50 · M2.5 会话重放 + M2.6 表单与保存闸
+
+| 模块 | 文件 | 说明 |
+| ---- | ---- | ---- |
+| 会话重放 | `application/agent/session.rs` | `send` 先取历史再写新消息；`run_turn` 在「新起的 harness 进程」上把最近 6 轮拼进首条 prompt。单条裁剪 1500 字、总量 6000 字，超预算从最早一轮丢；只重放 `Complete` / `Interrupted`，失败与空正文跳过。用 `replay_pending: AtomicBool` 保证一个进程只重放一次。 |
+| 并发修复 | 同上（事件泵） | 事件泵退出时原本按 `conversation_id` 无条件删表项；旧进程退出晚于新会话建立时会把新会话一起清掉（表现为「每发一条都冷启动」）。改成 `Arc::ptr_eq` 只删自己。 |
+| 配置服务 | `application/agent/router_config.rs` | `view` / `save`：内容指纹防覆盖、坏 TOML 只读展示、临时文件 + `--check` 才落盘、密钥走 Credential Manager（空值=删除）。 |
+| 命令 | `commands/agent.rs`、`commands/dto.rs`、`lib.rs` | `get_agent_router_config` / `save_agent_router_config` / `save_agent_router_key`；保存成功后由 `GatewayRuntime::reload()` 调 `POST /admin/reload`（无实例时跳过）。 |
+| 前端 | `features/settings/AgentSection.tsx`、`lib/api.ts`、`SettingsPage.tsx` | provider 表单（id / 显示名 / 地址 / 协议 / 密钥变量名）、模型映射增删行、路由链上下排序、密钥录入、保存结果与 Router 原文错误、「打开配置文件」逃生口。 |
+| 工具链 | `bin/fake_acp_agent.rs` | 修 clippy `collapsible_if`（Rust 1.99 的 let-chain）。 |
+
+#### 验证结果
+
+| 项 | 命令 | 结果 |
+| -- | ---- | ---- |
+| 后端单测 | `cargo test --features fixtures --lib` | 273 passed（重放 6 条、配置服务 7 条为本轮新增） |
+| 集成 | `cargo test --features fixtures` | `agent_stream` 11（新增 2 条重放）、`router_gateway` 5、DTO 16、邮件 1（1 ignored）全绿 |
+| 静态检查 | `cargo clippy --features fixtures --all-targets -- -D warnings` | 无警告 |
+| 前端 | `pnpm lint` / `tsc --noEmit` / `test`（87）/ `build` / `format:check` | 全绿 |
+
 ## 11. 进度记录
 
 - 2026-12-01 16:50：计划创建。M2.1（F3 回执）已完成并写入 §1，含一处 Router 契约缺口（附着模式无法得知 `require_auth`）。§2 列出四处与跨仓计划不一致、需先定的问题，其中 §2.1 的传输方案（stdio 优先）需确认后才改规范。
 - 2026-12-01 17:00：传输方案确认，规范 §6.1 改为 stdio 单一路径，并同步 §5.5 / §6.4 / §11 / 决策记录（D18）；跨仓计划的 M2 第 14 条与 M5 打包条目同步。
+- 2026-12-01 17:50：M2.5 会话重放落地（含一条事件泵并发修复），M2.6 首版表单与保存闸落地；M2.2 附着模式与随机端口补齐，M2.3 全量勾选。剩余阻塞：OpenCode 未安装 + 网关还没有真实 provider 配置，端到端（M2.5 第 19 条）与 S1–S3 无法验证。
 - 2026-12-01 17:15：M2.2 主体落地（探测 / 投影 / 拉起 / 校验闸 / 命令 / 前端徽标），5 条 Router 集成测试跑真进程验证。发现规范 §5.2 与 §5.3 关于 `--parent-pid` 的矛盾，按 §5.3 处理并改规范（D19）。剩余：附着模式的 `/admin/status` 读取与模式标注、随机端口回退、启动时托管决策，以及 M2.3 起的 MCP 数据面。
