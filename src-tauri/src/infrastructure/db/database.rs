@@ -350,6 +350,18 @@ impl Database {
         self.connection.lock().map_err(|_| DbError::LockPoisoned)
     }
 
+    /// 只读查询入口，给数据面（MCP 工具）用。
+    ///
+    /// 数据面的每个工具都要自己列字段白名单，用仓储会逼着每个工具都长一套
+    /// 只有它自己用的 API；但把连接直接暴露给上层又会绕开事务与迁移约束。
+    /// 折中：只给读，调用方拿到的是 `&Connection`，写操作需要 `&mut` 拿不到。
+    pub fn read<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.with_connection(operation)
+    }
+
     pub(super) fn with_connection<T>(
         &self,
         operation: impl FnOnce(&Connection) -> DbResult<T>,

@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc};
 
 use crate::{
@@ -109,6 +109,8 @@ pub struct AgentRuntime {
     sessions: Mutex<HashMap<String, Arc<AgentSession>>>,
     /// 沙箱根目录；每个 harness 一个子目录，绝不指向仓库。
     sandbox_root: PathBuf,
+    /// 数据面要读的数据库文件。`None` 表示不注入 MCP（集成测试与旧路径）。
+    mcp_database: Option<PathBuf>,
     client_version: &'static str,
 }
 
@@ -119,8 +121,18 @@ impl AgentRuntime {
             hub,
             sessions: Mutex::new(HashMap::new()),
             sandbox_root,
+            mcp_database: None,
             client_version: env!("CARGO_PKG_VERSION"),
         }
+    }
+
+    /// 打开数据面：`session/new` 会带上 MCP server，Agent 因此能读工作站数据。
+    ///
+    /// 不注入时（测试、或将来 `agent.enabled=false`）Agent 只能聊天，
+    /// 这与「没有写操作」一样是可接受的降级。
+    pub fn with_mcp_database(mut self, path: impl Into<PathBuf>) -> Self {
+        self.mcp_database = Some(path.into());
+        self
     }
 
     /// 启动时把残留的 `streaming` 改成 `interrupted`。
@@ -327,6 +339,20 @@ impl AgentRuntime {
         self.sandbox_root.join(provider_id)
     }
 
+    /// `session/new` 的 `mcpServers`。stdio 单一路径（规范 §6.1 / D18）。
+    ///
+    /// 没有数据库路径或取不到自身可执行文件时返回空：宁可不给工具，
+    /// 也不给一个必然启动失败的入口——后者会让 `session/new` 直接超时。
+    fn mcp_servers(&self) -> Vec<Value> {
+        let Some(database) = self.mcp_database.as_deref() else {
+            return Vec::new();
+        };
+        let Ok(executable) = std::env::current_exe() else {
+            return Vec::new();
+        };
+        vec![mcp_server_entry(&executable, database)]
+    }
+
     async fn ensure_session(
         self: &Arc<Self>,
         conversation_id: &str,
@@ -370,21 +396,15 @@ impl AgentRuntime {
                 return Err(error.into());
             }
         };
-        let session_id = match acp::new_session(
-            &client,
-            &sandbox.to_string_lossy(),
-            // M1 不注入 MCP；M2 在这里填数据面。
-            Vec::new(),
-        )
-        .await
-        {
-            Ok(session_id) => session_id,
-            Err(error) => {
-                spawned.process.kill();
-                self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
-                return Err(error.into());
-            }
-        };
+        let session_id =
+            match acp::new_session(&client, &sandbox.to_string_lossy(), self.mcp_servers()).await {
+                Ok(session_id) => session_id,
+                Err(error) => {
+                    spawned.process.kill();
+                    self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
+                    return Err(error.into());
+                }
+            };
 
         let _ = self
             .database
@@ -683,6 +703,19 @@ impl AgentRuntime {
     }
 }
 
+/// 构造 `session/new` 里的一条 MCP server 描述。
+///
+/// 三条都按 ACP 的 stdio 形状写：`command` 必须是绝对路径（harness 的 cwd 是空沙箱，
+/// 相对路径找不到），`env` 只带数据库路径——密钥与令牌与数据面无关。
+fn mcp_server_entry(executable: &Path, database: &Path) -> Value {
+    json!({
+        "name": "tomatodesk",
+        "command": executable.to_string_lossy(),
+        "args": ["--mcp-stdio"],
+        "env": { "TOMATODESK_DB_PATH": database.to_string_lossy() },
+    })
+}
+
 /// 命令是否可能被找到：绝对路径看文件，裸命令名扫 PATH。
 ///
 /// 这里只做「能不能找到」的粗判，真正的可用性靠 spawn + 握手验证。
@@ -727,5 +760,24 @@ mod tests {
         // `cargo` 一定在 PATH 上（测试就是它跑起来的），用一个不存在的名字做反例。
         assert!(executable_exists("cargo"));
         assert!(!executable_exists("tomatodesk-nonexistent-binary"));
+    }
+
+    /// 数据面注入的形状是 F4 冻结物：字段名写错，harness 就静默拿不到工具。
+    #[test]
+    fn mcp_entry_uses_stdio_shape() {
+        let entry = mcp_server_entry(
+            Path::new("C:/Apps/TomatoDesk/tomatodesk.exe"),
+            Path::new("C:/Data/tomatodesk.sqlite3"),
+        );
+        assert_eq!(entry["name"], "tomatodesk");
+        assert_eq!(entry["command"], "C:/Apps/TomatoDesk/tomatodesk.exe");
+        assert_eq!(entry["args"][0], "--mcp-stdio");
+        assert_eq!(
+            entry["env"]["TOMATODESK_DB_PATH"],
+            "C:/Data/tomatodesk.sqlite3"
+        );
+        // 不能带 HTTP 形状的字段：两种形状混写会让 harness 解析失败。
+        assert!(entry.get("type").is_none());
+        assert!(entry.get("url").is_none());
     }
 }
