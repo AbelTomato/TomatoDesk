@@ -3,12 +3,8 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::{
-    application::agent::{AgentRuntime, MESSAGE_WINDOW},
+    application::agent::{AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW},
     domain::agent::{Conversation, ConversationSummary, Message, Provider},
-    infrastructure::{
-        agent::router::{self, RouterStatus},
-        secrets,
-    },
 };
 
 use super::{
@@ -120,25 +116,41 @@ pub async fn probe_agent_providers(
     probe_agent_providers_in(&runtime).await
 }
 
-/// 网关端口：默认 8787（写死在 Codex Desktop 的 `config.toml` 里，不能随便换），
-/// 开发与联调时用 `TOMATODESK_ROUTER_PORT` 覆盖，避免碰到 Desktop 正在用的实例。
-fn router_port() -> u16 {
-    std::env::var("TOMATODESK_ROUTER_PORT")
-        .ok()
-        .and_then(|value| value.trim().parse::<u16>().ok())
-        .unwrap_or(router::DEFAULT_PORT)
-}
-
-/// 探测网关。只读：不拉起进程、不改配置。
-///
-/// 令牌读不出来（凭据存储异常）时不报错，降级成「没有令牌」——探测本身仍有价值，
-/// 用户至少能看到网关是不是活着。
-pub(super) async fn get_agent_router_status_in() -> CommandResult<RouterStatus> {
-    let token = secrets::get_router_token().ok().flatten();
-    Ok(router::probe(router_port(), token.as_deref()).await)
+/// 只读探测网关：不拉起进程、不改配置。
+pub(super) async fn get_agent_router_status_in(
+    gateway: &GatewayRuntime,
+) -> CommandResult<GatewayReport> {
+    Ok(gateway.status().await)
 }
 
 #[tauri::command]
-pub async fn get_agent_router_status() -> CommandResult<RouterStatus> {
-    get_agent_router_status_in().await
+pub async fn get_agent_router_status(
+    gateway: State<'_, Arc<GatewayRuntime>>,
+) -> CommandResult<GatewayReport> {
+    let gateway = Arc::clone(gateway.inner());
+    get_agent_router_status_in(&gateway).await
+}
+
+/// 保证有一个可用的网关：能用就附着，不能用且已配置就拉起。
+///
+/// 这是「启动网关」按钮背后的动作，应用启动时也会静默跑一次。
+pub(super) async fn ensure_agent_gateway_in(
+    gateway: &GatewayRuntime,
+) -> CommandResult<GatewayReport> {
+    Ok(gateway.ensure().await)
+}
+
+#[tauri::command]
+pub async fn ensure_agent_gateway(
+    gateway: State<'_, Arc<GatewayRuntime>>,
+) -> CommandResult<GatewayReport> {
+    let gateway = Arc::clone(gateway.inner());
+    ensure_agent_gateway_in(&gateway).await
+}
+
+/// 停掉 Desk 自己拉起的网关。用户手动起的实例不受影响。
+#[tauri::command]
+pub async fn stop_agent_gateway(gateway: State<'_, Arc<GatewayRuntime>>) -> CommandResult<bool> {
+    let gateway = Arc::clone(gateway.inner());
+    Ok(gateway.stop().await)
 }

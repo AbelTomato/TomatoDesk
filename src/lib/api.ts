@@ -1227,7 +1227,38 @@ export interface AgentRouterStatus {
   detail: string | null;
 }
 
+/** 这个实例是谁的：Desk 拉起的、端口上本来就有的、还是没有。 */
+export type AgentGatewaySource = "managed" | "attached" | "none";
+
+export interface AgentProviderHealth {
+  id: string;
+  wireApi: string;
+  /** `closed` / `open` / `half_open` */
+  breaker: string;
+  inflight: number;
+  queueDepth: number;
+  lastError: string | null;
+}
+
+export interface AgentGatewayReport {
+  status: AgentRouterStatus;
+  source: AgentGatewaySource;
+  providers: AgentProviderHealth[];
+  /** 退到了非 8787 端口：Codex Desktop 需要改配置才能共用。 */
+  desktopNeedsConfig: boolean;
+}
+
 /** 只读探测：不拉起进程、不改配置。 */
-export function getAgentRouterStatus(): Promise<AgentRouterStatus> {
+export function getAgentRouterStatus(): Promise<AgentGatewayReport> {
   return call("get_agent_router_status");
+}
+
+/** 保证有一个可用网关：能用就附着，不能用且已配置就拉起。 */
+export function ensureAgentGateway(): Promise<AgentGatewayReport> {
+  return call("ensure_agent_gateway");
+}
+
+/** 停掉 Desk 自己拉起的网关；用户手动起的实例不受影响。 */
+export function stopAgentGateway(): Promise<boolean> {
+  return call("stop_agent_gateway");
 }

@@ -223,6 +223,74 @@ pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
     status
 }
 
+/// `/admin/status` 里 Desk 会展示的部分。
+///
+/// 只取「是不是健康」用得上的字段：`auth.detail` 可能带密钥变量的说明，
+/// `base_url` 属于用户配置，都不往界面搬。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHealth {
+    pub id: String,
+    pub wire_api: String,
+    /// `closed` / `open` / `half_open`
+    pub breaker: String,
+    pub inflight: u64,
+    pub queue_depth: u64,
+    pub last_error: Option<String>,
+}
+
+/// 读 `/admin/status`。附着模式下这是 Desk 唯一能看到「上游现在什么状态」的窗口。
+///
+/// 失败一律返回空列表：状态页缺一块，比让整个探测失败好。
+pub async fn read_providers(port: u16, token: Option<&str>) -> Vec<ProviderHealth> {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .no_proxy()
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut request = client.get(format!("http://127.0.0.1:{port}/admin/status"));
+    if let Some(token) = token.filter(|value| !value.trim().is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    let Ok(response) = request.send().await else {
+        return Vec::new();
+    };
+    let Ok(body) = response.json::<Value>().await else {
+        return Vec::new();
+    };
+    body.get("providers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(ProviderHealth {
+                        id: item.get("id")?.as_str()?.to_owned(),
+                        wire_api: item
+                            .get("wire_api")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_owned(),
+                        breaker: item
+                            .get("breaker")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_owned(),
+                        inflight: item.get("inflight").and_then(Value::as_u64).unwrap_or(0),
+                        queue_depth: item.get("queue_depth").and_then(Value::as_u64).unwrap_or(0),
+                        last_error: item
+                            .get("last_error")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

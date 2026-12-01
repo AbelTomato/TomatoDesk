@@ -128,6 +128,13 @@ impl RouterConfig {
         }
     }
 
+    /// 读回已经落盘的配置。读不到或解析失败都返回 `Err`——托管时不能靠猜。
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+        toml::from_str(&text).map_err(|error| format!("解析 {} 失败：{error}", path.display()))
+    }
+
     /// 序列化成 `router.toml`。`toml` 会把 `providers` / `routes` 输出成
     /// `[[providers]]` / `[[routes]]`，与 Router 的配置模型一致。
     pub fn to_toml(&self) -> Result<String, String> {

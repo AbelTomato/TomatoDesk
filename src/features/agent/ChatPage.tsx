@@ -5,17 +5,17 @@
  * 留到 v1.1。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, Row } from "../../components/ui";
-import { getAgentRouterStatus, type AgentRouterStatus } from "../../lib/api";
+import { ensureAgentGateway, getAgentRouterStatus, type AgentGatewayReport } from "../../lib/api";
 import { formatRelative } from "../../lib/format";
 import { agentStore, hasUsableProvider, MESSAGE_WINDOW } from "./agentStore";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
-import { describeRouter } from "./routerStatus";
+import { describeProviders, describeRouter } from "./routerStatus";
 import { useAgentState } from "./useAgentStore";
 import { useAgentStream } from "./useAgentStream";
 
@@ -26,7 +26,8 @@ function ChatPage() {
   useAgentStream();
   const state = useAgentState();
   const [probing, setProbing] = useState(false);
-  const [gateway, setGateway] = useState<AgentRouterStatus | null>(null);
+  const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
+  const [startingGateway, setStartingGateway] = useState(false);
 
   useEffect(() => {
     if (bootstrapped) return;
@@ -39,13 +40,28 @@ function ChatPage() {
   useEffect(() => {
     let alive = true;
     void getAgentRouterStatus()
-      .then((status) => {
-        if (alive) setGateway(status);
+      .then((report) => {
+        if (alive) setGateway(report);
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
+  }, []);
+
+  /**
+   * 用户点「启动网关」：托管模式下由 Desk 拉起 Router。
+   * 失败不弹错——后端已经把原因写进 `detail`，再只读探测一次就能拿到最新结论。
+   */
+  const startGateway = useCallback(async () => {
+    setStartingGateway(true);
+    try {
+      setGateway(await ensureAgentGateway());
+    } catch {
+      setGateway(await getAgentRouterStatus().catch(() => null));
+    } finally {
+      setStartingGateway(false);
+    }
   }, []);
 
   const usable = hasUsableProvider(state.providers);
@@ -62,11 +78,27 @@ function ChatPage() {
 
   const actions = useMemo(() => {
     const badge = gateway ? describeRouter(gateway) : null;
+    const providers = gateway ? describeProviders(gateway) : null;
     return (
       <div className="flex items-center gap-2">
         {badge ? (
           <Badge tone={badge.tone} title={badge.hint}>
             {badge.label}
+          </Badge>
+        ) : null}
+        {badge?.action === "start" ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={startingGateway}
+            onClick={() => void startGateway()}
+          >
+            {startingGateway ? "启动中" : "启动网关"}
+          </Button>
+        ) : null}
+        {providers ? (
+          <Badge tone={providers.tone} title={providers.hint}>
+            {providers.label}
           </Badge>
         ) : null}
         <Badge tone="outline">{providerLabel}</Badge>
@@ -75,7 +107,7 @@ function ChatPage() {
         </Button>
       </div>
     );
-  }, [gateway, providerLabel]);
+  }, [gateway, startingGateway, providerLabel, startGateway]);
 
   useToolbarSlot({
     title: "对话",

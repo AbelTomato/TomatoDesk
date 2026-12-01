@@ -10,6 +10,15 @@ use std::sync::Arc;
 
 use tauri::Manager;
 
+/// 网关端口：默认 8787（写死在 Codex Desktop 的 `config.toml` 里，不能随便换），
+/// 开发与联调时用 `TOMATODESK_ROUTER_PORT` 覆盖，避免碰到 Desktop 正在用的实例。
+fn router_port() -> u16 {
+    std::env::var("TOMATODESK_ROUTER_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .unwrap_or(infrastructure::agent::router::DEFAULT_PORT)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -116,11 +125,14 @@ pub fn run() {
             commands::send_agent_message,
             commands::cancel_agent_turn,
             commands::probe_agent_providers,
-            commands::get_agent_router_status
+            commands::get_agent_router_status,
+            commands::ensure_agent_gateway,
+            commands::stop_agent_gateway
         ])
         .setup(|app| {
             let database_path = app.path().app_data_dir()?.join("tomatodesk.sqlite3");
-            let database = infrastructure::db::Database::open(database_path)?;
+            // 借用而不是移动：数据面还要用同一个路径（`session/new` 的 env）。
+            let database = infrastructure::db::Database::open(&database_path)?;
             app.manage(database.clone());
 
             // Agent 运行时：合帧任务在后台跑，会话表随应用生命周期存在。
@@ -129,11 +141,11 @@ pub fn run() {
             let sink = Arc::new(application::agent::TauriSink::new(app.handle().clone()));
             let hub = application::agent::StreamHub::start(sink);
             let sandbox_root = app.path().app_data_dir()?.join("agent-sandbox");
-            let agent = Arc::new(application::agent::AgentRuntime::new(
-                database.clone(),
-                hub,
-                sandbox_root,
-            ));
+            let agent = Arc::new(
+                application::agent::AgentRuntime::new(database.clone(), hub, sandbox_root)
+                    // 数据面：`session/new` 带 `tomatodesk --mcp-stdio`，只读连接同一个库。
+                    .with_mcp_database(database_path),
+            );
             if let Err(error) = agent.seed_default_provider() {
                 eprintln!("agent: 写入默认 harness 描述符失败：{error}");
             }
@@ -141,6 +153,31 @@ pub fn run() {
                 eprintln!("agent: 修复中断消息失败：{error}");
             }
             app.manage(agent);
+
+            // 网关：优先 8787（写死在 Codex Desktop 的配置里），开发时用环境变量改到
+            // 18787，免得碰到 Desktop 正在用的实例。配置真源是 app_data 下的 router.toml。
+            let app_data = app.path().app_data_dir()?;
+            let gateway = Arc::new(application::agent::GatewayRuntime::new(
+                router_port(),
+                app_data.join("router").join("router.toml"),
+                infrastructure::secrets::get_router_token().ok().flatten(),
+            ));
+            // 启动时判定一次托管/附着。失败只记日志：没有网关时工作站其他功能照常。
+            let boot = Arc::clone(&gateway);
+            tauri::async_runtime::spawn(async move {
+                let report = boot.ensure().await;
+                eprintln!(
+                    "agent: 网关 {}（{:?}，端口 {}）{}",
+                    match report.status.mode {
+                        infrastructure::agent::router::RouterMode::Ready => "已就绪",
+                        _ => "不可用",
+                    },
+                    report.source,
+                    report.status.port,
+                    report.status.detail.unwrap_or_default()
+                );
+            });
+            app.manage(gateway);
 
             application::github::start_scheduler(database.clone(), app.handle().clone());
             application::inbox::github::start_poller(database.clone(), app.handle().clone());
