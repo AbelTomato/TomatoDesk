@@ -1,3 +1,6 @@
+mod agent_conversation;
+mod agent_message;
+mod agent_provider;
 mod capture;
 mod github_release;
 mod github_repo;
@@ -10,6 +13,9 @@ mod sync_run;
 mod tag;
 mod task;
 
+pub use agent_conversation::AgentConversationRepository;
+pub use agent_message::AgentMessageRepository;
+pub use agent_provider::AgentProviderRepository;
 pub use capture::CaptureRepository;
 pub use github_release::GithubReleaseRepository;
 pub use github_repo::GithubRepoRepository;

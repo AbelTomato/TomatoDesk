@@ -9,6 +9,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction};
 
 use super::{
+    AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
     CaptureRepository, DbError, DbResult, GithubReleaseRepository, GithubRepoRepository,
     GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository, InboxRuleRepository,
     InboxSourceRepository, SyncRunRepository, TagRepository, TaskRepository,
@@ -87,6 +88,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 11,
         name: "capture_tags_index",
         sql: include_str!("../../../migrations/0011_capture_tags_index.sql"),
+        message: None,
+    },
+    Migration {
+        version: 12,
+        name: "agent",
+        sql: include_str!("../../../migrations/0012_agent.sql"),
         message: None,
     },
 ];
@@ -325,6 +332,18 @@ impl Database {
 
     pub fn inbox_rules(&self) -> InboxRuleRepository {
         InboxRuleRepository::new(self.clone())
+    }
+
+    pub fn agent_providers(&self) -> AgentProviderRepository {
+        AgentProviderRepository::new(self.clone())
+    }
+
+    pub fn agent_conversations(&self) -> AgentConversationRepository {
+        AgentConversationRepository::new(self.clone())
+    }
+
+    pub fn agent_messages(&self) -> AgentMessageRepository {
+        AgentMessageRepository::new(self.clone())
     }
 
     pub(super) fn connection(&self) -> DbResult<MutexGuard<'_, Connection>> {

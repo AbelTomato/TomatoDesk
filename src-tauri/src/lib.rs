@@ -1,8 +1,12 @@
-mod application;
+// 集成测试要驱动会话生命周期（假 agent → 流式 → 取消 / 崩溃），
+// 因此应用层对外可见；外部消费者只有本仓的测试。
+pub mod application;
 mod commands;
 pub mod domain;
 pub mod infrastructure;
 mod platform;
+
+use std::sync::Arc;
 
 use tauri::Manager;
 
@@ -105,12 +109,39 @@ pub fn run() {
             commands::delete_inbox_rule,
             commands::preview_inbox_rule,
             commands::export_captures_json,
-            commands::export_captures_markdown
+            commands::export_captures_markdown,
+            commands::list_agent_conversations,
+            commands::create_agent_conversation,
+            commands::get_agent_messages,
+            commands::send_agent_message,
+            commands::cancel_agent_turn,
+            commands::probe_agent_providers,
+            commands::get_agent_router_status
         ])
         .setup(|app| {
             let database_path = app.path().app_data_dir()?.join("tomatodesk.sqlite3");
             let database = infrastructure::db::Database::open(database_path)?;
             app.manage(database.clone());
+
+            // Agent 运行时：合帧任务在后台跑，会话表随应用生命周期存在。
+            // 启动时先补描述符，再把上次残留的 streaming 收成 interrupted——
+            // 不做这一步，界面上会留一条永远转圈的消息。
+            let sink = Arc::new(application::agent::TauriSink::new(app.handle().clone()));
+            let hub = application::agent::StreamHub::start(sink);
+            let sandbox_root = app.path().app_data_dir()?.join("agent-sandbox");
+            let agent = Arc::new(application::agent::AgentRuntime::new(
+                database.clone(),
+                hub,
+                sandbox_root,
+            ));
+            if let Err(error) = agent.seed_default_provider() {
+                eprintln!("agent: 写入默认 harness 描述符失败：{error}");
+            }
+            if let Err(error) = agent.recover_interrupted() {
+                eprintln!("agent: 修复中断消息失败：{error}");
+            }
+            app.manage(agent);
+
             application::github::start_scheduler(database.clone(), app.handle().clone());
             application::inbox::github::start_poller(database.clone(), app.handle().clone());
             application::inbox::email::start_poller(database.clone(), app.handle().clone());

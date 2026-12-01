@@ -9,6 +9,15 @@ default-run = "tomatodesk"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+# 假 ACP agent 只用于开发与集成测试，发布构建不带这个 feature，可执行文件因此不进安装包。
+fixtures = []
+
+[[bin]]
+name = "fake-acp-agent"
+path = "src/bin/fake_acp_agent.rs"
+required-features = ["fixtures"]
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -31,9 +40,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 scraper = "0.24"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 keyring = { version = "3", features = ["windows-native"] }
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+# `process` 与 `io-util` 是 ACP client 起子进程、读写管道的前提；`macros` 供 `#[tokio::test]` 使用。
+tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `router.toml` 投影：序列化 Router 配置。toml 已在依赖树里（tauri 传递依赖），不新增下载。
+toml = "0.8"
 rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = { version = "1", features = ["v4", "v5"] }
 imap = "2.4.1"

@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { Badge, Button, Row } from "../components/ui";
+import ChatPage from "../features/agent/ChatPage";
 import CapturesPage from "../features/captures/CapturesPage";
 import InboxPage from "../features/inbox/InboxPage";
 import RepoDetail from "../features/repos/RepoDetail";
@@ -47,6 +48,7 @@ const navItems: Array<{ id: View; label: string }> = [
   { id: "captures", label: "随记" },
   { id: "repos", label: "仓库" },
   { id: "search", label: "搜索" },
+  { id: "agent", label: "对话" },
   { id: "settings", label: "设置" },
 ];
 
@@ -241,6 +243,7 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
               )
             ) : null}
             {view === "search" ? <SearchPage /> : null}
+            {view === "agent" ? <ChatPage /> : null}
             {view === "settings" ? <SettingsPage /> : null}
           </div>
         </ToolbarProvider>

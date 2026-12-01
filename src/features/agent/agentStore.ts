@@ -1,0 +1,29 @@
+/**
+ * 对话 store 的单例：把命令层接进 `createAgentStore`。
+ *
+ * 状态逻辑在 `agentStoreCore.ts`，这里只做接线，所以单测不需要 Tauri。
+ */
+
+import {
+  cancelAgentTurn,
+  createAgentConversation,
+  getAgentMessages,
+  listAgentConversations,
+  probeAgentProviders,
+  sendAgentMessage,
+} from "../../lib/api";
+import { createAgentStore, type AgentGateway } from "./agentStoreCore";
+
+const gateway: AgentGateway = {
+  listConversations: () => listAgentConversations(),
+  createConversation: () => createAgentConversation(),
+  messages: (conversationId, limit) => getAgentMessages(conversationId, limit),
+  send: (conversationId, text) => sendAgentMessage(conversationId, text),
+  cancel: (conversationId) => cancelAgentTurn(conversationId),
+  probe: () => probeAgentProviders(),
+};
+
+export const agentStore = createAgentStore(gateway);
+
+export type { AgentMessageView, AgentState, AgentStore, AgentToolEntry } from "./agentStoreCore";
+export { MESSAGE_WINDOW, hasUsableProvider } from "./agentStoreCore";

@@ -1065,3 +1065,169 @@ export function exportCapturesJson(): Promise<ExportResult | null> {
 export function exportCapturesMarkdown(): Promise<ExportResult | null> {
   return call("export_captures_markdown");
 }
+
+// ---------------------------------------------------------------- agent
+
+export type AgentMessageRole = "user" | "assistant";
+/** `streaming` 只出现在生成过程中；重启后残留的会被后端改成 `interrupted`。 */
+export type AgentMessageStatus = "streaming" | "complete" | "interrupted" | "failed";
+export type AgentMessagePartKind = "text" | "reasoning" | "tool_call" | "tool_result" | "notice";
+export type AgentProbeStatus = "unknown" | "ok" | "missing" | "failed";
+
+export interface AgentMessagePart {
+  id: string;
+  messageId: string;
+  ordinal: number;
+  kind: AgentMessagePartKind;
+  /** 原文 JSON：工具调用结构随 harness 变化，渲染时再按需解析。 */
+  payloadJson: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  conversationId: string;
+  seq: number;
+  role: AgentMessageRole;
+  content: string;
+  status: AgentMessageStatus;
+  /** harness 的原始结束原因，例如 `end_turn` / `cancelled`。 */
+  stopReason: string | null;
+  /** 失败分类，前端据此选文案。 */
+  errorCode: string | null;
+  createdAt: string;
+  parts: AgentMessagePart[];
+}
+
+export interface AgentConversationSummary {
+  id: string;
+  providerId: string;
+  model: string;
+  title: string;
+  lastMessageAt: string | null;
+  createdAt: string;
+}
+
+export interface AgentConversation extends AgentConversationSummary {
+  acpSessionId: string | null;
+}
+
+export interface AgentProvider {
+  id: string;
+  kind: "acp" | "cli_stdout";
+  label: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  endpoint: "responses" | "chat";
+  mcpInjection: "acp" | "config";
+  readonly: boolean;
+  enabled: boolean;
+  probeStatus: AgentProbeStatus;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 合帧后的增量：同一 `(消息, 类型)` 已拼成一段。 */
+export interface AgentStreamPart {
+  kind: "text" | "reasoning";
+  text: string;
+}
+
+/**
+ * 归一化事件。`type` 与 Rust 侧 `AgentEvent` 的序列化名一一对应。
+ * 增量事件不会出现在 `events` 里——它们已经被合进 `parts`。
+ */
+export type AgentEvent =
+  | { type: "session_ready"; conversationId: string; sessionId: string; agentName: string | null }
+  | {
+      type: "tool_call";
+      conversationId: string;
+      messageId: string;
+      toolCallId: string;
+      title: string;
+      status: string;
+      kind: string | null;
+    }
+  | {
+      type: "tool_result";
+      conversationId: string;
+      messageId: string;
+      toolCallId: string;
+      status: string;
+      content: string | null;
+    }
+  | {
+      type: "plan_update";
+      conversationId: string;
+      messageId: string;
+      entries: Array<{ content: string; status: string }>;
+    }
+  | { type: "turn_completed"; conversationId: string; messageId: string; stopReason: string }
+  | {
+      type: "turn_failed";
+      conversationId: string;
+      messageId: string;
+      errorCode: string;
+      message: string;
+    }
+  | { type: "session_closed"; conversationId: string; reason: string };
+
+export interface AgentStreamBatch {
+  conversationId: string;
+  messageId: string | null;
+  parts: AgentStreamPart[];
+  events: AgentEvent[];
+}
+
+/** Tauri 事件名，与 `domain/agent/event.rs` 的常量一致。 */
+export const AGENT_STREAM_EVENT = "agent-stream";
+
+export async function listAgentConversations(): Promise<AgentConversationSummary[]> {
+  return call("list_agent_conversations");
+}
+
+export function createAgentConversation(model?: string | null): Promise<AgentConversation> {
+  return call("create_agent_conversation", { input: { model: model ?? null } });
+}
+
+export function getAgentMessages(conversationId: string, limit?: number): Promise<AgentMessage[]> {
+  return call("get_agent_messages", { input: { conversationId, limit } });
+}
+
+/** 返回 assistant 消息本身；后续内容全部走 `agent-stream` 事件。 */
+export function sendAgentMessage(conversationId: string, text: string): Promise<AgentMessage> {
+  return call("send_agent_message", { input: { conversationId, text } });
+}
+
+export function cancelAgentTurn(conversationId: string): Promise<void> {
+  return call("cancel_agent_turn", { input: { conversationId } });
+}
+
+/** 探测 harness：能起进程并握手成功才算 `ok`。 */
+export function probeAgentProviders(): Promise<AgentProvider[]> {
+  return call("probe_agent_providers");
+}
+
+/**
+ * 网关探测结论。判定顺序是 F3 冻结物：`service` → `features` 含 `chat` → `/v1/models` 是否 401。
+ * 所以 `absent`（没人监听）与 `too_old`（是 Router 但版本旧）必须分开，不能合并成「不可用」。
+ */
+export type AgentRouterMode = "absent" | "ready" | "too_old" | "token_required" | "foreign";
+
+export interface AgentRouterStatus {
+  mode: AgentRouterMode;
+  port: number;
+  version: string | null;
+  instanceId: string | null;
+  pid: number | null;
+  /** 客户端可见的模型名，模型选择器直接用这个列表。 */
+  models: string[];
+  /** 给用户看的一句话：为什么是这个结论。 */
+  detail: string | null;
+}
+
+/** 只读探测：不拉起进程、不改配置。 */
+export function getAgentRouterStatus(): Promise<AgentRouterStatus> {
+  return call("get_agent_router_status");
+}

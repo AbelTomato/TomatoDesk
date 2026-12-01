@@ -1,3 +1,4 @@
+mod agent;
 mod app;
 mod browser;
 mod captures;
@@ -16,6 +17,7 @@ mod updater;
 #[cfg(test)]
 mod tests;
 
+pub use agent::*;
 pub use app::*;
 pub use browser::*;
 pub use captures::*;

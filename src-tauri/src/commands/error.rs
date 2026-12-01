@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use crate::infrastructure::{db::DbError, email::EmailError};
+use crate::{
+    application::agent::AgentError,
+    infrastructure::{db::DbError, email::EmailError},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +82,19 @@ impl From<EmailError> for CommandError {
                 Self::validation(message)
             }
             EmailError::Protocol(_) | EmailError::Rejected(_) => Self::internal(message),
+        }
+    }
+}
+
+/// Agent 错误：入参问题给 `validation`，找不到给 `not_found`，
+/// 进程与协议问题给 `internal`（文案已经是人话，直接透出）。
+impl From<AgentError> for CommandError {
+    fn from(error: AgentError) -> Self {
+        match error {
+            AgentError::Database(error) => error.into(),
+            AgentError::NotFound(entity) => Self::not_found(entity),
+            AgentError::Invalid(message) => Self::validation(message),
+            AgentError::Acp(error) => Self::internal(error.to_string()),
         }
     }
 }

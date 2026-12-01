@@ -1,0 +1,406 @@
+/**
+ * 对话状态：外部 store + 订阅制，不引第三方状态库。
+ *
+ * 这里只放纯状态逻辑，命令调用通过 `AgentGateway` 注入——单测因此不需要
+ * 拉起 Tauri 运行时。真正的单例在 `agentStore.ts`。
+ *
+ * 两个必须守住的约束：
+ * 1. `getSnapshot` 必须返回稳定引用。每次返回新对象会让 `useSyncExternalStore`
+ *    判定「状态一直在变」，React 会无限重渲染。
+ * 2. 增量只改最后一条消息。每条消息单独订阅，新 delta 只唤醒它自己的组件。
+ */
+
+import type {
+  AgentConversationSummary,
+  AgentMessage,
+  AgentMessagePart,
+  AgentMessageStatus,
+  AgentProvider,
+  AgentStreamBatch,
+  AgentStreamPart,
+} from "../../lib/api";
+
+/** 长会话只渲染最近 80 条，向上滚动再按需扩大窗口。 */
+export const MESSAGE_WINDOW = 80;
+
+export interface AgentGateway {
+  listConversations(): Promise<AgentConversationSummary[]>;
+  createConversation(): Promise<{ id: string }>;
+  messages(conversationId: string, limit: number): Promise<AgentMessage[]>;
+  send(conversationId: string, text: string): Promise<AgentMessage>;
+  cancel(conversationId: string): Promise<void>;
+  probe(): Promise<AgentProvider[]>;
+}
+
+/** 工具时间线的一项；由 `tool_call` 与 `tool_result` 合并而来。 */
+export interface AgentToolEntry {
+  toolCallId: string;
+  title: string;
+  status: string;
+  content: string | null;
+}
+
+/** 界面上的消息：库里的字段 + 未落库的思考过程与工具事件。 */
+export interface AgentMessageView extends AgentMessage {
+  reasoning: string;
+  tools: AgentToolEntry[];
+}
+
+export interface AgentState {
+  conversations: AgentConversationSummary[];
+  activeId: string | null;
+  messages: AgentMessageView[];
+  providers: AgentProvider[];
+  /** 首屏加载中；发送与取消各自有局部状态，不共用它。 */
+  loading: boolean;
+  error: string | null;
+  /** 正在生成的消息 id；没有生成时为 null。 */
+  streamingId: string | null;
+}
+
+export interface AgentStore {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): AgentState;
+  subscribeMessage(id: string): (listener: () => void) => () => void;
+  getMessage(id: string): AgentMessageView | undefined;
+  bootstrap(): Promise<void>;
+  selectConversation(id: string): Promise<void>;
+  createConversation(): Promise<void>;
+  reload(): Promise<void>;
+  loadOlder(): Promise<void>;
+  send(text: string): Promise<void>;
+  cancel(): Promise<void>;
+  retry(messageId: string): Promise<void>;
+  applyBatch(batch: AgentStreamBatch): void;
+}
+
+const initialState: AgentState = {
+  conversations: [],
+  activeId: null,
+  messages: [],
+  providers: [],
+  loading: true,
+  error: null,
+  streamingId: null,
+};
+
+/** harness 可用：至少有一个描述符探测通过。 */
+export function hasUsableProvider(providers: AgentProvider[]): boolean {
+  return providers.some((provider) => provider.enabled && provider.probeStatus === "ok");
+}
+
+function toView(message: AgentMessage): AgentMessageView {
+  return {
+    ...message,
+    reasoning: "",
+    tools: toolsFromParts(message.parts),
+  };
+}
+
+function toolsFromParts(parts: AgentMessagePart[]): AgentToolEntry[] {
+  const entries: AgentToolEntry[] = [];
+  for (const part of parts) {
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(part.payloadJson) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : part.id;
+    if (part.kind === "tool_call") {
+      entries.push({
+        toolCallId,
+        title: typeof payload.title === "string" ? payload.title : "工具调用",
+        status: typeof payload.status === "string" ? payload.status : "in_progress",
+        content: null,
+      });
+      continue;
+    }
+    if (part.kind === "tool_result") {
+      const status = typeof payload.status === "string" ? payload.status : "completed";
+      const content = typeof payload.content === "string" ? payload.content : null;
+      const existing = entries.find((entry) => entry.toolCallId === toolCallId);
+      if (existing) {
+        existing.status = status;
+        existing.content = content;
+      } else {
+        entries.push({ toolCallId, title: "工具调用", status, content });
+      }
+    }
+  }
+  return entries;
+}
+
+/** 只保留正文与思考两类增量；工具走事件，不走这里。 */
+function appendParts(message: AgentMessageView, parts: AgentStreamPart[]): AgentMessageView {
+  let content = message.content;
+  let reasoning = message.reasoning;
+  for (const part of parts) {
+    if (part.kind === "reasoning") reasoning += part.text;
+    else content += part.text;
+  }
+  if (content === message.content && reasoning === message.reasoning) return message;
+  return { ...message, content, reasoning };
+}
+
+function upsertTool(entries: AgentToolEntry[], next: AgentToolEntry): AgentToolEntry[] {
+  const index = entries.findIndex((entry) => entry.toolCallId === next.toolCallId);
+  if (index === -1) return [...entries, next];
+  const merged: AgentToolEntry = {
+    ...entries[index],
+    ...next,
+    // 结果事件不一定带标题，别把已有标题覆盖成默认值。
+    title: next.title === "工具调用" ? entries[index].title : next.title,
+  };
+  return entries.map((entry, position) => (position === index ? merged : entry));
+}
+
+function statusFromStopReason(stopReason: string): AgentMessageStatus {
+  return stopReason === "cancelled" ? "interrupted" : "complete";
+}
+
+export function createAgentStore(gateway: AgentGateway): AgentStore {
+  let state: AgentState = initialState;
+  let limit = MESSAGE_WINDOW;
+
+  const listeners = new Set<() => void>();
+  const messageListeners = new Map<string, Set<() => void>>();
+
+  /** 一次状态变更：整体订阅者全通知，消息订阅者只通知真正变了的 id。 */
+  function setState(next: Partial<AgentState>, changedMessages: string[] = []): void {
+    state = { ...state, ...next };
+    for (const listener of listeners) listener();
+    for (const id of new Set(changedMessages)) {
+      messageListeners.get(id)?.forEach((listener) => listener());
+    }
+  }
+
+  async function refreshConversations(): Promise<void> {
+    try {
+      const conversations = await gateway.listConversations();
+      setState({ conversations });
+    } catch {
+      // 列表刷新失败不影响当前对话，保留旧列表。
+    }
+  }
+
+  async function loadMessages(conversationId: string, nextLimit: number): Promise<void> {
+    const messages = await gateway.messages(conversationId, nextLimit);
+    const previous = new Map(state.messages.map((message) => [message.id, message]));
+    const merged = messages.map((message) => {
+      const view = toView(message);
+      const existing = previous.get(message.id);
+      // 重新取消息可能比流式增量更早返回：正文取更长的那个，避免把已出的字擦掉。
+      if (existing && existing.content.length > view.content.length) {
+        return { ...view, content: existing.content, reasoning: existing.reasoning };
+      }
+      return view;
+    });
+    limit = nextLimit;
+    setState(
+      { messages: merged },
+      merged.map((message) => message.id),
+    );
+  }
+
+  const store: AgentStore = {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    getSnapshot() {
+      return state;
+    },
+
+    subscribeMessage(id) {
+      return (listener: () => void) => {
+        const bucket = messageListeners.get(id) ?? new Set<() => void>();
+        bucket.add(listener);
+        messageListeners.set(id, bucket);
+        return () => {
+          bucket.delete(listener);
+          if (bucket.size === 0) messageListeners.delete(id);
+        };
+      };
+    },
+
+    getMessage(id) {
+      return state.messages.find((message) => message.id === id);
+    },
+
+    async bootstrap() {
+      setState({ loading: true, error: null });
+      const [providers, conversations] = await Promise.allSettled([
+        gateway.probe(),
+        gateway.listConversations(),
+      ]);
+
+      const resolvedProviders = providers.status === "fulfilled" ? providers.value : [];
+      const resolvedConversations = conversations.status === "fulfilled" ? conversations.value : [];
+
+      setState({
+        providers: resolvedProviders,
+        conversations: resolvedConversations,
+        loading: false,
+      });
+
+      if (!hasUsableProvider(resolvedProviders)) return;
+
+      if (resolvedConversations.length > 0) {
+        await store.selectConversation(resolvedConversations[0].id);
+      } else {
+        await store.createConversation();
+      }
+    },
+
+    async selectConversation(id) {
+      setState({ activeId: id, messages: [], streamingId: null, error: null });
+      try {
+        await loadMessages(id, MESSAGE_WINDOW);
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "加载消息失败" });
+      }
+    },
+
+    async createConversation() {
+      try {
+        const conversation = await gateway.createConversation();
+        await refreshConversations();
+        await store.selectConversation(conversation.id);
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "新建对话失败" });
+      }
+    },
+
+    async reload() {
+      if (!state.activeId) return;
+      await loadMessages(state.activeId, limit);
+    },
+
+    async loadOlder() {
+      if (!state.activeId) return;
+      await loadMessages(state.activeId, limit + MESSAGE_WINDOW);
+    },
+
+    async send(text) {
+      const conversationId = state.activeId;
+      const trimmed = text.trim();
+      if (!conversationId || !trimmed) return;
+      try {
+        const assistant = await gateway.send(conversationId, trimmed);
+        // 用户消息由后端写入，前端不猜 id：发完重新取一次。
+        await loadMessages(conversationId, limit);
+        setState({ streamingId: assistant.id, error: null });
+        void refreshConversations();
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "发送失败" });
+      }
+    },
+
+    async cancel() {
+      const conversationId = state.activeId;
+      if (!conversationId) return;
+      try {
+        await gateway.cancel(conversationId);
+      } catch (error) {
+        // 取消超时也要把转圈停掉，否则界面会一直以为还在生成。
+        setState({
+          streamingId: null,
+          error: error instanceof Error ? error.message : "取消失败",
+        });
+      }
+    },
+
+    async retry(messageId) {
+      const index = state.messages.findIndex((message) => message.id === messageId);
+      if (index <= 0) return;
+      // 失败或中断后重试：取这条 assistant 消息之前最近的一条用户消息原文。
+      const previous = [...state.messages.slice(0, index)]
+        .reverse()
+        .find((message) => message.role === "user");
+      if (!previous) return;
+      await store.send(previous.content);
+    },
+
+    /**
+     * 灌入一批事件。整批只做一次 `setState`：一批里既有增量又有收尾时，
+     * 分开写会多渲染一次，也会让状态短暂不一致。
+     */
+    applyBatch(batch) {
+      // 只处理当前会话：后台会话的事件不该影响正在看的这一屏。
+      if (batch.conversationId !== state.activeId) return;
+
+      let messages = state.messages;
+      let streamingId = state.streamingId;
+      let error = state.error;
+      const changed = new Set<string>();
+
+      const patch = (id: string, apply: (message: AgentMessageView) => AgentMessageView) => {
+        messages = messages.map((message) => (message.id === id ? apply(message) : message));
+        changed.add(id);
+      };
+
+      if (batch.messageId && batch.parts.length > 0) {
+        patch(batch.messageId, (message) => appendParts(message, batch.parts));
+      }
+
+      for (const event of batch.events) {
+        switch (event.type) {
+          case "tool_call":
+            patch(event.messageId, (message) => ({
+              ...message,
+              tools: upsertTool(message.tools, {
+                toolCallId: event.toolCallId,
+                title: event.title,
+                status: event.status,
+                content: null,
+              }),
+            }));
+            break;
+          case "tool_result":
+            patch(event.messageId, (message) => ({
+              ...message,
+              tools: upsertTool(message.tools, {
+                toolCallId: event.toolCallId,
+                title: "工具调用",
+                status: event.status,
+                content: event.content,
+              }),
+            }));
+            break;
+          case "turn_completed":
+            patch(event.messageId, (message) => ({
+              ...message,
+              status: statusFromStopReason(event.stopReason),
+              stopReason: event.stopReason,
+            }));
+            streamingId = null;
+            break;
+          case "turn_failed":
+            patch(event.messageId, (message) => ({
+              ...message,
+              status: "failed",
+              errorCode: event.errorCode,
+            }));
+            streamingId = null;
+            error = event.message;
+            break;
+          case "session_ready":
+          case "session_closed":
+          case "plan_update":
+            // M1 不渲染清单；会话关闭由消息终态体现。
+            break;
+        }
+      }
+
+      // 空批次（例如只带 session_ready）不该换快照：换了就是一次全页重渲染。
+      if (changed.size === 0 && streamingId === state.streamingId && error === state.error) {
+        return;
+      }
+      setState({ messages, streamingId, error }, [...changed]);
+    },
+  };
+
+  return store;
+}

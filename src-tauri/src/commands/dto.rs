@@ -943,3 +943,67 @@ fn required_text(field: &str, value: String, max_length: usize) -> CommandResult
     }
     Ok(value.to_owned())
 }
+
+// ---------------------------------------------------------------- agent 输入
+
+/// 单条消息上限：够贴一段长文，又不至于把一轮 prompt 撑爆。
+const MAX_AGENT_MESSAGE_LENGTH: usize = 32_768;
+const MAX_MODEL_LENGTH: usize = 128;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateAgentConversationInput {
+    /// 留空表示用描述符的默认模型；M1 的假 agent 不读这个字段。
+    pub model: Option<String>,
+}
+
+impl CreateAgentConversationInput {
+    pub(super) fn validate(self) -> CommandResult<Option<String>> {
+        optional_text("model", self.model, MAX_MODEL_LENGTH)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendAgentMessageInput {
+    pub conversation_id: String,
+    pub text: String,
+}
+
+impl SendAgentMessageInput {
+    pub(super) fn validate(self) -> CommandResult<(String, String)> {
+        Ok((
+            required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)?,
+            required_text("text", self.text, MAX_AGENT_MESSAGE_LENGTH)?,
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentMessagesInput {
+    pub conversation_id: String,
+    /// 不传就取默认窗口（最近 80 条）。
+    pub limit: Option<u32>,
+}
+
+impl AgentMessagesInput {
+    pub(super) fn validate(self) -> CommandResult<(String, Option<u32>)> {
+        let conversation_id = required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)?;
+        // 上限在这里收口，缺省值由命令层给（默认只取最近 80 条）。
+        let limit = self.limit.map(|limit| limit.clamp(1, MAX_PAGE_SIZE));
+        Ok((conversation_id, limit))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentConversationInput {
+    pub conversation_id: String,
+}
+
+impl AgentConversationInput {
+    pub(super) fn validate(self) -> CommandResult<String> {
+        required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)
+    }
+}

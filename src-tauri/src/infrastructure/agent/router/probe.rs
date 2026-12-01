@@ -1,0 +1,307 @@
+//! Router 探测：判断端口上是「我们的网关」「版本过老的网关」「要令牌的网关」
+//! 「别人的进程」，还是根本没人监听。
+//!
+//! 判定顺序是 F3 冻结物的一部分（规范 §3.3），顺序不能改：
+//! `service` → `features` 是否含 `chat` → `/v1/models` 是否 401。
+//! 三者任一顺序颠倒，就会把「网关太老」误报成「网关没启动」。
+//!
+//! 探测只读、无副作用：不 spawn、不改配置、不重启。托管与附着的决定在调用方，
+//! 因为「这个实例是不是我拉起来的」不是探测能回答的问题。
+
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+
+/// 8787 写死在 Codex Desktop 的 `~/.codex/config.toml` 里，换端口等于要用户改配置。
+pub const DEFAULT_PORT: u16 = 8787;
+/// 探测预算。本机回环，500ms 已经足够；超时就当「有进程但不响应」，不拖住启动。
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouterMode {
+    /// 端口空着：Desk 可以自己拉起一个（托管），或让用户先起一个（附着）。
+    Absent,
+    /// 端口上是 Router，版本够新，可以用。
+    Ready,
+    /// 端口上是 Router，但 `features` 缺 `chat`——老版本，只有 `/v1/responses`。
+    TooOld,
+    /// 端口上是 Router，但要求本地令牌而我们手里没有（或不对）。
+    TokenRequired,
+    /// 端口被别的进程占着：既不空，也不是 Router。
+    Foreign,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouterStatus {
+    pub mode: RouterMode,
+    pub port: u16,
+    pub version: Option<String>,
+    pub instance_id: Option<String>,
+    pub pid: Option<u64>,
+    /// 客户端可见的模型名（`/v1/models` 的 `data[].id`），供模型选择器直接用。
+    pub models: Vec<String>,
+    /// 给用户看的一句话：为什么是这个结论。空表示无需解释。
+    pub detail: Option<String>,
+}
+
+impl RouterStatus {
+    fn new(mode: RouterMode, port: u16) -> Self {
+        Self {
+            mode,
+            port,
+            version: None,
+            instance_id: None,
+            pid: None,
+            models: Vec::new(),
+            detail: None,
+        }
+    }
+
+    fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn is_usable(&self) -> bool {
+        self.mode == RouterMode::Ready
+    }
+}
+
+/// `/healthz` 里 Desk 真正会读的字段。`None` 表示这不是 Router。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Health {
+    pub version: Option<String>,
+    pub instance_id: Option<String>,
+    pub pid: Option<u64>,
+    pub has_chat: bool,
+}
+
+/// 解析 `/healthz`。`service` 不是 `tomato-router` 就返回 `None`——
+/// 这一条是「端口上是不是 Router」的唯一判据，不能放宽成「有 status 就算」。
+pub(crate) fn read_health(body: &Value) -> Option<Health> {
+    if body.get("service").and_then(Value::as_str) != Some("tomato-router") {
+        return None;
+    }
+    Some(Health {
+        version: body
+            .get("version")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        instance_id: body
+            .get("instance_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        pid: body.get("pid").and_then(Value::as_u64),
+        has_chat: body
+            .get("features")
+            .and_then(Value::as_array)
+            .is_some_and(|features| features.iter().any(|item| item.as_str() == Some("chat"))),
+    })
+}
+
+/// 解析 `/v1/models`。形状固定为 `{object:"list", data:[{id}]}`；
+/// 缺字段的条目直接跳过，不因为一条脏数据丢掉整个列表。
+pub(crate) fn read_models(body: &Value) -> Vec<String> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 连不上时怎么判：超时 = 端口上有人但不说话；其余（连接被拒等）= 没人监听。
+///
+/// 抽成纯函数是为了能测：`reqwest::Error` 造不出来，而这两种情况的界面动作
+/// 完全不同——「去启动网关」和「去看是谁占了端口」不能混成一句「不可用」。
+pub(crate) fn classify_connect_failure(is_timeout: bool) -> (RouterMode, &'static str) {
+    if is_timeout {
+        (RouterMode::Foreign, "端口有进程但不响应 /healthz")
+    } else {
+        (RouterMode::Absent, "没有服务在监听")
+    }
+}
+
+/// 探测某个端口上的网关。任何网络错误都被收敛成 `RouterStatus`，不往上抛——
+/// 调用方（启动探测、状态页刷新）永远需要一句能显示的话，而不是 `Result`。
+pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
+    // `no_proxy()` 是必须的：reqwest 默认读 `HTTP_PROXY`，企业代理环境（或本机的
+    // 抓包/加速工具）会把发往 127.0.0.1 的请求也丢给代理，结果是「网关明明活着，
+    // 探测却超时」。本机回环永远不该走代理。
+    let client = match reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .no_proxy()
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return RouterStatus::new(RouterMode::Absent, port)
+                .with_detail(format!("无法创建探测客户端：{error}"));
+        }
+    };
+    let base = format!("http://127.0.0.1:{port}");
+
+    let health = match client.get(format!("{base}/healthz")).send().await {
+        Ok(response) if response.status().is_success() => match response.json::<Value>().await {
+            Ok(body) => body,
+            Err(error) => {
+                return RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
+                    "端口 {port} 有服务，但 /healthz 不是合法 JSON：{error}"
+                ));
+            }
+        },
+        Ok(response) => {
+            return RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
+                "端口 {port} 有服务，但 /healthz 返回 {}",
+                response.status()
+            ));
+        }
+        Err(error) => {
+            let (mode, detail) = classify_connect_failure(error.is_timeout());
+            return RouterStatus::new(mode, port).with_detail(format!("端口 {port} {detail}"));
+        }
+    };
+
+    let Some(health) = read_health(&health) else {
+        return RouterStatus::new(RouterMode::Foreign, port)
+            .with_detail(format!("端口 {port} 上的服务不是 Tomato Router"));
+    };
+
+    let mut status = RouterStatus::new(RouterMode::Ready, port);
+    status.version = health.version;
+    status.instance_id = health.instance_id;
+    status.pid = health.pid;
+
+    if !health.has_chat {
+        status.mode = RouterMode::TooOld;
+        status.detail = Some(
+            "网关版本过老：/healthz 的 features 不含 chat，只有 /v1/responses 可用。请升级 Tomato Router"
+                .into(),
+        );
+        return status;
+    }
+
+    let mut request = client.get(format!("{base}/v1/models"));
+    if let Some(token) = token.filter(|value| !value.trim().is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    match request.send().await {
+        Ok(response) if response.status().is_success() => match response.json::<Value>().await {
+            Ok(body) => status.models = read_models(&body),
+            Err(error) => {
+                status.detail = Some(format!("/v1/models 返回的不是合法 JSON：{error}"));
+            }
+        },
+        Ok(response)
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                || response.status() == reqwest::StatusCode::FORBIDDEN =>
+        {
+            // 这是规范没覆盖的一种情况：/healthz 永远开放，所以网关看起来是好的，
+            // 但开了 require_auth 的实例会在这里 401。让用户填本地令牌，而不是
+            // 报「网关未启动」。
+            status.mode = RouterMode::TokenRequired;
+            status.detail = Some(format!(
+                "该网关实例要求本地令牌（HTTP {}），请在设置里填写",
+                response.status().as_u16()
+            ));
+        }
+        Ok(response) => {
+            status.detail = Some(format!("/v1/models 返回 {}", response.status()));
+        }
+        Err(error) => {
+            status.detail = Some(format!("拉取模型列表失败：{error}"));
+        }
+    }
+
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 真机样例（Router 0.2.0），字段顺序按字母序——解析不得依赖顺序。
+    const REAL_HEALTH: &str = r#"{"features":["responses","chat"],"instance_id":"8eb4af97-337f-4d5f-b5f4-0fd0e6e55e76","pid":2444,"providers":4,"requests_total":0,"service":"tomato-router","status":"ok","uptime_seconds":5,"version":"0.2.0"}"#;
+
+    fn parse(text: &str) -> Value {
+        serde_json::from_str(text).expect("样例 JSON")
+    }
+
+    #[test]
+    fn real_healthz_is_recognised() {
+        let health = read_health(&parse(REAL_HEALTH)).expect("是 Router");
+        assert_eq!(health.version.as_deref(), Some("0.2.0"));
+        assert_eq!(health.pid, Some(2444));
+        assert_eq!(
+            health.instance_id.as_deref(),
+            Some("8eb4af97-337f-4d5f-b5f4-0fd0e6e55e76")
+        );
+        assert!(health.has_chat);
+    }
+
+    #[test]
+    fn other_service_is_not_a_router() {
+        let body = json!({"status": "ok", "service": "something-else", "version": "1.0.0"});
+        assert!(read_health(&body).is_none());
+    }
+
+    #[test]
+    fn missing_service_is_not_a_router() {
+        // 一个恰好也有 /healthz 的服务不能被误判成 Router。
+        let body = json!({"status": "ok"});
+        assert!(read_health(&body).is_none());
+    }
+
+    #[test]
+    fn old_gateway_without_chat_is_flagged() {
+        let body =
+            json!({"service": "tomato-router", "features": ["responses"], "version": "0.1.0"});
+        let health = read_health(&body).expect("是 Router");
+        assert!(!health.has_chat);
+    }
+
+    #[test]
+    fn missing_features_counts_as_too_old() {
+        let body = json!({"service": "tomato-router", "version": "0.1.0"});
+        let health = read_health(&body).expect("是 Router");
+        assert!(!health.has_chat);
+    }
+
+    #[test]
+    fn models_are_read_in_order() {
+        let body = json!({"object": "list", "data": [
+            {"created": 1, "id": "gpt-6-luna", "object": "model"},
+            {"created": 1, "id": "claude-opus-5-5", "object": "model"}
+        ]});
+        assert_eq!(read_models(&body), vec!["gpt-6-luna", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn malformed_model_entries_are_skipped() {
+        let body = json!({"data": [{"id": "ok"}, {"object": "model"}, {"id": 42}]});
+        assert_eq!(read_models(&body), vec!["ok"]);
+    }
+
+    #[test]
+    fn missing_models_field_is_empty() {
+        assert!(read_models(&json!({"object": "list"})).is_empty());
+    }
+
+    /// 「没人监听」与「有人但不说话」必须是两种结论：前者让用户去启动网关，
+    /// 后者让用户去查端口被谁占了。合并成一句「不可用」等于让用户自己猜。
+    #[test]
+    fn connect_failures_are_classified_by_timeout() {
+        let (mode, _) = classify_connect_failure(false);
+        assert_eq!(mode, RouterMode::Absent);
+        let (mode, _) = classify_connect_failure(true);
+        assert_eq!(mode, RouterMode::Foreign);
+    }
+}

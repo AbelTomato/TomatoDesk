@@ -6,6 +6,8 @@ mod sync_run;
 mod tag;
 mod task;
 
+pub mod agent;
+
 pub use capture::{
     Capture, CaptureBody, CaptureCounts, CaptureCursor, CaptureKind, CapturePage, CapturePageQuery,
     CaptureSort, CaptureSummary, EnrichState, LabelSource, NewCapture, SUMMARY_MAX_CHARS, excerpt,

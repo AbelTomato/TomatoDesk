@@ -1,5 +1,6 @@
 //! Infrastructure adapters for persistence, remote APIs, and secrets.
 
+pub mod agent;
 pub mod browser_fetch;
 pub mod db;
 pub mod email;

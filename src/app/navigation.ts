@@ -8,10 +8,18 @@
  * 这里只有纯数据与纯函数，React 相关的包装在 `useNavigation` / `NavigationProvider`。
  */
 
-/** 侧边栏的六个一等视图；详情类路由都挂在它们下面。 */
-export type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "settings";
+/** 侧边栏的七个一等视图；详情类路由都挂在它们下面。 */
+export type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "agent" | "settings";
 
-export const VIEW_IDS: View[] = ["inbox", "tasks", "captures", "repos", "search", "settings"];
+export const VIEW_IDS: View[] = [
+  "inbox",
+  "tasks",
+  "captures",
+  "repos",
+  "search",
+  "agent",
+  "settings",
+];
 
 export const viewLabels: Record<View, string> = {
   inbox: "收件箱",
@@ -19,6 +27,7 @@ export const viewLabels: Record<View, string> = {
   captures: "随记",
   repos: "仓库",
   search: "搜索",
+  agent: "对话",
   settings: "设置",
 };
 

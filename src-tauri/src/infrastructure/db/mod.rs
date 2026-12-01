@@ -5,6 +5,7 @@ mod repositories;
 pub use database::Database;
 pub use error::{DbError, DbResult};
 pub use repositories::{
+    AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
     CaptureRepository, EmailSourceRow, GITHUB_SOURCE_ID, GithubReleaseRepository,
     GithubRepoRepository, GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository,
     InboxRuleRepository, InboxSourceRepository, MANUAL_SOURCE_ID, SyncRunRepository, TagRepository,
