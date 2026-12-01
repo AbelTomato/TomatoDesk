@@ -319,26 +319,29 @@ Router 的密钥在环境变量里（`api_key_env`），不在 `config/tomato.to
 选 stdio 而非 HTTP 的三个理由：
 
 1. **兼容性**：stdio 是 MCP 的公共下限，三个 harness 都支持；`type:"http"` 反而是可选项，还要 harness 声明 `mcpCapabilities.http`。
-2. **够用**：v1.0.0 的八个工具全是数据库读，没有一条需要 Desk 的内存态。
+2. **够用**：v1.0.0 的十个工具全是数据库读，没有一条需要 Desk 的内存态。
 3. **少一层**：省掉「本地 HTTP 服务 + 令牌 + 端口占用 + 退出清理」四件需要各自正确的事。
 
 代价：每次会话一个额外进程（数 MB，随会话退出），以及将来若工具要读内存态必须改回 HTTP。届时加端点即可，`session/new` 的形状不用变。
 
 **不需要改任何 harness 的配置文件。**
 
-### 6.2 工具清单（只读，八个）
+### 6.2 工具清单（只读，十个）
 
-| 工具                               | 用途                                        |
-| ---------------------------------- | ------------------------------------------- |
-| `workstation_overview`             | 计数、最近活动、同步健康                    |
-| `search_workstation`               | 跨随记/收件箱/待办的关键词检索（复用 FTS5） |
-| `list_captures` / `get_capture`    | 随记列表与详情（含标签、正文）              |
-| `list_tasks`                       | 待办列表                                    |
-| `list_inbox` / `get_inbox_message` | 收件箱列表与单条                            |
-| `list_repos` / `get_thread`        | 仓库与 Issue/PR 线程                        |
-| `get_recent_activity`              | 某时间点之后发生了什么                      |
+| 工具                   | 用途                                        |
+| ---------------------- | ------------------------------------------- |
+| `workstation_overview` | 计数、最近活动、同步健康                    |
+| `search_workstation`   | 跨随记/收件箱/待办的关键词检索（复用 FTS5） |
+| `list_captures`        | 随记列表（标题、标签、摘要、时间）          |
+| `get_capture`          | 单条随记详情（含标签、正文）                |
+| `list_tasks`           | 待办列表                                    |
+| `list_inbox`           | 收件箱列表                                  |
+| `get_inbox_message`    | 单条收件箱消息（含正文）                    |
+| `list_repos`           | 仓库列表                                    |
+| `get_thread`           | Issue/PR 线程（含正文与评论）               |
+| `get_recent_activity`  | 某时间点之后发生了什么                      |
 
-压到八个的理由：工具描述挤占上下文，挂太多选错概率上升。
+控制数量的理由：工具描述挤占上下文，挂太多选错概率上升。十个是数据域覆盖与上下文预算的折中，冻结后只增不改（见 §6.5）。
 
 ### 6.3 白名单与上限
 
@@ -352,6 +355,24 @@ Router 的密钥在环境变量里（`api_key_env`），不在 `config/tomato.to
 数据面即隐私面：本机任何进程都能读这些数据，我们能控制的是**暴露给 Agent 的范围**。五道闸：只读连接（`SQLITE_OPEN_READ_ONLY`）、进程随会话生死（不常驻、不监听端口）、字段白名单、单次响应上限、按数据域可关。
 
 stdio 意味着**没有令牌这一层**：能 spawn 这个子进程的进程本来就能读同一个数据库文件，加令牌只是仪式感。真正的边界是「harness 只能看到工具返回的那部分」，这一点由白名单与上限保证。
+
+### 6.5 F4 冻结记录：数据面契约 v1（2026-12-01）
+
+F4 原定在 M2 收尾时冻结。M2.3 只用两个工具就把协议形状、白名单、8 KB / 4 KB 截断与错误语义跑通了，而 M3 的工具是纯增量，所以**提前冻结**，M3 不再等真实 harness，M4 也可以按这份清单做验收。
+
+| 项          | 冻结内容                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| 传输        | stdio 单一路径（D18）。一进程一会话，stdout 只放协议帧，日志走 stderr。                                            |
+| 方法        | `initialize` / `tools/list` / `tools/call` / `ping`，JSONL over stdio。                                            |
+| 工具清单    | 上表十个，名字与用途不再改。                                                                                       |
+| 入参 schema | 一律 `type:"object"` + `additionalProperties:false`；列表类工具带 `limit`（1–50，默认 10）；缺必填参数回可读错误。 |
+| 结果形状    | 合法 JSON 文本放在 `content[0].text`；失败用 `isError:true` + 中文说明，不抛 JSON-RPC 错误，也不中断整轮。         |
+| 截断        | 先压字段（4 KB），再从尾部丢条目；超限加 `truncated:true` 与 `note`；仍放不下只回提示，绝不返回半个 JSON。         |
+| 白名单      | 逐字段列出；不出 `body`、`payload_json` 原文、凭据与内部路径。邮件正文默认开，可按账户关。                         |
+| 空库        | 返回空列表与计数 0，不报错；数据库不可用时回 `isError` + 原因，不让 harness 侧超时。                               |
+| 变更规则    | 加工具、加可选参数属于增量，可直接做；改已有工具的入参/结果形状、截断或白名单规则，按 F4 双端同改并升 `v1.x`。     |
+
+数据域开关（随记 / 待办 / 收件箱 / 仓库 / 邮件正文）只影响 `tools/list` 的可见集合与调用结果，不改变 schema，因此不属于需要双端同改的变更。
 
 ## 7. 上下文策略
 
@@ -494,8 +515,9 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | D15 | `loadSession` v1 为 false，Desk 重放最近 6 轮 | 跨 harness 续聊语义不一致                                                                       |
 | D16 | TomatoAgent 用 PyInstaller onedir             | 默认 harness 不能要求用户装 Python；体积换开箱即用                                              |
 | D17 | Router 配置用表单编辑，配 `--check` 校验闸    | 体验可控；漂移风险由 Router 自带校验挡住                                                        |
-| D18 | MCP 走 stdio 子进程，不做本地 HTTP 端点       | stdio 是三家公共下限；八个工具全是 DB 读，用不上内存态；省掉端口与令牌两套机制                  |
+| D18 | MCP 走 stdio 子进程，不做本地 HTTP 端点       | stdio 是三家公共下限；十个工具全是 DB 读，用不上内存态；省掉端口与令牌两套机制                  |
 | D19 | 托管实例不绑父进程（不传 `--parent-pid`）     | 托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop；遗留的孤儿由「启动时探测到就附着」消化 |
+| D20 | 数据面工具清单冻结为十个（F4 提前冻结）       | M2.3 已跑通协议形状，M3 只增量加工具；不把 M3/M4 绑在真实 harness 安装上                        |
 
 ### 待验证（P0/P1 期间用 spike 定）
 
@@ -528,7 +550,7 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | `acp/mapping.py`       | 引擎事件 → `session/update`                                                           | 新增                                        |
 | `engine/loop.py`       | 最小工具循环：模型 → 工具 → 模型                                                      | 新增，约 200 行                             |
 | `llm/openai_compat.py` | OpenAI 兼容流式客户端                                                                 | 复用 `backend/app/llm/compatible_client.py` |
-| `mcp/client.py`        | 连 Desk 的 MCP 端点，拉工具列表并调用                                                 | 新增                                        |
+| `mcp/client.py`        | 起 Desk 注入的 stdio MCP 子进程，拉工具列表并调用                                     | 新增                                        |
 | `prompt/system.py`     | 系统提示与上下文包模板                                                                | 新增                                        |
 
 保留：`compatible_client`、settings、日志。暂缓：FastAPI 服务、`frontend/`、内置工具、session 持久化与 tracing——纯聊天用不上，等执行阶段再取回。

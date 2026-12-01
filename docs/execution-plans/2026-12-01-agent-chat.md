@@ -23,7 +23,7 @@
 ### 包含
 
 - Router：chat completions 入口、生命周期五件套、`/healthz` 元信息。
-- Desk：ACP client、假 harness、归一化事件、四张表、流式聊天前端、MCP 数据面八个工具、Router 托管/附着、三个 harness 的描述符与配置投影。
+- Desk：ACP client、假 harness、归一化事件、四张表、流式聊天前端、MCP 数据面十个工具、Router 托管/附着、三个 harness 的描述符与配置投影。
 - Agent：`tomato-agent acp` 最小实现（chat + MCP + ACP）。
 - 打包：Router 随包分发；TomatoAgent 用 PyInstaller onedir；三个可执行文件统一走 `bundle.resources`。
 
@@ -34,12 +34,11 @@
 ## 跨仓划分与依赖
 
 ```
-M0 Router 改造 ──────────────┐
-  (独立仓库，无依赖)          │
-                             ├──→ M2 端到端 ──→ M3 数据面完整 ──┐
-M1 Desk 骨架 ────────────────┘                    │            │
-  (假 harness，无依赖)                            │            ├──→ M5 发布
-                                                  └──→ M4 TomatoAgent ─┘
+M0 Router 改造 ─────┐
+  (独立仓库)         ├──→ M2 端到端 ──────┐
+M1 Desk 骨架 ────────┘                     │
+F4 冻结 ──→ M3 数据面完整 ────────────────┼──→ M5 发布
+F1 冻结 ──→ M4 TomatoAgent ───────────────┘
 ```
 
 | 里程碑 | 仓库 | 依赖 | 可并行 |
@@ -47,20 +46,27 @@ M1 Desk 骨架 ────────────────┘              
 | M0 Router 改造 | Tomato-Router | 无 | 与 M1 并行 |
 | M1 Desk 骨架 | TomatoDesk | 无 | 与 M0 并行 |
 | M2 端到端 | Desk + Router | M0、M1 | 否 |
-| M3 数据面完整 | Desk | M2 | 与 M4 并行 |
-| M4 TomatoAgent | Tomato-Agent | 契约冻结 | 与 M3 并行 |
+| M3 数据面完整 | Desk | F4（已冻结） | 与 M4 并行 |
+| M4 TomatoAgent | Tomato-Agent | F1（已冻结） | 与 M3 并行 |
 | M5 Codex + 打包 + 发布 | Desk | M2、M4 | 否 |
 
-**关键路径**：M1 → M2 → M4 → M5。M0 不在关键路径上，但 M2 依赖它，所以 M0 必须在 M1 完成前收尾。
+**关键路径**：M1 → M2 → M4 → M5。M0 不在关键路径上，但 M2 依赖它，所以 M0 必须在 M1 完成前收尾。**M3 与 M4 不依赖 M2 收尾**：M3 只要 F4 冻结，M4 只要 F1 冻结。
 
 ### 契约冻结点
 
-| 冻结 | 时点 | 内容 | 影响 |
-| ---- | ---- | ---- | ---- |
+| 冻结 | 计划时点 | 内容 | 影响 |
+| ---- | -------- | ---- | ---- |
 | F1 | M1 开工前 | `agent-acp-contract.md` | Agent 侧可独立开工 |
 | F2 | M1 结束 | 归一化事件表 | 前端与 driver 按此对接 |
 | F3 | M0 结束 | Router 两个入口 + `/healthz` 字段 | Desk 投影与探测按此写 |
 | F4 | M2 结束 | MCP 工具 schema 与截断规则 | M3 只加工具不改契约 |
+
+**F1 与 F4 已于 2026-12-01 冻结**，F4 提前于 M2 收尾：
+
+- F1：`docs/design/agent-acp-contract.md` v1（stdio 唯一、只读工具放行一次、工具清单十个）。
+- F4：`docs/design/agent-integration.md` §6.5（十个工具、schema 约定、8 KB / 4 KB 截断、白名单、错误语义）。
+- 提前冻结的理由：M2.3 的两个工具已经跑通协议形状，M3 是纯增量，不必等真实 harness 安装。
+- 数据域开关只影响 `tools/list` 可见集合，不属于双端同改。
 
 冻结后改动要走一次「双端同时改」，不接受单侧先改。
 
@@ -138,12 +144,18 @@ M1 Desk 骨架 ────────────────┘              
 
 ### M3 · 数据面完整（Desk）
 
-15. [ ] 补齐剩余六个工具（`list_captures` / `get_capture` / `list_tasks` / `list_inbox` / `get_inbox_message` / `list_repos` / `get_thread` / `get_recent_activity`）。
-16. [ ] 字段白名单、单次 ≤8KB 与正文 ≤4KB 截断、`truncated` 提示。
-17. [ ] 会话开始注入快照（≤800 token，模板带版本号）。
+> 开工条件：F4 已冻结（`agent-integration.md` §6.5），不需要等 M2 的真实 harness。
+
+15. [ ] 补齐其余八个工具（共十个）：`list_captures` / `get_capture` / `list_tasks` / `list_inbox` / `get_inbox_message` / `list_repos` / `get_thread` / `get_recent_activity`。
+    - 同步把 `acp/process.rs` 的 `READ_ONLY_TOOLS` 改为从 `mcp::tools::specs()` 派生，不再手写两个。
+16. [ ] 按冻结规则补齐新工具的字段白名单、单次 ≤8KB 与正文 ≤4KB 截断、`truncated` 提示（形状已在 M2.3 定死，M3 不改协议）。
+17. [ ] 会话开始注入快照（≤800 token，模板带版本号）；先协商 `sessionCapabilities.systemPrompt`，不支持则拼首条用户消息。
 18. [ ] 设置页「Agent」一节：数据域开关（邮件正文默认开）、harness 探测状态、Router 模式与端口。
+    - 数据域开关的存储先定（迁移 0013 或配置文件）；开关只影响 `tools/list` 可见集合与调用结果。
 
 ### M4 · TomatoAgent（Tomato-Agent 仓库）
+
+> 开工条件：F1 已冻结（`agent-acp-contract.md` v1）。MCP 只走 stdio；验收第 4 条在 M3 落地前后各跑一次。
 
 19. [ ] 按 `agent-acp-contract.md` 实现 `tomato-agent acp`：`acp/server.py`、`acp/mapping.py`、`engine/loop.py`、`mcp/client.py`、`prompt/system.py`、`llm/openai_compat.py`。
 20. [ ] 环境变量只接 Router 地址与本地 token；`WIRE_API` 恒 `chat`，不实现 responses 客户端。
@@ -246,3 +258,4 @@ M1 Desk 骨架 ────────────────┘              
 - 2026-12-01 16:35：**M1 完成**。ACP client、假 harness、归一化事件 + 16ms 合帧、迁移 0012 四表、第七个视图「对话」与流式渲染全部落地；后端 196 单测 + 7 集成测试、`clippy -D warnings`、前端 75 单测与构建全绿。偏差与验证明细见 `2026-12-01-agent-m1-skeleton.md` 的「实施记录」。下一步：M2 把假 agent 换成 `opencode acp`，前端与 `domain`/`application` 预期零改动。
 - 2026-12-01 16:50：**M0 完成**（Router 0.2.0，chat 入口 + 生命周期五件套 + `--check` 契约化，63 单测 + 16 集成）。Desk 侧完成 F3 回执：用 release 二进制实测 `/healthz`、`/readyz`、`/v1/models`、`/admin/status`、`--check` 两段式与 chat 帧序列，全部可照写；发现一处缺口——`/healthz` 不含 `require_auth`，附着到开了鉴权的实例会「网关活着但界面说不可用」，Desk 改用 `/v1/models` 的 401 探测，不改 Router 契约。M2 细化计划已产出（`2026-12-01-agent-m2-end-to-end.md`），并更正跨仓计划四处与代码不符的表述：Desk 没有 loopback bridge（建议 MCP 改 stdio 优先）、`create_conversation` 写死 `fake`、`session/prompt` 缺首块/块间超时、`request_permission` 恒拒绝可能挡掉 MCP 工具。
 - 2026-12-01 17:15：**M2.2 主体完成**。`infrastructure/agent/router/` 落地探测（`service` → `features` → `/v1/models` 三段判定，401 判「需令牌」）、`router.toml` 投影、`--check --structure-only --check-json` 保存闸、托管拉起与 stderr 诊断；命令层加 `get_agent_router_status`，对话页工具栏显示网关徽标。MCP 传输定为 stdio（规范 §6.1 / D18），托管实例不绑父进程（§5.2 / D19）。后端 217 单测 + 12 集成（含 5 条跑真实 Router 进程）、clippy 与前端 81 单测全绿。剩余：附着模式 `/admin/status` 读取与模式标注、随机端口回退、启动时托管决策。
+- 2026-12-01 18:10：**Step 0 契约冻结完成**。F1（`agent-acp-contract.md` v1）与 F4（规范 §6.5）提前冻结：MCP 只走 stdio、权限改为只读工具 `allow_once`、工具清单统一为十个并逐项列出；F4 冻结 schema 约定、8KB/4KB 截断、白名单、错误语义与增量变更规则。跨仓依赖改为 M3 只依赖 F4、M4 只依赖 F1，不再等 M2 收尾；M3/M4 步骤补上 `READ_ONLY_TOOLS` 派生、快照能力位协商与数据域开关存储待定项。M2 计划补记两个代码缺口（spawn 无 env 注入、描述符无写入入口），留待 M2.4。验证：仅文档与注释，未跑构建。

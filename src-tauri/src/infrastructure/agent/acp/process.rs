@@ -320,6 +320,8 @@ fn reply_to_agent_request(id: Value, method: &str, params: &Value) -> String {
 
 /// 本仓库 MCP server 暴露的全部工具（`infrastructure::agent::mcp::tools::specs()`）。
 /// 全是只读查询，所以可以整体放行。
+///
+/// M2 只有两个，所以先写死；M3 补到十个时改为从 `specs()` 派生，别再手写列表。
 const READ_ONLY_TOOLS: [&str; 2] = ["workstation_overview", "search_workstation"];
 
 /// 该批就返回要选的 `optionId`，不该批返回 `None`。

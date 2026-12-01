@@ -1,8 +1,8 @@
 # TomatoAgent ACP 契约（交接给 Agent 侧）
 
-- 状态：草案，待双方确认；TomatoAgent 侧据此单独改动
+- 状态：**已冻结 v1（2026-12-01，F1）**；TomatoAgent 侧据此独立改动。变更需 Desk 与 Agent 双端同改。
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01（模型端点改为指向本机 TomatoRouter，`WIRE_API` 恒为 `chat`，Agent 侧不再处理上游协议差异）
+- 最后更新：2026-12-01（F1 冻结：MCP 只走 stdio、权限改为只读放行、工具清单统一为十个；模型端点指向本机 TomatoRouter，`WIRE_API` 恒为 `chat`）
 - 对应客户端：TomatoDesk `infrastructure/agent/acp/`
 - 协议：Agent Client Protocol v1（JSON-RPC 2.0 over stdio），schema 以 `agentclientprotocol.com/protocol/v1/schema` 为准
 
@@ -43,7 +43,7 @@
 | ---------------------------------------------------- | --------------------------------------------------------------- |
 | `protocolVersion`                                    | `1`；不支持就返回你能支持的最高版本，客户端会主动断开并提示升级 |
 | `agentInfo`                                          | `{name, title, version}`，版本会显示在设置页                    |
-| `agentCapabilities.mcpCapabilities.http`             | 建议 `true`（否则客户端只能给你 stdio 形态的 MCP）              |
+| `agentCapabilities.mcpCapabilities.http`             | 可选；v1.0.0 不使用（客户端只注入 stdio）                       |
 | `agentCapabilities.loadSession`                      | v1.0.0 建议 `false`（见 §6）                                    |
 | `agentCapabilities.promptCapabilities`               | 只需 `text`；图片/音频不要求                                    |
 | `agentCapabilities.sessionCapabilities.systemPrompt` | 若支持 `append` 模式，客户端会把工作站快照放这里，强烈建议支持  |
@@ -58,22 +58,20 @@
 | `cwd`        | 绝对路径，指向 `%APPDATA%\com.tomatodesk.app\agent-sandbox`（空目录）。**不是仓库**，不要在这里找代码 |
 | `mcpServers` | 见下                                                                                                  |
 
-`mcpServers` 两种形态，客户端按你声明的 `mcpCapabilities.http` 选择：
+`mcpServers` 只有 stdio 一种形态（F1 冻结；D18）。没有本地 HTTP 端点，也没有令牌：
 
 ```
-// http（首选）
-{"type":"http","name":"tomatodesk","url":"http://127.0.0.1:<port>/mcp",
- "headers":[{"name":"Authorization","value":"Bearer <token>"}]}
-
-// stdio（兜底，command 为绝对路径）
-{"name":"tomatodesk","command":"C:\\...\\tomatodesk-mcp.exe","args":[],"env":[]}
+{"name":"tomatodesk","command":"C:\\...\\tomatodesk.exe","args":["--mcp-stdio"],
+ "env":{"TOMATODESK_DB_PATH":"C:\\...\\tomatodesk.db"}}
 ```
+
+`command` 是 Desk 主程序的绝对路径，`args` 固定 `["--mcp-stdio"]`。子进程由你按需 spawn，随会话退出。
 
 要求：
 
-- 收到后立即连接并 `tools/list`，把工具暴露给模型；连接失败要在 `session/new` 里返回错误，不要静默降级成「没有工具」。
+- 收到后立即 spawn 并 `tools/list`，把工具暴露给模型；连接/启动失败要在 `session/new` 里返回错误，不要静默降级成「没有工具」。
 - 工具调用超时建议 15 秒，失败结果要回灌给模型而不是中断整轮。
-- **凭据不得写日志、不得回显**（`headers` 里是 token）。
+- **数据库路径只用于启动子进程，不得写日志、不得回显给模型。**
 
 返回值：`{sessionId}`，后续所有请求都用它。
 
@@ -117,9 +115,14 @@ v1.0.0 建议 `loadSession: false`。理由：Desk 自己的 transcript 是权�
 
 ## 7. 权限请求
 
-本版客户端**一律拒绝**：收到 `session/request_permission` 时自动选择「拒绝」选项，并在界面上提示「Agent 请求了额外权限，已拒绝」。
+默认拒绝，**只读工具例外**：Desk 只在以下两条同时成立时返回 `allow_once`（不返回「永远允许」）：
 
-所以：主流程不要依赖权限请求。需要写文件、跑命令的能力在本版根本不该出现。
+1. `toolCall.kind == "read"`，或工具名在数据面工具清单内（当前 `workstation_overview` / `search_workstation`，M3 后扩展为十个）；
+2. harness 提供的选项里有 `allow_once`（没有就退到第一个 `allow*`）。
+
+其余一律回 `cancelled`，写类（`edit` / `delete` / `move` / `execute`）永远不放行。
+
+所以：主流程不要依赖权限请求。写文件、跑命令的能力在本版根本不该出现；MCP 只读工具也不应被包装成需要写权限的调用。
 
 ## 8. 配置来源
 
@@ -155,7 +158,7 @@ TomatoAgent 不读自己的配置文件，全部由客户端通过环境变量�
 1. `echo '' | tomato-agent acp` 能正常退出，退出码 0。
 2. 启动后 stdout 第一行是合法 JSON，且没有日志混入。
 3. 发 `initialize` 得到 `protocolVersion: 1` 与 `agentCapabilities`。
-4. 发 `session/new`（带 http MCP）能连上，`tools/list` 返回八个工具。
+4. 发 `session/new`（带 stdio MCP）能连上，`tools/list` 返回 Desk 注入的非空工具列表（v1.0.0 最终为十个；M3 落地前可用现有两个先验通路，M3 后重跑本条）。
 5. 发 `session/prompt`「我最近收了什么」，能收到多个 `agent_message_chunk`，最后 `stopReason: "end_turn"`。
 6. 同一轮中途发 `session/cancel`，3 秒内以 `cancelled` 收尾，且不再有新 chunk。
 7. 断开 MCP 后 `session/new` 返回明确错误，而不是空工具列表。
@@ -167,6 +170,7 @@ TomatoAgent 不读自己的配置文件，全部由客户端通过环境变量�
 
 - 用官方 `agent-client-protocol` Python SDK 起 server，不要手写 JSON-RPC 分发。
 - 主循环：`session/prompt` → 调模型（流式）→ 若有 tool_call 则调 MCP → 回灌 → 继续，直到无工具调用。
+- MCP 走 stdio：按 `session/new.mcpServers` 起子进程，JSONL 收发，不要实现本地 HTTP 客户端。
 - 事件映射：模型 delta → `agent_message_chunk`；reasoning delta → `agent_thought_chunk`；MCP 调用 → `tool_call` + `tool_call_update`。
 - 取消用 `asyncio.CancelledError` 贯通，别用全局标志位轮询。
 - 复用现有 `backend/app/llm/compatible_client.py`，它是 OpenAI 兼容客户端，中转站直接可用。
@@ -177,7 +181,7 @@ TomatoAgent 不读自己的配置文件，全部由客户端通过环境变量�
 | ------ | ------------------------------------------------------------- |
 | 启动   | spawn `tomato-agent acp`，注入 §8 环境变量，cwd 为空沙箱目录  |
 | 握手   | 发 §2.1，校验 §2.2，版本不符直接断开                          |
-| 建会话 | 发 §3，注入 MCP（http 优先，stdio 兜底）                      |
+| 建会话 | 发 §3，注入 stdio MCP（无 HTTP、无令牌）                      |
 | 发消息 | 写消息落库（`streaming`），再发 `session/prompt`              |
 | 收流   | 归一化 → 16ms 合帧 → 前端订阅                                 |
 | 取消   | 发 `session/cancel`，3 秒后杀进程                             |

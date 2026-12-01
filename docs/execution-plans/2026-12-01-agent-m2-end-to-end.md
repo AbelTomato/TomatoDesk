@@ -1,8 +1,8 @@
 # 实施计划：M2 · 端到端（Desk + Router）
 
-- 状态：进行中（M2.1–M2.3 完成；M2.5 重放完成、端到端待 harness；M2.6 首版完成；M2.4 未动）
+- 状态：进行中（M2.1–M2.3 完成；M2.5 重放完成、端到端待 harness；M2.6 首版完成；M2.4 未动；F4 已提前冻结）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01 17:50
+- 最后更新：2026-12-01 18:10
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M2 展开）
 - 前置：M0 已完成（Router `0.2.0`，63 单测 + 16 集成）、M1 已完成（Desk 骨架，196 单测 + 7 集成）
 - 规范依据：`docs/design/agent-integration.md` §3.2、§4、§5.3–§5.7、§6、§8
@@ -89,7 +89,7 @@ M2 的处理（不改 Router 契约，避免 F3 冻结后双端同改）：
 | 方案 | 成本 | 收益 | 风险 |
 | ---- | ---- | ---- | ---- |
 | A. 新增 axum + `127.0.0.1:0` + 随机 token | 新依赖树、端口与生命周期、鉴权中间件 | 与规范 §6.1 一致；工具能读内存态 | 多一套服务要管；关窗/崩溃要收干净 |
-| **B. stdio 优先：同二进制 `--mcp-stdio` 子命令**（建议） | 一个子命令 + 一个只读 SQLite 连接 | 零端口、零 token、工具代码同 crate 直接复用仓储；进程随 harness 生死 | 拿不到内存态（v1.0.0 八个工具全是 DB 读，用不上） |
+| **B. stdio 优先：同二进制 `--mcp-stdio` 子命令**（建议） | 一个子命令 + 一个只读 SQLite 连接 | 零端口、零 token、工具代码同 crate 直接复用仓储；进程随 harness 生死 | 拿不到内存态（v1.0.0 十个工具全是 DB 读，用不上） |
 
 **已定：选 B，stdio 优先（2026-12-01 确认，规范 §6.1 已改，记入 D18）。** 理由：
 
@@ -107,6 +107,10 @@ M2 的处理（不改 Router 契约，避免 F3 冻结后双端同改）：
 - 新会话无法选后端，切换 harness 无从谈起。
 
 处理：`create_conversation(provider_id, model)` 改成双入参；`seed_default_provider` 降级为 `--features fixtures` 下才写，发布构建改由设置页的「探测」写入真实描述符（OpenCode / Codex / TomatoAgent 各一条，`enabled` 按探测结果）。`agent_providers` 表已有全部字段，不需要迁移。
+
+**2026-12-01 18:10 核对：只完成了前一半。** `create_conversation` 已是双入参，`resolve_provider` 会按探测结果挑；但 `lib.rs:152` 仍无条件调用 `seed_default_provider()`，发布构建也会写入指向不存在的 `fake-acp-agent` 的描述符；也没有 provider 的新增/更新命令与设置页入口。这一半并入 M2.4 的 14a。
+
+**同一处还有第二个缺口：`acp::spawn(command, args, cwd)` 没有 env 参数。** `Provider` 结构也没有环境变量或配置投影字段，所以 OpenCode 拿不到 `OPENCODE_CONFIG`、TomatoAgent 拿不到 `TOMATODESK_LLM_*`、Codex 拿不到 `CODEX_HOME`。三个 harness 共用这一条启动上下文，并入 M2.4 的 13a。
 
 ### 2.3 `session/prompt` 没有首块 / 块间超时（M1 偏差 #8）
 
@@ -164,11 +168,13 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 ### M2.4 · OpenCode 描述符与配置投影
 
 13. [ ] 装 OpenCode（`npm i -g opencode-ai` 或官方安装脚本），确认 `opencode acp` 能起。**本机尚未安装，这一条没做。**
+13a. [ ] **启动上下文（env / 配置投影）**：`Provider` 增加启动环境与配置投影入口，`acp::spawn` 接收 env map。OpenCode 的 `OPENCODE_CONFIG`、TomatoAgent 的 `TOMATODESK_LLM_*`、Codex 的 `CODEX_HOME` 共用这一条路径。当前 `spawn(command, args, cwd)` 没有 env，三个 harness 都接不上（见 §2.2 末段）。
 14. [ ] 描述符：`kind=acp`、`command="opencode"`、`args=["acp"]`、`cwd`=空沙箱、`endpoint=chat`、`mcp_injection=acp`、`readonly=true`。
+14a. [ ] **描述符入口**：新增 provider 的新增/更新命令与设置页 Harness 区（探测状态、启用开关）；`seed_default_provider` 收进 `--features fixtures`，发布构建不再写 fake 描述符。
 15. [ ] 投影 `OPENCODE_CONFIG`：`providers.tomatodesk`（`settings.baseURL` 指向 `http://127.0.0.1:8787/v1`、`env:["TOMATODESK_LLM_KEY"]`）+ 顶层 `model` + `policies` deny 编辑与 shell。生成文件必须**自包含**（`OPENCODE_CONFIG` 可能是整体替换，见 §5 spike）。
 16. [x] 会话入参改造（§2.2）：`create_conversation(provider_id, model)`；未指定时按「探测通过优先」挑一个启用的 harness；前端加后端与模型两个选择器（模型来自 `/v1/models`）。
 17. [x] 补 `session/prompt` 首块 45s / 块间 90s 超时（§2.3）：用 `watch` 版本号做看门狗，任何 `session/update` 都算「还活着」；超时先发 `cancel` 而不是杀进程，文案区分「没开始」与「卡住」。
-18. [ ] spike 结论落地：`session/request_permission` 已按 §2.4 放行只读工具（`workstation_overview` / `search_workstation` + ACP `kind=read`，只给 `allow_once`），**真实 harness 是否真会问仍需 OpenCode 复验**；`OPENCODE_CONFIG` 替换还是合并、`opencode acp` 是否连共享后台服务，随 13–15 一起做。
+18. [ ] spike 结论落地：`session/request_permission` 已按 §2.4 放行只读工具（`workstation_overview` / `search_workstation` + ACP `kind=read`，只给 `allow_once`），契约 §7 已同步为「只读放行一次、其余拒绝」，**真实 harness 是否真会问仍需 OpenCode 复验**；`READ_ONLY_TOOLS` 目前写死两个，M3 改为从 `mcp::tools::specs()` 派生；`OPENCODE_CONFIG` 替换还是合并、`opencode acp` 是否连共享后台服务，随 13–15 一起做。
 
 **独立验收**：不注入 MCP，先让 OpenCode 正常出字（证明 Router + 投影 + 模型选择都对），再注入 MCP 看工具是否出现。
 
@@ -196,7 +202,7 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 | S1 | `opencode acp` 是否吃 `session/new` 的 `mcpServers` | 不吃就得标 `mcp_injection=config`，两边都配会重复出现工具 | 起会话后让 Agent 列工具，看有没有 `search_workstation` |
 | S2 | `OPENCODE_CONFIG` 是替换还是合并 | 替换则生成文件必须自包含 | 只在生成文件里配一个 provider，看用户级配置是否还在 |
 | S3 | `opencode acp` 是否连用户级共享后台服务 | 会的话会话与 TUI 混在一起 | 开两个 `opencode acp`，看是否互相干扰 |
-| S4 | `session/request_permission` 拒绝是否挡掉 MCP 工具调用 | 挡掉则要按 §2.4 放行只读工具 | 已按 §2.4 实现放行（只读工具 + `kind=read`，仅 `allow_once`，边界写在 `process.rs` 注释里）；**真实 harness 是否真会发这个请求仍需 OpenCode 复验**（S1–S3 同样待 13–15） |
+| S4 | `session/request_permission` 拒绝是否挡掉 MCP 工具调用 | 挡掉则要按 §2.4 放行只读工具 | 已按 §2.4 实现放行（只读工具 + `kind=read`，仅 `allow_once`，边界写在 `process.rs` 注释里），契约 §7 已同步为「只读放行一次、其余拒绝」；**真实 harness 是否真会发这个请求仍需 OpenCode 复验**（S1–S3 同样待 13–15） |
 
 ## 6. 涉及文件与模块
 
@@ -319,3 +325,14 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 - 2026-12-01 17:00：传输方案确认，规范 §6.1 改为 stdio 单一路径，并同步 §5.5 / §6.4 / §11 / 决策记录（D18）；跨仓计划的 M2 第 14 条与 M5 打包条目同步。
 - 2026-12-01 17:50：M2.5 会话重放落地（含一条事件泵并发修复），M2.6 首版表单与保存闸落地；M2.2 附着模式与随机端口补齐，M2.3 全量勾选。剩余阻塞：OpenCode 未安装 + 网关还没有真实 provider 配置，端到端（M2.5 第 19 条）与 S1–S3 无法验证。
 - 2026-12-01 17:15：M2.2 主体落地（探测 / 投影 / 拉起 / 校验闸 / 命令 / 前端徽标），5 条 Router 集成测试跑真进程验证。发现规范 §5.2 与 §5.3 关于 `--parent-pid` 的矛盾，按 §5.3 处理并改规范（D19）。剩余：附着模式的 `/admin/status` 读取与模式标注、随机端口回退、启动时托管决策，以及 M2.3 起的 MCP 数据面。
+- 2026-12-01 18:10：**Step 0 契约冻结**。F4 提前于 M2 收尾冻结（规范 §6.5）：十个工具、schema 约定、8KB/4KB 截断、白名单、错误语义与增量变更规则；F1（`agent-acp-contract.md`）同步冻结，MCP 改为 stdio 唯一、权限改为只读放行。核对代码时发现两个计划里没写清的缺口，已补进 §2.2 与 M2.4：`acp::spawn` 没有 env 参数（三个 harness 都接不上）、`seed_default_provider` 仍在发布构建无条件写入且没有描述符入口。验证：仅文档与代码注释，未跑构建。
+
+## 12. F4 冻结回执（2026-12-01，提前于 M2 收尾）
+
+F4 原定在 M2 结束冻结，但 M2.3 的两个工具已经把协议形状、字段白名单、8KB/4KB 截断与错误语义跑通，M3 只是增量加工具。经核对，提前冻结不会让 M3 改契约，于是把冻结点前移，解除 M3 对真实 harness 链路的等待。
+
+- **冻结物**：`docs/design/agent-integration.md` §6.5；工具清单十个（`workstation_overview` / `search_workstation` / `list_captures` / `get_capture` / `list_tasks` / `list_inbox` / `get_inbox_message` / `list_repos` / `get_thread` / `get_recent_activity`）。
+- **不变**：stdio 单一路径（D18）、`tools/list` / `tools/call` 形状、`additionalProperties: false`、单次 8 KB、正文 4 KB、`truncated` + `note`、逐字段白名单。
+- **可变（增量）**：新增工具、新增可选参数；数据域开关只影响 `tools/list` 可见集合与调用结果。
+- **需双端同改**：改已有工具的入参与结果形状、改截断或白名单规则，升 `v1.x`。
+- **未随本次冻结**：数据域开关的存储方案（M3 决定）；`acp/process.rs` 的 `READ_ONLY_TOOLS` 仍写死两个，M3 改为从 `mcp::tools::specs()` 派生。
