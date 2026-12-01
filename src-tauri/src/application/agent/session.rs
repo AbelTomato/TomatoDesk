@@ -460,8 +460,16 @@ impl AgentRuntime {
                 conversation_id: session.conversation_id.clone(),
                 reason: "harness_exited".into(),
             });
+            // 只删自己。旧进程退出可能晚于新会话建立（重启、崩溃后立刻重发），
+            // 按 id 无条件删会把刚建好的会话一起清掉，下一轮又得重新握手——
+            // 表现为「每发一条都要冷启动一次」。
             let mut sessions = runtime.sessions.lock().await;
-            sessions.remove(&session.conversation_id);
+            if sessions
+                .get(&session.conversation_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &session))
+            {
+                sessions.remove(&session.conversation_id);
+            }
         });
     }
 
