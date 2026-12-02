@@ -48,13 +48,29 @@ pub fn classify(error: &AcpError, stderr_tail: &[String]) -> Failure {
         };
     }
 
-    // 数据面起不来时 harness 通常先报 MCP 相关失败，再以 `-32603` 收场。
+    // 超时要先判：stderr 里残留的 MCP 日志会把 `session/new` 的挂起误判成「数据面启动失败」，
+    // 而真相是「对端根本没在预算内回话」——两者的下一步动作完全不同。
+    if let AcpError::Timeout(stage) = error {
+        return Failure {
+            code: "timeout",
+            message: match last_line(stderr_tail) {
+                Some(line) => {
+                    format!("等待 {stage} 超时，harness 未在预算内回话（最后一行：{line}）")
+                }
+                None => format!("等待 {stage} 超时，harness 未在预算内回话"),
+            },
+        };
+    }
+
+    // 数据面起不来时 harness 通常先报 MCP 相关失败，再以 `-32603` 收场。原文要留着：
+    // 它的 `data.code`（`mcp_startup_failed` / `unsupported_mcp_transport`）是唯一线索。
     if mentions_mcp_startup(&haystack) {
         return Failure {
             code: "mcp_startup_failed",
-            message:
-                "数据面启动失败：检查 Desk 数据库是否可读，以及 `tomatodesk --mcp-stdio` 能否启动"
-                    .to_owned(),
+            message: match last_line(stderr_tail) {
+                Some(line) => format!("数据面启动失败：{error}（harness：{line}）"),
+                None => format!("数据面启动失败：{error}"),
+            },
         };
     }
 
@@ -165,6 +181,37 @@ mod tests {
         assert_eq!(failure.code, "request_rejected");
         assert!(
             failure.message.contains("mcpServers.0"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn timeout_is_not_masked_by_stale_mcp_log_lines() {
+        // 真实案例：`session/new` 挂到 30 秒超时，stderr 里还留着 MCP 相关日志，
+        // 结果被报成「数据面启动失败」，排查方向直接跑偏。
+        let error = AcpError::Timeout("session/new");
+        let failure = classify(
+            &error,
+            &lines(&["INFO app.acp.server: session mcp startup failed code=unknown"]),
+        );
+        assert_eq!(failure.code, "timeout");
+        assert!(
+            failure.message.contains("session/new"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn mcp_startup_failure_keeps_the_rpc_detail() {
+        let error = AcpError::Protocol(
+            "session/new: MCP server failed to start（-32603）：mcp_startup_failed".into(),
+        );
+        let failure = classify(&error, &[]);
+        assert_eq!(failure.code, "mcp_startup_failed");
+        assert!(
+            failure.message.contains("mcp_startup_failed"),
             "{}",
             failure.message
         );
