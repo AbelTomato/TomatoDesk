@@ -12,7 +12,7 @@ use super::{
     AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
     CaptureRepository, DbError, DbResult, GithubReleaseRepository, GithubRepoRepository,
     GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository, InboxRuleRepository,
-    InboxSourceRepository, SyncRunRepository, TagRepository, TaskRepository,
+    InboxSourceRepository, SettingRepository, SyncRunRepository, TagRepository, TaskRepository,
 };
 
 struct Migration {
@@ -94,6 +94,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 12,
         name: "agent",
         sql: include_str!("../../../migrations/0012_agent.sql"),
+        message: None,
+    },
+    Migration {
+        version: 13,
+        name: "app_settings",
+        sql: include_str!("../../../migrations/0013_app_settings.sql"),
         message: None,
     },
 ];
@@ -344,6 +350,10 @@ impl Database {
 
     pub fn agent_messages(&self) -> AgentMessageRepository {
         AgentMessageRepository::new(self.clone())
+    }
+
+    pub fn settings(&self) -> SettingRepository {
+        SettingRepository::new(self.clone())
     }
 
     pub(super) fn connection(&self) -> DbResult<MutexGuard<'_, Connection>> {

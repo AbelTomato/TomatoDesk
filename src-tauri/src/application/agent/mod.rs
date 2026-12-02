@@ -6,6 +6,7 @@
 pub mod gateway;
 pub mod router_config;
 pub mod session;
+pub mod settings;
 pub mod stream;
 
 pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource};

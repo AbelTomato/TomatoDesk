@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use crate::{
     commands::error::{CommandError, CommandResult},
+    domain::agent::DataScopes,
     domain::{
         CaptureCursor, CaptureKind, CapturePageQuery, CaptureSort, EmailTls, InboxAction,
         InboxMessageCursor, InboxPageQuery, InboxRuleAction, InboxRuleFilter, InboxRuleForm,
@@ -1121,5 +1122,28 @@ pub struct AgentConversationInput {
 impl AgentConversationInput {
     pub(super) fn validate(self) -> CommandResult<String> {
         required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)
+    }
+}
+
+/// 数据域开关入参：五个都要显式给出，避免「漏传一个键」被静默当成关闭或开启。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentDataScopesInput {
+    pub captures: bool,
+    pub tasks: bool,
+    pub inbox: bool,
+    pub repos: bool,
+    pub email_body: bool,
+}
+
+impl AgentDataScopesInput {
+    pub(super) fn into_scopes(self) -> DataScopes {
+        DataScopes {
+            captures: self.captures,
+            tasks: self.tasks,
+            inbox: self.inbox,
+            repos: self.repos,
+            email_body: self.email_body,
+        }
     }
 }

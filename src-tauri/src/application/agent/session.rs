@@ -19,9 +19,9 @@ use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
     domain::agent::{
-        AgentEvent, Conversation, ConversationSummary, McpInjection, Message, MessagePartKind,
-        MessageRole, MessageStatus, NewConversation, NewMessage, PlanEntry, ProbeStatus, Provider,
-        ProviderEndpoint, ProviderKind,
+        AgentEvent, Conversation, ConversationSummary, DataScopes, McpInjection, Message,
+        MessagePartKind, MessageRole, MessageStatus, NewConversation, NewMessage, PlanEntry,
+        ProbeStatus, Provider, ProviderEndpoint, ProviderKind,
     },
     infrastructure::{
         agent::acp::{
@@ -229,6 +229,20 @@ impl AgentRuntime {
 
     pub fn list_conversations(&self, limit: u32) -> Result<Vec<ConversationSummary>, AgentError> {
         Ok(self.database.agent_conversations().list(limit)?)
+    }
+
+    /// 设置页用的 harness 列表：不拉起进程，只读描述符。
+    pub fn providers(&self) -> Result<Vec<Provider>, AgentError> {
+        Ok(self.database.agent_providers().list()?)
+    }
+
+    /// 数据域开关：MCP 子进程每次 `tools/list` / `tools/call` 都会重新读一次。
+    pub fn data_scopes(&self) -> Result<DataScopes, AgentError> {
+        super::settings::data_scopes(&self.database)
+    }
+
+    pub fn save_data_scopes(&self, scopes: DataScopes) -> Result<DataScopes, AgentError> {
+        super::settings::save_data_scopes(&self.database, scopes)
     }
 
     /// 新建会话。`provider_id` 为空时自动挑一个可用的 harness。

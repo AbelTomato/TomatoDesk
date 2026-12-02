@@ -10,7 +10,6 @@
 pub mod limit;
 mod protocol;
 mod server;
-mod tools;
+pub mod tools;
 
 pub use server::{DB_PATH_ENV, run_stdio};
-pub use tools::specs;

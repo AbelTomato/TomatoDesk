@@ -7,13 +7,14 @@ use crate::{
         AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW, RouterConfigService,
         RouterConfigView, SaveOutcome,
     },
-    domain::agent::{Conversation, ConversationSummary, Message, Provider},
+    domain::agent::{Conversation, ConversationSummary, DataScopes, Message, Provider},
 };
 
 use super::{
     dto::{
-        AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
-        RouterProviderKeyInput, SaveRouterConfigInput, SendAgentMessageInput, parse_input,
+        AgentConversationInput, AgentDataScopesInput, AgentMessagesInput,
+        CreateAgentConversationInput, RouterProviderKeyInput, SaveRouterConfigInput,
+        SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -71,6 +72,24 @@ pub(super) async fn probe_agent_providers_in(
     runtime.probe().await.map_err(Into::into)
 }
 
+/// 设置页的 harness 列表：只读描述符，不拉起进程。
+pub(super) fn list_agent_providers_in(runtime: &AgentRuntime) -> CommandResult<Vec<Provider>> {
+    runtime.providers().map_err(Into::into)
+}
+
+pub(super) fn get_agent_data_scopes_in(runtime: &AgentRuntime) -> CommandResult<DataScopes> {
+    runtime.data_scopes().map_err(Into::into)
+}
+
+pub(super) fn save_agent_data_scopes_in(
+    runtime: &AgentRuntime,
+    input: AgentDataScopesInput,
+) -> CommandResult<DataScopes> {
+    runtime
+        .save_data_scopes(input.into_scopes())
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub fn list_agent_conversations(
     runtime: State<'_, Arc<AgentRuntime>>,
@@ -119,6 +138,24 @@ pub async fn probe_agent_providers(
 ) -> CommandResult<Vec<Provider>> {
     let runtime = Arc::clone(runtime.inner());
     probe_agent_providers_in(&runtime).await
+}
+
+#[tauri::command]
+pub fn list_agent_providers(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<Vec<Provider>> {
+    list_agent_providers_in(&runtime)
+}
+
+#[tauri::command]
+pub fn get_agent_data_scopes(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<DataScopes> {
+    get_agent_data_scopes_in(&runtime)
+}
+
+#[tauri::command]
+pub fn save_agent_data_scopes(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<DataScopes> {
+    save_agent_data_scopes_in(&runtime, parse_input(input)?)
 }
 
 /// 只读探测网关：不拉起进程、不改配置。

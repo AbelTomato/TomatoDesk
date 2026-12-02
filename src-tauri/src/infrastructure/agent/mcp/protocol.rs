@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use crate::domain::agent::DataScopes;
+
 use super::tools;
 
 /// 我们默认声明的协议版本。客户端报了别的版本就回它的——工具能力在两个版本里一致，
@@ -37,8 +39,8 @@ pub fn initialize_result(params: &Value) -> Value {
     })
 }
 
-pub fn tools_list_result() -> Value {
-    let tools: Vec<Value> = tools::specs()
+pub fn tools_list_result(scopes: &DataScopes) -> Value {
+    let tools: Vec<Value> = tools::specs(scopes)
         .into_iter()
         .map(|spec| {
             json!({
@@ -86,9 +88,9 @@ mod tests {
 
     #[test]
     fn tools_list_carries_schemas() {
-        let result = tools_list_result();
+        let result = tools_list_result(&DataScopes::default());
         let tools = result["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert!(tool["name"].as_str().is_some());
             assert!(tool["description"].as_str().is_some());

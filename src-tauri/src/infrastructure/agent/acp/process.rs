@@ -11,11 +11,11 @@
 //!    `kill_on_drop(true)` 兜底，会话对象被丢弃时不留孤儿。
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::Path,
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -318,11 +318,14 @@ fn reply_to_agent_request(id: Value, method: &str, params: &Value) -> String {
     line
 }
 
-/// 本仓库 MCP server 暴露的全部工具（`infrastructure::agent::mcp::tools::specs()`）。
-/// 全是只读查询，所以可以整体放行。
-///
-/// M2 只有两个，所以先写死；M3 补到十个时改为从 `specs()` 派生，别再手写列表。
-const READ_ONLY_TOOLS: [&str; 2] = ["workstation_overview", "search_workstation"];
+/// 本仓库 MCP server 暴露的全部工具，直接从冻结清单派生。
+/// 全是只读查询，所以可以整体放行；加工具时不需要再改这里。
+static READ_ONLY_TOOLS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    crate::infrastructure::agent::mcp::tools::specs(&crate::domain::agent::DataScopes::default())
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect()
+});
 
 /// 该批就返回要选的 `optionId`，不该批返回 `None`。
 fn readonly_approval(params: &Value) -> Option<String> {
@@ -355,7 +358,7 @@ fn is_read_only(tool_call: &Value) -> bool {
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if READ_ONLY_TOOLS.iter().any(|tool| title.contains(tool)) {
+    if READ_ONLY_TOOLS.iter().any(|tool| title.contains(*tool)) {
         return true;
     }
     tool_call.get("kind").and_then(Value::as_str) == Some("read")
@@ -380,6 +383,15 @@ mod tests {
     fn outcome(line: &str) -> Value {
         let frame: Value = serde_json::from_str(line.trim()).expect("合法 JSON");
         frame["result"]["outcome"].clone()
+    }
+
+    /// 权限白名单必须与冻结清单同步：手写列表漏一个，Agent 就会停在「要去查」。
+    #[test]
+    fn read_only_tools_are_derived_from_the_frozen_list() {
+        assert_eq!(READ_ONLY_TOOLS.len(), 10);
+        assert!(READ_ONLY_TOOLS.contains("workstation_overview"));
+        assert!(READ_ONLY_TOOLS.contains("get_recent_activity"));
+        assert!(!READ_ONLY_TOOLS.contains("delete_everything"));
     }
 
     /// 只读 MCP 工具必须放行，否则 Agent 停在「我要去查」什么也查不到。

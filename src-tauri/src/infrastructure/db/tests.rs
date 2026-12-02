@@ -5,7 +5,7 @@ use crate::domain::{
     InboxRuleFilter, InboxRuleForm, InboxRulePreview, InboxScope, InboxSourceKind, InboxTab,
     KeysetCursor, LabelSource, NewCapture, NewInboxMessage, NewSyncRun, NewTask, ReadBackAction,
     ReadBackErrorKind, SyncRunStatus, TaskPageQuery, TaskStatus, ThreadKind, ThreadQuery,
-    ThreadRelationship, ThreadState, ThreadSummary, TriageOutcome,
+    ThreadRelationship, ThreadState, ThreadSummary, TriageOutcome, agent::DATA_SCOPES_KEY,
 };
 use crate::infrastructure::email::{EmailConfig, account_id};
 use crate::infrastructure::link_label::LinkLabels;
@@ -100,7 +100,7 @@ fn migrations_are_idempotent_and_captures_support_crud() {
             )
         })
         .unwrap();
-    assert_eq!(migration_count, 12);
+    assert_eq!(migration_count, 13);
     let captures = db.captures();
     let created = captures
         .create(capture("First title", "first body"))
@@ -1888,7 +1888,7 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(12),
+        Some(13),
         "opening a v5 database lands on the latest version"
     );
     assert_eq!(database.tasks().counts().unwrap().all, 0);
@@ -1903,6 +1903,132 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let reopened = Database::open(&database_path).unwrap();
     assert_eq!(reopened.migrated_to(), None, "nothing left to migrate");
     assert_eq!(reopened.tasks().counts().unwrap().all, 1);
+    drop(reopened);
+    std::fs::remove_dir_all(temp_dir).unwrap();
+}
+
+/// 老用户的库停在 v12：打开时补上 0013，`app_settings` 立即可用，原有数据不受影响。
+#[test]
+fn opening_a_v12_database_adds_app_settings() {
+    let temp_dir = std::env::temp_dir().join(format!("tomatodesk-v12-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let database_path = temp_dir.join("tomatodesk.sqlite3");
+
+    {
+        let connection = rusqlite::Connection::open(&database_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 );",
+            )
+            .unwrap();
+        let legacy = [
+            (
+                1,
+                "initial_schema",
+                include_str!("../../../migrations/0001_initial.sql"),
+            ),
+            (
+                2,
+                "item_body",
+                include_str!("../../../migrations/0002_item_body.sql"),
+            ),
+            (
+                3,
+                "repo_workspace",
+                include_str!("../../../migrations/0003_repo_workspace.sql"),
+            ),
+            (
+                4,
+                "thread_comments",
+                include_str!("../../../migrations/0004_thread_comments.sql"),
+            ),
+            (
+                5,
+                "capture_module",
+                include_str!("../../../migrations/0005_capture_module.sql"),
+            ),
+            (
+                6,
+                "tasks",
+                include_str!("../../../migrations/0006_tasks.sql"),
+            ),
+            (
+                7,
+                "inbox_module",
+                include_str!("../../../migrations/0007_inbox_module.sql"),
+            ),
+            (
+                8,
+                "inbox_read_back",
+                include_str!("../../../migrations/0008_inbox_read_back.sql"),
+            ),
+            (
+                9,
+                "inbox_v06",
+                include_str!("../../../migrations/0009_inbox_v06.sql"),
+            ),
+            (
+                10,
+                "capture_label_source",
+                include_str!("../../../migrations/0010_capture_label_source.sql"),
+            ),
+            (
+                11,
+                "capture_tags_index",
+                include_str!("../../../migrations/0011_capture_tags_index.sql"),
+            ),
+            (
+                12,
+                "agent",
+                include_str!("../../../migrations/0012_agent.sql"),
+            ),
+        ];
+        for (version, name, sql) in legacy {
+            connection.execute_batch(sql).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations(version, name) VALUES (?1, ?2)",
+                    (version, name),
+                )
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO captures(id, kind, source, title, body, created_at, updated_at)
+                 VALUES ('legacy-capture', 'note', 'manual', '升级前写的', '正文',
+                         '2026-11-30T00:00:00.000Z', '2026-11-30T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let database = Database::open(&database_path).unwrap();
+    assert_eq!(
+        database.migrated_to(),
+        Some(13),
+        "opening a v12 database lands on the latest version"
+    );
+    // 新表空着就是默认全开，不需要预置一行。
+    assert_eq!(database.settings().get(DATA_SCOPES_KEY).unwrap(), None);
+    database
+        .settings()
+        .set(DATA_SCOPES_KEY, r#"{"captures":false}"#)
+        .unwrap();
+    assert_eq!(
+        database.settings().get(DATA_SCOPES_KEY).unwrap().as_deref(),
+        Some(r#"{"captures":false}"#)
+    );
+    // 迁移不能碰旧数据。
+    assert!(database.captures().get("legacy-capture").unwrap().is_some());
+    drop(database);
+
+    let reopened = Database::open(&database_path).unwrap();
+    assert_eq!(reopened.migrated_to(), None, "nothing left to migrate");
+    assert!(reopened.captures().get("legacy-capture").unwrap().is_some());
     drop(reopened);
     std::fs::remove_dir_all(temp_dir).unwrap();
 }

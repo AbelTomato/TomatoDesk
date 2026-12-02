@@ -8,8 +8,8 @@ pub use repositories::{
     AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
     CaptureRepository, EmailSourceRow, GITHUB_SOURCE_ID, GithubReleaseRepository,
     GithubRepoRepository, GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository,
-    InboxRuleRepository, InboxSourceRepository, MANUAL_SOURCE_ID, SyncRunRepository, TagRepository,
-    TaskRepository,
+    InboxRuleRepository, InboxSourceRepository, MANUAL_SOURCE_ID, SettingRepository,
+    SyncRunRepository, TagRepository, TaskRepository,
 };
 
 #[cfg(test)]

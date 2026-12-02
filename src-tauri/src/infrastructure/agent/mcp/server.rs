@@ -10,7 +10,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::infrastructure::db::Database;
+use crate::{
+    domain::agent::{DATA_SCOPES_KEY, DataScopes},
+    infrastructure::db::Database,
+};
 
 use super::{
     protocol::{self, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR},
@@ -87,15 +90,16 @@ pub fn handle_line(database: Option<&Database>, line: &str) -> Option<String> {
 
     let result = match method {
         protocol::METHOD_INITIALIZE => protocol::initialize_result(&params),
-        protocol::METHOD_TOOLS_LIST => protocol::tools_list_result(),
+        protocol::METHOD_TOOLS_LIST => protocol::tools_list_result(&data_scopes(database)),
         protocol::METHOD_PING => Value::Object(Default::default()),
         protocol::METHOD_TOOLS_CALL => {
+            let scopes = data_scopes(database);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Default::default()));
-            let outcome = tools::call(database, name, &arguments);
+            let outcome = tools::call(database, &scopes, name, &arguments);
             protocol::tool_call_result(&outcome.text, outcome.is_error)
         }
         other => {
@@ -106,6 +110,22 @@ pub fn handle_line(database: Option<&Database>, line: &str) -> Option<String> {
         }
     };
     Some(protocol::success(id, result).to_string())
+}
+
+/// 每次 `tools/list` / `tools/call` 前读一次开关：旧会话手里的列表可能已经过期。
+///
+/// 库不可用时按全开处理——这时工具只会回「数据库不可用」，没必要再给一层开关错误。
+fn data_scopes(database: Option<&Database>) -> DataScopes {
+    let Some(database) = database else {
+        return DataScopes::default();
+    };
+    match database.settings().get(DATA_SCOPES_KEY) {
+        Ok(value) => DataScopes::from_setting(value.as_deref()),
+        Err(error) => {
+            eprintln!("[tomatodesk-mcp] 读取数据域开关失败，按全开处理：{error}");
+            DataScopes::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -142,11 +162,41 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_returns_two_tools() {
+    fn tools_list_returns_ten_tools() {
         let response =
             handle_line(None, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).expect("有回包");
         let value = parse(&response);
-        assert_eq!(value["result"]["tools"].as_array().expect("tools").len(), 2);
+        assert_eq!(
+            value["result"]["tools"].as_array().expect("tools").len(),
+            10
+        );
+    }
+
+    #[test]
+    fn tools_list_respects_stored_scopes() {
+        let database = Database::in_memory().expect("内存库");
+        database
+            .settings()
+            .set(
+                crate::domain::agent::DATA_SCOPES_KEY,
+                r#"{"captures":false,"tasks":true,"inbox":true,"repos":true,"emailBody":true}"#,
+            )
+            .expect("写开关");
+        let response = handle_line(
+            Some(&database),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        )
+        .expect("有回包");
+        let value = parse(&response);
+        let names: Vec<&str> = value["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), 8);
+        assert!(!names.contains(&"list_captures"));
+        assert!(names.contains(&"workstation_overview"));
     }
 
     #[test]

@@ -145,13 +145,14 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 ### M3 · 数据面完整（Desk）
 
 > 开工条件：F4 已冻结（`agent-integration.md` §6.5），不需要等 M2 的真实 harness。
+> 细化计划：`docs/execution-plans/2026-12-01-agent-m3-data-plane.md`。
 
-15. [ ] 补齐其余八个工具（共十个）：`list_captures` / `get_capture` / `list_tasks` / `list_inbox` / `get_inbox_message` / `list_repos` / `get_thread` / `get_recent_activity`。
+15. [x] 补齐其余八个工具（共十个）：`list_captures` / `get_capture` / `list_tasks` / `list_inbox` / `get_inbox_message` / `list_repos` / `get_thread` / `get_recent_activity`。
     - 同步把 `acp/process.rs` 的 `READ_ONLY_TOOLS` 改为从 `mcp::tools::specs()` 派生，不再手写两个。
-16. [ ] 按冻结规则补齐新工具的字段白名单、单次 ≤8KB 与正文 ≤4KB 截断、`truncated` 提示（形状已在 M2.3 定死，M3 不改协议）。
+16. [x] 按冻结规则补齐新工具的字段白名单、单次 ≤8KB 与正文 ≤4KB 截断、`truncated` 提示（形状已在 M2.3 定死，M3 不改协议）。
 17. [ ] 会话开始注入快照（≤800 token，模板带版本号）；先协商 `sessionCapabilities.systemPrompt`，不支持则拼首条用户消息。
 18. [ ] 设置页「Agent」一节：数据域开关（邮件正文默认开）、harness 探测状态、Router 模式与端口。
-    - 数据域开关的存储先定（迁移 0013 或配置文件）；开关只影响 `tools/list` 可见集合与调用结果。
+    - 数据域开关的存储已定：迁移 `0013` 的 `app_settings` 单键 JSON（见细化计划 D-M3-1）；开关只影响 `tools/list` 可见集合与调用结果。
 
 ### M4 · TomatoAgent（Tomato-Agent 仓库）
 
@@ -259,3 +260,5 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 - 2026-12-01 16:50：**M0 完成**（Router 0.2.0，chat 入口 + 生命周期五件套 + `--check` 契约化，63 单测 + 16 集成）。Desk 侧完成 F3 回执：用 release 二进制实测 `/healthz`、`/readyz`、`/v1/models`、`/admin/status`、`--check` 两段式与 chat 帧序列，全部可照写；发现一处缺口——`/healthz` 不含 `require_auth`，附着到开了鉴权的实例会「网关活着但界面说不可用」，Desk 改用 `/v1/models` 的 401 探测，不改 Router 契约。M2 细化计划已产出（`2026-12-01-agent-m2-end-to-end.md`），并更正跨仓计划四处与代码不符的表述：Desk 没有 loopback bridge（建议 MCP 改 stdio 优先）、`create_conversation` 写死 `fake`、`session/prompt` 缺首块/块间超时、`request_permission` 恒拒绝可能挡掉 MCP 工具。
 - 2026-12-01 17:15：**M2.2 主体完成**。`infrastructure/agent/router/` 落地探测（`service` → `features` → `/v1/models` 三段判定，401 判「需令牌」）、`router.toml` 投影、`--check --structure-only --check-json` 保存闸、托管拉起与 stderr 诊断；命令层加 `get_agent_router_status`，对话页工具栏显示网关徽标。MCP 传输定为 stdio（规范 §6.1 / D18），托管实例不绑父进程（§5.2 / D19）。后端 217 单测 + 12 集成（含 5 条跑真实 Router 进程）、clippy 与前端 81 单测全绿。剩余：附着模式 `/admin/status` 读取与模式标注、随机端口回退、启动时托管决策。
 - 2026-12-01 18:10：**Step 0 契约冻结完成**。F1（`agent-acp-contract.md` v1）与 F4（规范 §6.5）提前冻结：MCP 只走 stdio、权限改为只读工具 `allow_once`、工具清单统一为十个并逐项列出；F4 冻结 schema 约定、8KB/4KB 截断、白名单、错误语义与增量变更规则。跨仓依赖改为 M3 只依赖 F4、M4 只依赖 F1，不再等 M2 收尾；M3/M4 步骤补上 `READ_ONLY_TOOLS` 派生、快照能力位协商与数据域开关存储待定项。M2 计划补记两个代码缺口（spawn 无 env 注入、描述符无写入入口），留待 M2.4。验证：仅文档与注释，未跑构建。
+
+- 2026-12-01 18:29：**M3 细化计划产出**（`2026-12-01-agent-m3-data-plane.md`）。确定数据域开关存 `0013 app_settings` 单键 JSON（MCP 子进程只读同库即可读到）、八个工具的入参与白名单、`tools/list`/`tools/call` 按域过滤、`READ_ONLY_TOOLS` 从 `specs()` 派生、快照六段与字符/字节双上限、`tools.rs` 先拆后补；并定下六处风险与回滚。M3 未开工。
