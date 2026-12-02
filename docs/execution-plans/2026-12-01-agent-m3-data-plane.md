@@ -215,9 +215,10 @@ mcp/tools/activity.rs get_recent_activity
 
 ### M3.5 设置页
 
-19. [ ] `src/lib/api.ts`：`DataScopes`、`getAgentDataScopes`、`saveAgentDataScopes`、`listAgentProviders`。
-20. [ ] 新组件 `AgentDataPlaneSection.tsx`：五个开关（附「只影响新建会话」说明）、harness 列表（label / command / probeStatus / 重新探测）、网关模式与端口摘要。
-21. [ ] `SettingsPage.tsx` 在 `<AgentSection />` 之后挂载；保存成功给提示，不做乐观更新，失败回滚。
+19. [x] `src/lib/api.ts`：`AgentDataScopes`、`getAgentDataScopes`、`saveAgentDataScopes`、`listAgentProviders`。
+20. [x] 新组件 `AgentDataPlaneSection.tsx`：五个开关（每项标出对应工具名、「收件箱关掉后邮件正文不生效」、保存后立即生效 / 快照要新会话的说明）、harness 列表（label / command / probeStatus / lastError / 重新探测）。
+    - 未做「网关模式与端口摘要」：`AgentSection` 就在上一节，同一个端口徽标在 40px 内出现两次是噪音，改为不重复展示。
+21. [x] `SettingsPage.tsx` 在 `<AgentSection />` 之后挂载；保存成功给提示，不做乐观更新，失败把草稿退回上一次保存成功的值。
 
 ### M3.6 测试与文档
 
@@ -296,3 +297,4 @@ mcp/tools/activity.rs get_recent_activity
 - 2026-12-01 18:27：计划创建。核对现有 MCP、仓储与会话代码后，确定五个开关存 `0013 app_settings` 单键 JSON（子进程可只读同库读取）、工具按域过滤、快照走能力位优先 / 首条消息兜底、`tools.rs` 先拆后补。未开工。
 - 2026-12-02 09:20：审阅后收口 M3.1–M3.3。修 `list_tasks` 的 `status:"all"`（原先被 `TaskStatus::FromStr` 拒绝，schema 声明了却永远报错）；两处迁移版本断言同步到 13 并新增 v12 → 0013 升级测试；新增 `limit::cap_detail`，`get_capture` / `get_inbox_message` 超 8 KB 时压正文、保留 id 与标题，不再整条退化成提示（截断说明用 `bodyNote`，不覆盖业务字段 `note`）。验证：`cargo test --features fixtures --lib` 305 passed、`cargo fmt --check` 干净、`clippy --all-targets -D warnings` 干净。M3.4 起未开工。
 - 2026-12-02 09:32：M3.4 会话快照落地。`application/agent/context.rs` 组装六段（头部 / 收件箱 / 待办 / 最近随记 / 同步健康 / 活跃仓库），1200 字符 + 4 KB 双上限、逐段追加、超限写「（快照已截断）」；`AgentSession` 加 `snapshot_pending`，`ensure_session` 在 harness 声明 `sessionCapabilities.systemPrompt` 时随 `session/new` 发 `append`，否则在首条 prompt 前置「快照 → 历史 → 当前问题」。契约 §3 补 `systemPrompt`（v1.1 增量）。验证：lib 311 passed、集成 13 passed（含 `session/new` 与首条 prompt 两条注入路径）。下一步 M3.5 设置页。
+- 2026-12-02 09:39：M3.5 设置页落地。`api.ts` 补 `AgentDataScopes` 与三个命令；新增 `AgentDataPlaneSection.tsx`（五个开关按域列出对应工具名、收件箱关闭时邮件正文置灰、harness 列表带探测状态与 `lastError`、重新探测）；挂到 `SettingsPage` 的 `AgentSection` 之后。开关直接写 `app_settings`，MCP 侧每次 `tools/list` / `tools/call` 现读，所以保存即生效；只有会话快照需要新会话重算，这一点写在组件说明里。未重复展示网关端口（上一节已有）。验证：`tsc --noEmit`、`eslint`、`prettier --check`、`check:design`、`vitest 87 passed`、`vite build` 均通过。下一步 M3.6 集成测试。

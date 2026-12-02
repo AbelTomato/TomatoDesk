@@ -1219,6 +1219,31 @@ export function probeAgentProviders(): Promise<AgentProvider[]> {
   return call("probe_agent_providers");
 }
 
+export function listAgentProviders(): Promise<AgentProvider[]> {
+  return call("list_agent_providers");
+}
+
+/**
+ * 五个数据域开关。Rust 侧缺字段按开启处理，但保存时五个键必须全给：
+ * 后端是 `deny_unknown_fields` 的严格入参，漏一个键会被直接拒绝。
+ */
+export interface AgentDataScopes {
+  captures: boolean;
+  tasks: boolean;
+  inbox: boolean;
+  repos: boolean;
+  emailBody: boolean;
+}
+
+export function getAgentDataScopes(): Promise<AgentDataScopes> {
+  return call("get_agent_data_scopes");
+}
+
+/** 返回保存后的值，而不是“应该保存成什么”——失败时调用方据此回滚。 */
+export function saveAgentDataScopes(input: AgentDataScopes): Promise<AgentDataScopes> {
+  return call("save_agent_data_scopes", { input });
+}
+
 /**
  * 网关探测结论。判定顺序是 F3 冻结物：`service` → `features` 含 `chat` → `/v1/models` 是否 401。
  * 所以 `absent`（没人监听）与 `too_old`（是 Router 但版本旧）必须分开，不能合并成「不可用」。

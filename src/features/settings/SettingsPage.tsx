@@ -41,6 +41,7 @@ import {
   describeServer,
   suggestServer,
 } from "./emailAccounts";
+import AgentDataPlaneSection from "./AgentDataPlaneSection";
 import AgentSection from "./AgentSection";
 import InboxRulesSection from "./InboxRulesSection";
 
@@ -810,6 +811,8 @@ function SettingsPage() {
             <InboxRulesSection />
 
             <AgentSection />
+
+            <AgentDataPlaneSection />
 
             <Section
               title="关注的仓库"

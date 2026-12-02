@@ -151,8 +151,9 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
     - 同步把 `acp/process.rs` 的 `READ_ONLY_TOOLS` 改为从 `mcp::tools::specs()` 派生，不再手写两个。
 16. [x] 按冻结规则补齐新工具的字段白名单、单次 ≤8KB 与正文 ≤4KB 截断、`truncated` 提示（形状已在 M2.3 定死，M3 不改协议）。
 17. [x] 会话开始注入快照（≤800 token，模板带版本号）；先协商 `sessionCapabilities.systemPrompt`，不支持则拼首条用户消息。
-18. [ ] 设置页「Agent」一节：数据域开关（邮件正文默认开）、harness 探测状态、Router 模式与端口。
+18. [x] 设置页「Agent」一节：数据域开关（邮件正文默认开）、harness 探测状态、Router 模式与端口。
     - 数据域开关的存储已定：迁移 `0013` 的 `app_settings` 单键 JSON（见细化计划 D-M3-1）；开关只影响 `tools/list` 可见集合与调用结果。
+    - Router 模式与端口在「Agent 网关」一节已有徽标，数据面一节不再重复，避免同一个数字在相邻两节各出现一次。
 
 ### M4 · TomatoAgent（Tomato-Agent 仓库）
 
