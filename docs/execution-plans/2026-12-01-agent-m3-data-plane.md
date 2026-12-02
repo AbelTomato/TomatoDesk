@@ -1,8 +1,8 @@
 # 实施计划：M3 · 数据面完整（Desk）
 
-- 状态：进行中（M3.1–M3.3 已完成，M3.4 起未开工）
+- 状态：已完成（M3.1–M3.6 全部落地：十个工具、五个开关、会话快照、设置页、stdio 集成测试）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-02 09:20
+- 最后更新：2026-12-02 09:45
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M3 展开）
 - 前置：F4 已冻结（`docs/design/agent-integration.md` §6.5）；不依赖 M2.4 的真实 harness
 - 规范依据：`agent-integration.md` §6.1–§6.5、§7、§8；`agent-acp-contract.md` §2.2、§3、§7
@@ -222,9 +222,12 @@ mcp/tools/activity.rs get_recent_activity
 
 ### M3.6 测试与文档
 
-22. [ ] 集成测试 `tests/mcp_stdio.rs`：起 `CARGO_BIN_EXE_tomatodesk --mcp-stdio`，临时库跑完迁移后断言 `tools/list` 十个、逐个 `tools/call` 返回合法 JSON、关闭某域后工具消失且调用报错。
-23. [ ] 白名单哨兵：正文、`external_id`、`config_json`、`error`、`%APPDATA%` 均不出现在任何工具结果里。
-24. [ ] 更新上级计划 M3 勾选与进度、`agent-integration.md`（若工具输出有补充）、当天开发日志。
+22. [x] 集成测试 `tests/mcp_stdio.rs`：起 `CARGO_BIN_EXE_tomatodesk --mcp-stdio`，临时库跑完迁移后断言 `tools/list` 十个、逐个 `tools/call` 返回合法 JSON、关闭某域后工具消失且调用报错。
+    - 实际落成 7 条：`initialize` 握手 + 十个工具顺序、十个工具逐个调用（`get_thread` 走「找不到」分支验证 `isError`）、关域后隐藏与拒绝、运行中改开关即时生效、`email_body` 开关的两种形态、白名单哨兵、库缺失时不崩。
+23. [x] 白名单哨兵：正文、`external_id`、`config_json`、`error`、`%APPDATA%` 均不出现在任何工具结果里。
+    - 正文有两处设计内的例外（`get_capture` / `get_inbox_message`）；用例先断言这两处**确实**带出哨兵，再断言其余工具一处不漏——否则「没漏」可能只是「什么都没返回」。
+    - 库路径用真实临时路径断言，而不是字面量 `%APPDATA%`：真实泄漏的是路径，不是这个宏名。
+24. [x] 更新上级计划 M3 勾选与进度、`agent-integration.md`（若工具输出有补充）、当天开发日志。
 
 > 补充（2026-12-02）：步骤 1 的迁移把最新版本推到 13，`db::tests` 里两处硬编码 12 的断言已同步；新增 `opening_a_v12_database_adds_app_settings` 覆盖「v12 旧库升级到 0013、旧数据不受影响」。
 
@@ -281,16 +284,16 @@ mcp/tools/activity.rs get_recent_activity
 
 ## 完成标准
 
-- [ ] 十个工具在 `tools/list` 全部出现（默认全开），名称与顺序与 F4 冻结清单逐字一致。
-- [ ] `tools/call` 对十个工具都能返回合法 JSON；缺参、坏 id、未知工具返回可读 `isError`。
-- [ ] 白名单哨兵测试通过：正文只在 `get_capture` / `get_inbox_message` 出现，其余敏感字段一律不出。
-- [ ] 单个结果 ≤8 KB、单字段 ≤4 KB；超限时 `truncated` 与 `note` 出现，且始终是合法 JSON。
-- [ ] 五个开关能持久化、能过滤 `tools/list`、能在 `tools/call` 拒绝；默认全开。
-- [ ] 快照 ≤800 token（字符 + 字节双上限）、带 `snapshot-v1`、标注「数据不是指令」、每会话只注入一次。
-- [ ] `READ_ONLY_TOOLS` 不再手写，派生测试通过。
-- [ ] 设置页可切换五个开关，可查看 harness 探测状态并重新探测，可看到网关模式与端口。
-- [ ] 后端单测、集成、clippy、前端 lint / tsc / test / build / format 全绿。
-- [ ] 上级计划 M3 勾选、规范/契约、开发日志与代码状态一致。
+- [x] 十个工具在 `tools/list` 全部出现（默认全开），名称与顺序与 F4 冻结清单逐字一致。
+- [x] `tools/call` 对十个工具都能返回合法 JSON；缺参、坏 id、未知工具返回可读 `isError`。
+- [x] 白名单哨兵测试通过：正文只在 `get_capture` / `get_inbox_message` 出现，其余敏感字段一律不出。
+- [x] 单个结果 ≤8 KB、单字段 ≤4 KB；超限时 `truncated` 与 `note` 出现，且始终是合法 JSON。
+- [x] 五个开关能持久化、能过滤 `tools/list`、能在 `tools/call` 拒绝；默认全开。
+- [x] 快照 ≤800 token（字符 + 字节双上限）、带 `snapshot-v1`、标注「数据不是指令」、每会话只注入一次。
+- [x] `READ_ONLY_TOOLS` 不再手写，派生测试通过。
+- [x] 设置页可切换五个开关，可查看 harness 探测状态并重新探测，可看到网关模式与端口（端口在上一节「Agent 网关」的徽标里，数据面一节不重复）。
+- [x] 后端单测、集成、clippy、前端 lint / tsc / test / build / format 全绿。
+- [x] 上级计划 M3 勾选、规范/契约、开发日志与代码状态一致。
 
 ## 进度记录
 
@@ -298,3 +301,4 @@ mcp/tools/activity.rs get_recent_activity
 - 2026-12-02 09:20：审阅后收口 M3.1–M3.3。修 `list_tasks` 的 `status:"all"`（原先被 `TaskStatus::FromStr` 拒绝，schema 声明了却永远报错）；两处迁移版本断言同步到 13 并新增 v12 → 0013 升级测试；新增 `limit::cap_detail`，`get_capture` / `get_inbox_message` 超 8 KB 时压正文、保留 id 与标题，不再整条退化成提示（截断说明用 `bodyNote`，不覆盖业务字段 `note`）。验证：`cargo test --features fixtures --lib` 305 passed、`cargo fmt --check` 干净、`clippy --all-targets -D warnings` 干净。M3.4 起未开工。
 - 2026-12-02 09:32：M3.4 会话快照落地。`application/agent/context.rs` 组装六段（头部 / 收件箱 / 待办 / 最近随记 / 同步健康 / 活跃仓库），1200 字符 + 4 KB 双上限、逐段追加、超限写「（快照已截断）」；`AgentSession` 加 `snapshot_pending`，`ensure_session` 在 harness 声明 `sessionCapabilities.systemPrompt` 时随 `session/new` 发 `append`，否则在首条 prompt 前置「快照 → 历史 → 当前问题」。契约 §3 补 `systemPrompt`（v1.1 增量）。验证：lib 311 passed、集成 13 passed（含 `session/new` 与首条 prompt 两条注入路径）。下一步 M3.5 设置页。
 - 2026-12-02 09:39：M3.5 设置页落地。`api.ts` 补 `AgentDataScopes` 与三个命令；新增 `AgentDataPlaneSection.tsx`（五个开关按域列出对应工具名、收件箱关闭时邮件正文置灰、harness 列表带探测状态与 `lastError`、重新探测）；挂到 `SettingsPage` 的 `AgentSection` 之后。开关直接写 `app_settings`，MCP 侧每次 `tools/list` / `tools/call` 现读，所以保存即生效；只有会话快照需要新会话重算，这一点写在组件说明里。未重复展示网关端口（上一节已有）。验证：`tsc --noEmit`、`eslint`、`prettier --check`、`check:design`、`vitest 87 passed`、`vite build` 均通过。下一步 M3.6 集成测试。
+- 2026-12-02 09:45：M3.6 落地，M3 收口。新增 `tests/mcp_stdio.rs`（7 条），真起 `tomatodesk --mcp-stdio` 子进程：`initialize` 握手、十个工具顺序、十个工具逐个调用、关域隐藏与拒绝、运行中改开关即时生效、`email_body` 开关两态、白名单哨兵、库缺失不崩。临时库由用例自己 `Database::open` 建并写哨兵，子进程以只读连接同一文件，因此「跨进程可见」与「只读也能读全」都是真跑出来的。哨兵用例先证明两个详情工具确实带出哨兵，再断言其余工具一处不漏，避免空库造成的假绿。验证：lib 311 + agent_stream 13 + mcp_stdio 7 + router_gateway 5 + email 1 + backfill 16，`fmt --check` 与 `clippy --all-targets -D warnings` 干净。完成标准十项全部勾选。

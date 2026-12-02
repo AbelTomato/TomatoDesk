@@ -155,6 +155,8 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
     - 数据域开关的存储已定：迁移 `0013` 的 `app_settings` 单键 JSON（见细化计划 D-M3-1）；开关只影响 `tools/list` 可见集合与调用结果。
     - Router 模式与端口在「Agent 网关」一节已有徽标，数据面一节不再重复，避免同一个数字在相邻两节各出现一次。
 
+> 补充（2026-12-02）：M3 收口。验收由 `src-tauri/tests/mcp_stdio.rs` 真起 `tomatodesk --mcp-stdio` 子进程完成：十个工具的名称与顺序、逐个调用、关域隐藏与拒绝、运行中改开关即时生效、邮件正文开关两态、白名单哨兵、库缺失不崩。数据面因此可以在不接真实 harness 的情况下独立验收，M4 只需按同一份清单对接。
+
 ### M4 · TomatoAgent（Tomato-Agent 仓库）
 
 > 开工条件：F1 已冻结（`agent-acp-contract.md` v1）。MCP 只走 stdio；验收第 4 条在 M3 落地前后各跑一次。
