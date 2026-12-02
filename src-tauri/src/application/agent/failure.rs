@@ -32,6 +32,15 @@ pub fn classify(error: &AcpError, stderr_tail: &[String]) -> Failure {
         };
     }
 
+    // `-32602` 是「你发的东西不合契约」，不是上游的问题：要么 Desk 的参数形状变了，
+    // 要么 harness 换了 schema。混进「数据面/鉴权」会让排查方向完全跑偏。
+    if mentions_invalid_params(&haystack) {
+        return Failure {
+            code: "request_rejected",
+            message: format!("harness 拒绝了这次请求：{error}"),
+        };
+    }
+
     if mentions_auth(&haystack) {
         return Failure {
             code: "llm_auth_failed",
@@ -91,6 +100,10 @@ fn missing_config(haystack: &str) -> Option<String> {
     }
 }
 
+fn mentions_invalid_params(haystack: &str) -> bool {
+    haystack.contains("-32602") || haystack.contains("invalid params")
+}
+
 fn mentions_auth(haystack: &str) -> bool {
     const MARKERS: [&str; 4] = ["401", "unauthorized", "invalid api key", "invalid_api_key"];
     MARKERS.iter().any(|marker| haystack.contains(marker))
@@ -136,6 +149,22 @@ mod tests {
         assert_eq!(failure.code, "harness_config_missing");
         assert!(
             failure.message.contains("TOMATODESK_LLM_MODEL"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn invalid_params_is_a_contract_problem_not_an_upstream_one() {
+        // 真实案例：`mcpServers[].env` 写成对象，被对端 schema 判成「不是 stdio server」。
+        let error = AcpError::Protocol(
+            "session/new: Invalid params（-32602）：mcpServers.0.HttpMcpServer.url — Field required"
+                .into(),
+        );
+        let failure = classify(&error, &lines(&["uvicorn running"]));
+        assert_eq!(failure.code, "request_rejected");
+        assert!(
+            failure.message.contains("mcpServers.0"),
             "{}",
             failure.message
         );

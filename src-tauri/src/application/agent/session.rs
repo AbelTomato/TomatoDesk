@@ -1286,7 +1286,9 @@ fn mcp_server_entry(executable: &Path, database: &Path) -> Value {
         "name": "tomatodesk",
         "command": executable.to_string_lossy(),
         "args": ["--mcp-stdio"],
-        "env": { "TOMATODESK_DB_PATH": database.to_string_lossy() },
+        // ACP 的 `env` 是 `[{name, value}]`，不是对象：写成 map 会被对端的 schema
+        // 判成「不是 stdio server」，整个 `session/new` 直接 -32602。
+        "env": [{ "name": "TOMATODESK_DB_PATH", "value": database.to_string_lossy() }],
     })
 }
 
@@ -1326,10 +1328,10 @@ mod tests {
         assert_eq!(entry["name"], "tomatodesk");
         assert_eq!(entry["command"], "C:/Apps/TomatoDesk/tomatodesk.exe");
         assert_eq!(entry["args"][0], "--mcp-stdio");
-        assert_eq!(
-            entry["env"]["TOMATODESK_DB_PATH"],
-            "C:/Data/tomatodesk.sqlite3"
-        );
+        // ACP v1 的 `env` 是 `EnvVariable[]`；对象形态会被 schema 拒掉。
+        assert_eq!(entry["env"][0]["name"], "TOMATODESK_DB_PATH");
+        assert_eq!(entry["env"][0]["value"], "C:/Data/tomatodesk.sqlite3");
+        assert!(entry["env"].is_array());
         // 不能带 HTTP 形状的字段：两种形状混写会让 harness 解析失败。
         assert!(entry.get("type").is_none());
         assert!(entry.get("url").is_none());

@@ -61,14 +61,52 @@ pub struct JsonRpcError {
     pub code: i64,
     #[serde(default)]
     pub message: String,
+    /// 对端放的细节：schema 校验的 `errors`、业务 `code`。丢掉它只剩「Invalid params」，
+    /// 用户和日志都无从下手。
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 impl JsonRpcError {
     pub fn describe(&self) -> String {
-        if self.message.is_empty() {
+        let base = if self.message.is_empty() {
             format!("JSON-RPC error {}", self.code)
         } else {
             format!("{}（{}）", self.message, self.code)
+        };
+        match self.detail() {
+            Some(detail) => format!("{base}：{detail}"),
+            None => base,
+        }
+    }
+
+    /// 从 `data` 里挑一句最能定位问题的：业务 code 优先，其次第一条 schema 错误。
+    fn detail(&self) -> Option<String> {
+        let data = self.data.as_ref()?;
+        if let Some(code) = data.pointer("/code").and_then(Value::as_str) {
+            return Some(code.to_owned());
+        }
+        let error = data.pointer("/errors/0")?;
+        let path = error
+            .get("loc")
+            .and_then(Value::as_array)
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+            .filter(|path| !path.is_empty());
+        let message = error.get("msg").and_then(Value::as_str);
+        match (path, message) {
+            (Some(path), Some(message)) => Some(format!("{path} — {message}")),
+            (None, Some(message)) => Some(message.to_owned()),
+            (Some(path), None) => Some(path),
+            (None, None) => None,
         }
     }
 }
@@ -444,6 +482,46 @@ mod tests {
             }
             other => panic!("unexpected update: {other:?}"),
         }
+    }
+
+    #[test]
+    fn error_without_data_keeps_the_short_form() {
+        let error: JsonRpcError =
+            serde_json::from_value(json!({"code": -32603, "message": "model request failed"}))
+                .expect("parses");
+        assert_eq!(error.describe(), "model request failed（-32603）");
+    }
+
+    #[test]
+    fn error_with_schema_errors_names_the_offending_field() {
+        // 对端把 pydantic 的校验明细放进 data：丢掉它只剩「Invalid params」，无从定位。
+        let error: JsonRpcError = serde_json::from_value(json!({
+            "code": -32602,
+            "message": "Invalid params",
+            "data": {"errors": [{
+                "loc": ["mcpServers", 0, "HttpMcpServer", "url"],
+                "msg": "Field required"
+            }]}
+        }))
+        .expect("parses");
+        assert_eq!(
+            error.describe(),
+            "Invalid params（-32602）：mcpServers.0.HttpMcpServer.url — Field required"
+        );
+    }
+
+    #[test]
+    fn error_with_business_code_prefers_it() {
+        let error: JsonRpcError = serde_json::from_value(json!({
+            "code": -32602,
+            "message": "Invalid params",
+            "data": {"code": "unknown_session"}
+        }))
+        .expect("parses");
+        assert_eq!(
+            error.describe(),
+            "Invalid params（-32602）：unknown_session"
+        );
     }
 
     #[test]

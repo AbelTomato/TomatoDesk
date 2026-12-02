@@ -17,6 +17,7 @@ const errorLabels: Record<string, string> = {
   spawn_failed: "无法启动后端",
   handshake_failed: "后端握手失败，可能版本不兼容",
   protocol_error: "后端返回了无法解析的内容",
+  request_rejected: "harness 拒绝了请求（参数不符合契约）",
   timeout: "后端响应超时",
   harness_exited: "后端进程中途退出",
   harness_config_missing: "后端配置缺失",

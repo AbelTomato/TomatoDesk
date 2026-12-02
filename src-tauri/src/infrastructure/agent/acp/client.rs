@@ -62,7 +62,7 @@ impl AcpClient {
             return Err(AcpError::Exited(None));
         }
 
-        match timeout {
+        let outcome = match timeout {
             Some(limit) => match tokio::time::timeout(limit, receiver).await {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(AcpError::Exited(None)),
@@ -76,7 +76,13 @@ impl AcpClient {
                 Ok(result) => result,
                 Err(_) => Err(AcpError::Exited(None)),
             },
-        }
+        };
+        // 帧里只有 message 和 code，「哪一步被拒」不在里面：补上阶段名，
+        // 否则一条 `Invalid params` 无法区分是握手、建会话还是一轮对话。
+        outcome.map_err(|error| match error {
+            AcpError::Protocol(message) => AcpError::Protocol(format!("{stage}: {message}")),
+            other => other,
+        })
     }
 
     /// 发通知（无 id、无响应）。`session/cancel` 走这条路。
