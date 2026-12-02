@@ -202,7 +202,8 @@ pub async fn spawn(command: &str, args: &[String], cwd: &Path, env: &[(String, S
     - 未完成：GUI 手工点选（阻断见下）、真实上游下的工具时间线与真实 id。
     - **阻断（已解除）**：此前在 WorkBuddy 的集成终端里启动时，用户 `setup` 不执行——窗口与 WebView2 外壳都在，但数据库没打开、描述符没播种。根因是外部工具把 `tsbx.dll` 注入子进程，`msedgewebview2.exe` 加载它被代码完整性（`CodeIntegrity/Operational` 事件 3033）拦下，Chromium 渲染进程起不来，`WebviewWindowBuilder::build()` 永久等待 controller。改用系统终端启动后窗口正常，M4.5 验收不受影响；详见 `docs/development.md`「常用命令」与 12-02 开发日志 18:05 / 18:09 两条。
 19. [ ] 契约 §10 在 Desk 真实链路复跑第 5、6、8、10 条（4 已由 Agent 侧用 Desk 二进制验过，复跑一次确认 M3 后的十个工具）。
-20. [ ] 错误码到文案的映射：`mcp_startup_failed` → 「数据面启动失败，检查 Desk 数据库」；`llm_http_401` → 「渠道鉴权失败」；`missing config:` → 「harness 配置缺失」；其余 `-32603` 带 stderr 尾部一行。
+20. [x] 错误码到文案的映射：`mcp_startup_failed` → 「数据面启动失败，检查 Desk 数据库」；`llm_http_401` → 「渠道鉴权失败」；`missing config:` → 「harness 配置缺失」；其余 `-32603` 带 stderr 尾部一行。
+    - 实现为 `application/agent/failure.rs` 的 `classify(error, stderr_tail)`，落四个 code：`harness_config_missing` / `llm_auth_failed` / `mcp_startup_failed` / `llm_unreachable`；不命中时保持原 code 与原话。会话建立失败走 `AgentError::Launch`，映射成 `validation`。
 21. [ ] 验证矩阵跑完（见下），`docs/development.md` 补「本地接 TomatoAgent」一节（产物路径、`TOMATODESK_TOMATO_AGENT_BIN`、手工跑 `tomato-agent acp` 的方法）。
 22. [ ] 上级计划 M4 的 19–22 勾选与偏差记录；当天开发日志。
 
