@@ -28,6 +28,14 @@ if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
 
 Push-Location $repositoryRoot
 try {
+    # 安装包要把 Router 与 TomatoAgent 一起带上（tauri.conf.json 的 bundle.resources）。
+    # 产物不入库：由 stage-binaries.ps1 从兄弟仓库复制，CI 里用 TOMATODESK_ROUTER_SRC /
+    # TOMATODESK_AGENT_SRC 指向 vendor 目录。
+    & (Join-Path $PSScriptRoot "stage-binaries.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Staging Router and TomatoAgent binaries failed with exit code $LASTEXITCODE."
+    }
+
     & pnpm tauri build --bundles nsis
     if ($LASTEXITCODE -ne 0) {
         throw "Tauri NSIS build failed with exit code $LASTEXITCODE."

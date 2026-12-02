@@ -26,6 +26,12 @@ dist-ssr
 # Generated Windows installers
 /artifacts/
 
+# Vendored binaries staged into the installer (produced by scripts/stage-binaries.ps1)
+/src-tauri/binaries/
+
+# Cross-repo checkouts used by CI packaging
+/vendor/
+
 # Updater signing keys
 *.key
 *.key.pub
