@@ -1111,13 +1111,29 @@ export interface AgentConversation extends AgentConversationSummary {
   acpSessionId: string | null;
 }
 
+/**
+ * 具体是哪种 harness。决定启动上下文怎么组装：
+ * `tomato_agent` / `codex` 由驱动层生成环境变量，`custom` 只原样透传描述符里的。
+ * `opencode` 后端会直接拒绝（推迟到 v1.1），列在这里只是为了显示旧数据。
+ */
+export type AgentHarness = "tomato_agent" | "codex" | "opencode" | "custom";
+
+/** 描述符里能存的一个环境变量。密钥不在此列——后端写入时直接拒。 */
+export interface AgentProviderEnv {
+  name: string;
+  value: string;
+}
+
 export interface AgentProvider {
   id: string;
   kind: "acp" | "cli_stdout";
+  harness: AgentHarness;
   label: string;
   command: string;
   args: string[];
+  /** 空沙箱目录，由后端固定为 `agent-sandbox/<id>`，不开放编辑。 */
   cwd: string;
+  env: AgentProviderEnv[];
   endpoint: "responses" | "chat";
   mcpInjection: "acp" | "config";
   readonly: boolean;
@@ -1221,6 +1237,29 @@ export function probeAgentProviders(): Promise<AgentProvider[]> {
 
 export function listAgentProviders(): Promise<AgentProvider[]> {
   return call("list_agent_providers");
+}
+
+/**
+ * 写描述符。`id` 留空表示新建（后端生成 id）；
+ * `cwd` / `kind` / `readonly` 由后端归位，这里不传。
+ */
+export interface SaveAgentProviderInput {
+  id: string;
+  harness: AgentHarness;
+  label: string;
+  command: string;
+  args: string[];
+  env: AgentProviderEnv[];
+  enabled: boolean;
+}
+
+export function saveAgentProvider(input: SaveAgentProviderInput): Promise<AgentProvider> {
+  return call("save_agent_provider", { input });
+}
+
+/** 被会话引用时后端会拒绝：那时只能禁用，不能删。 */
+export function deleteAgentProvider(id: string): Promise<boolean> {
+  return call("delete_agent_provider", { input: { id } });
 }
 
 /**

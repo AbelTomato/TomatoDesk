@@ -37,10 +37,12 @@ function provider(probeStatus: AgentProvider["probeStatus"]): AgentProvider {
   return {
     id: "fake",
     kind: "acp",
+    harness: "custom",
     label: "假 Agent",
     command: "fake-acp-agent",
     args: [],
     cwd: "C:/tmp",
+    env: [],
     endpoint: "chat",
     mcpInjection: "acp",
     readonly: true,

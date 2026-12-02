@@ -16,6 +16,7 @@ import {
   type RouterServerConfig,
   type RouterWireApi,
 } from "../../lib/api";
+import { Field } from "./Field";
 
 /**
  * 网关配置表单。
@@ -127,24 +128,6 @@ function toConfig(draft: Draft): RouterConfig {
       chain: route.chain,
     })),
   };
-}
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <label className="block min-w-0">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      {children}
-      {hint ? <span className="mt-1 block text-xs text-muted-foreground">{hint}</span> : null}
-    </label>
-  );
 }
 
 function AgentSection() {

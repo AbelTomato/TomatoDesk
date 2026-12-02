@@ -1,15 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Badge, Button, type BadgeTone } from "../../components/ui";
-import {
-  getAgentDataScopes,
-  listAgentProviders,
-  probeAgentProviders,
-  saveAgentDataScopes,
-  type AgentDataScopes,
-  type AgentProbeStatus,
-  type AgentProvider,
-} from "../../lib/api";
+import { Badge, Button } from "../../components/ui";
+import { getAgentDataScopes, saveAgentDataScopes, type AgentDataScopes } from "../../lib/api";
 
 /**
  * 数据面开关。
@@ -66,13 +58,6 @@ const SCOPE_ROWS: ScopeRow[] = [
   },
 ];
 
-const PROBE_BADGES: Record<AgentProbeStatus, { tone: BadgeTone; text: string }> = {
-  unknown: { tone: "outline", text: "未探测" },
-  ok: { tone: "success", text: "可用" },
-  missing: { tone: "warning", text: "命令缺失" },
-  failed: { tone: "destructive", text: "握手失败" },
-};
-
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -81,9 +66,7 @@ function AgentDataPlaneSection() {
   /** 最后一次保存成功的值，也是失败回滚的目标。 */
   const [saved, setSaved] = useState<AgentDataScopes | null>(null);
   const [draft, setDraft] = useState<AgentDataScopes | null>(null);
-  const [providers, setProviders] = useState<AgentProvider[]>([]);
   const [busy, setBusy] = useState(false);
-  const [probing, setProbing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -91,11 +74,10 @@ function AgentDataPlaneSection() {
     let cancelled = false;
     void (async () => {
       try {
-        const [scopes, list] = await Promise.all([getAgentDataScopes(), listAgentProviders()]);
+        const scopes = await getAgentDataScopes();
         if (cancelled) return;
         setSaved(scopes);
         setDraft(scopes);
-        setProviders(list);
       } catch (error) {
         if (cancelled) return;
         setFailed(true);
@@ -138,20 +120,6 @@ function AgentDataPlaneSection() {
       setBusy(false);
     }
   }, [draft, saved]);
-
-  const reprobe = useCallback(async () => {
-    setProbing(true);
-    setFailed(false);
-    setMessage(null);
-    try {
-      setProviders(await probeAgentProviders());
-    } catch (error) {
-      setFailed(true);
-      setMessage(describeError(error));
-    } finally {
-      setProbing(false);
-    }
-  }, []);
 
   return (
     <section className="py-6">
@@ -223,52 +191,9 @@ function AgentDataPlaneSection() {
         })}
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h4 className="text-sm font-medium">可用的 Agent</h4>
-          <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-            数据面通过 MCP 交给下面的 harness。探测会真的起进程握手，只读不改配置。
-          </p>
-        </div>
-        <Button size="sm" variant="outline" disabled={probing} onClick={() => void reprobe()}>
-          {probing ? "探测中…" : "重新探测"}
-        </Button>
-      </div>
-
-      {providers.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">还没有可用的 harness。</p>
-      ) : (
-        <div className="mt-2 divide-y divide-border border-t border-border">
-          {providers.map((provider) => {
-            const badge = PROBE_BADGES[provider.probeStatus];
-            return (
-              <div
-                key={provider.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="flex items-baseline gap-2 text-sm">
-                    {provider.label}
-                    {provider.readonly ? (
-                      <span className="font-mono text-xs text-muted-foreground">内置</span>
-                    ) : null}
-                  </p>
-                  <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                    {provider.command}
-                    {provider.args.length > 0 ? ` ${provider.args.join(" ")}` : ""}
-                  </p>
-                  {provider.lastError ? (
-                    <p className="mt-0.5 text-xs leading-5 break-words text-warning">
-                      {provider.lastError}
-                    </p>
-                  ) : null}
-                </div>
-                <Badge tone={badge.tone}>{badge.text}</Badge>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <p className="mt-4 text-xs leading-5 text-muted-foreground">
+        这些开关对所有 harness 生效；具体用哪个 harness、怎么启动，在上一节「Agent Harness」里管理。
+      </p>
     </section>
   );
 }
