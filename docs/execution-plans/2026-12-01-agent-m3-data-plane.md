@@ -193,7 +193,7 @@ mcp/tools/activity.rs get_recent_activity
 ### M3.2 工具拆分与八个工具
 
 5. [x] 按 D-M3-6 拆 `tools.rs`，行为不变；先跑现有测试确认等同重构。
-6. [x] `list_captures` + `get_capture`（含标签、正文、归档筛选）。
+6. [x] `list_captures` + `get_capture`（含标签、正文、归档筛选）。详情改用 `limit::cap_detail`：超 8 KB 时压正文而不是把整条结果换成提示。
 7. [x] `list_tasks`（状态筛选，默认只看未完成）。`all` 在枚举解析前单独接住——`TaskStatus::FromStr` 不认它，先用 `enum_arg` 会让 `all` 永远报错。
 8. [x] `list_inbox` + `get_inbox_message`（sourceKind、邮件正文开关、`bodyOmitted`）。
 9. [x] `list_repos` + `get_thread`（评论最近 20 条，`commentsOmitted`）。
@@ -294,4 +294,4 @@ mcp/tools/activity.rs get_recent_activity
 ## 进度记录
 
 - 2026-12-01 18:27：计划创建。核对现有 MCP、仓储与会话代码后，确定五个开关存 `0013 app_settings` 单键 JSON（子进程可只读同库读取）、工具按域过滤、快照走能力位优先 / 首条消息兜底、`tools.rs` 先拆后补。未开工。
-- 2026-12-02 09:20：M3.1–M3.3 落地。迁移 `0013` 与 `SettingRepository`、五个数据域开关与命令层、八个新工具与 `tools.rs` 拆分、`tools/list` / `tools/call` 按域过滤、`READ_ONLY_TOOLS` 从 `specs()` 派生；迁移版本断言同步到 13，新增 v12 → 0013 升级测试。验证：`cargo test --features fixtures --lib` 全绿、`fmt --check` 与 `clippy -D warnings` 干净。M3.4 起未开工。
+- 2026-12-02 09:20：审阅后收口 M3.1–M3.3。修 `list_tasks` 的 `status:"all"`（原先被 `TaskStatus::FromStr` 拒绝，schema 声明了却永远报错）；两处迁移版本断言同步到 13 并新增 v12 → 0013 升级测试；新增 `limit::cap_detail`，`get_capture` / `get_inbox_message` 超 8 KB 时压正文、保留 id 与标题，不再整条退化成提示（截断说明用 `bodyNote`，不覆盖业务字段 `note`）。验证：`cargo test --features fixtures --lib` 305 passed、`cargo fmt --check` 干净、`clippy --all-targets -D warnings` 干净。M3.4 起未开工。

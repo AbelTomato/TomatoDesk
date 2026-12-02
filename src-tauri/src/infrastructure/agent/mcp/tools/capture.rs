@@ -97,7 +97,8 @@ pub(super) fn get(database: &Database, arguments: &Value) -> Result<String, Stri
         "note": capture.note,
         "body": capture.body,
     });
-    Ok(limit::cap(&mut payload, "items"))
+    // 详情没有条目可丢：超限时压正文，保住 id、标题与备注。
+    Ok(limit::cap_detail(&mut payload, "body"))
 }
 
 /// 列表白名单：正文（`body`）与 `payload_json` 一律不出。

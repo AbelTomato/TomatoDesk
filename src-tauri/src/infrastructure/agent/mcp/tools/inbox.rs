@@ -106,7 +106,8 @@ pub(super) fn get(
         // 关的是全文，标题、摘要、链接仍然可见；摘要可能带正文片段，设置页要写明。
         payload["bodyOmitted"] = json!(true);
     }
-    Ok(limit::cap(&mut payload, "items"))
+    // 详情没有条目可丢：超限时压正文，保住标题、摘要与发件人。
+    Ok(limit::cap_detail(&mut payload, "body"))
 }
 
 /// 列表白名单：`external_id`、`payload_json`、来源配置一律不出。
