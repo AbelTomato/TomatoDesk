@@ -82,16 +82,27 @@ fn main() {
                             "mcpCapabilities": {"http": true, "sse": false},
                             "loadSession": false,
                             "promptCapabilities": {"text": true},
-                            "sessionCapabilities": {"systemPrompt": {"append": true}}
+                            "sessionCapabilities": if options.system_prompt {
+                                json!({"systemPrompt": {"append": true}})
+                            } else {
+                                json!({})
+                            }
                         },
                         "authMethods": []
                     }),
                 );
             }
             "session/new" => {
-                // 把 mcpServers 原样打到 stderr：集成测试靠它断言注入内容。
+                // 把 mcpServers 与 systemPrompt 原样打到 stderr：集成测试靠它断言注入内容。
+                let system_prompt = params
+                    .get("systemPrompt")
+                    .and_then(|value| value.get("content"))
+                    .and_then(Value::as_array)
+                    .and_then(|blocks| blocks.first())
+                    .and_then(|block| block["text"].as_str())
+                    .unwrap_or("");
                 eprintln!(
-                    "fake-acp-agent: session/new mcpServers={}",
+                    "fake-acp-agent: session/new mcpServers={} systemPrompt={system_prompt}",
                     params.get("mcpServers").cloned().unwrap_or(json!([]))
                 );
                 respond(&stdout, id, json!({"sessionId": SESSION_ID}));
@@ -299,6 +310,8 @@ struct Options {
     stderr_bytes: Option<u64>,
     stall_first_ms: Option<u64>,
     stall_gap_ms: Option<u64>,
+    /// 是否声明 `sessionCapabilities.systemPrompt`。默认声明；关掉用来测首条消息兜底。
+    system_prompt: bool,
 }
 
 impl Options {
@@ -309,10 +322,16 @@ impl Options {
             stderr_bytes: env_u64("FAKE_ACP_STDERR_BYTES"),
             stall_first_ms: env_u64("FAKE_ACP_STALL_FIRST_MS"),
             stall_gap_ms: env_u64("FAKE_ACP_STALL_GAP_MS"),
+            system_prompt: true,
         };
 
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
+            // 布尔开关先处理：否则下一轮会把紧随其后的参数当值吞掉。
+            if flag == "--no-system-prompt" {
+                options.system_prompt = false;
+                continue;
+            }
             let value = args
                 .next()
                 .and_then(|value| value.trim().parse::<u64>().ok());

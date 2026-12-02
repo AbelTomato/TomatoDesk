@@ -66,14 +66,19 @@ pub async fn initialize(
 }
 
 /// 建会话。`mcp_servers` 在 M1 恒为空，M2 注入数据面。
+///
+/// `system_prompt` 只在 harness 声明 `sessionCapabilities.systemPrompt` 时给出：
+/// ACP v1 不允许客户端发送未声明的字段。
 pub async fn new_session(
     client: &AcpClient,
     cwd: &str,
     mcp_servers: Vec<Value>,
+    system_prompt: Option<Value>,
 ) -> AcpResult<String> {
     let params = serde_json::to_value(NewSessionParams {
         cwd: cwd.to_owned(),
         mcp_servers,
+        system_prompt,
     })
     .map_err(|error| AcpError::Protocol(format!("session/new 参数序列化失败：{error}")))?;
     let result = client

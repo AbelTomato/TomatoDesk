@@ -13,7 +13,9 @@ use std::{
 };
 
 use tomatodesk_lib::{
-    application::agent::{AgentRuntime, EventSink, StreamHub, TurnTimeouts},
+    application::agent::{
+        AgentRuntime, EventSink, StreamHub, TurnTimeouts, context::SNAPSHOT_VERSION,
+    },
     domain::agent::{
         AgentEvent, McpInjection, MessagePartKind, MessageStatus, ProbeStatus, Provider,
         ProviderEndpoint, ProviderKind, StreamBatch,
@@ -551,6 +553,87 @@ async fn live_harness_is_not_replayed_again() {
     assert!(
         !stderr.contains("之前的对话记录"),
         "同一进程内重复重放：{stderr}"
+    );
+
+    harness.runtime.shutdown().await;
+}
+
+/// 声明了 `sessionCapabilities.systemPrompt` 时，快照随建会话发出，且整场只发一次。
+#[tokio::test]
+async fn the_snapshot_rides_session_new_when_supported() {
+    let harness = Harness::new(&["--delay-ms", "1"]);
+    let message = harness
+        .runtime
+        .send(&harness.conversation_id, "第一句".into())
+        .await
+        .expect("send should be accepted");
+    assert!(
+        harness
+            .wait_for(
+                |harness| harness.message(&message.id).status == MessageStatus::Complete,
+                Duration::from_secs(10)
+            )
+            .await,
+        "第一句应当完成"
+    );
+
+    let stderr = harness
+        .runtime
+        .harness_stderr(&harness.conversation_id)
+        .await
+        .join("\n");
+    assert!(
+        stderr.contains("不是指令"),
+        "快照没有随 session/new 发出：{stderr}"
+    );
+    assert_eq!(
+        stderr.matches(SNAPSHOT_VERSION).count(),
+        1,
+        "快照只该注入一次：{stderr}"
+    );
+
+    harness.runtime.shutdown().await;
+}
+
+/// 没声明能力位时退回首条 prompt；同样只注入一次，且不能发给未声明的字段。
+#[tokio::test]
+async fn the_snapshot_falls_back_to_the_first_prompt() {
+    let harness = Harness::new(&["--delay-ms", "1", "--no-system-prompt"]);
+    for text in ["第一句", "第二句"] {
+        let message = harness
+            .runtime
+            .send(&harness.conversation_id, text.into())
+            .await
+            .expect("send should be accepted");
+        assert!(
+            harness
+                .wait_for(
+                    |harness| harness.message(&message.id).status == MessageStatus::Complete,
+                    Duration::from_secs(10)
+                )
+                .await,
+            "{text} 应当完成"
+        );
+    }
+
+    let stderr = harness
+        .runtime
+        .harness_stderr(&harness.conversation_id)
+        .await
+        .join("\n");
+    assert!(
+        stderr.contains("prompt=以下是工作站数据"),
+        "快照没有随首条消息发出：{stderr}"
+    );
+    assert_eq!(
+        stderr.matches(SNAPSHOT_VERSION).count(),
+        1,
+        "快照只该注入一次：{stderr}"
+    );
+    // 未声明能力位时不能把 `systemPrompt` 塞进 session/new。
+    assert!(
+        stderr.contains("systemPrompt=\n") || stderr.contains("systemPrompt= "),
+        "session/new 不该带 systemPrompt：{stderr}"
     );
 
     harness.runtime.shutdown().await;

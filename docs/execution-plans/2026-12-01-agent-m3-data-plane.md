@@ -208,10 +208,10 @@ mcp/tools/activity.rs get_recent_activity
 
 ### M3.4 会话快照
 
-15. [ ] `application/agent/context.rs`：版本常量、组装、字符/字节双上限、逐段追加、`（快照已截断）`。
-16. [ ] `ensure_session` 协商 `systemPrompt`；`AgentSession` 增加 `snapshot_pending`；`run_turn` 按「快照 → 历史 → 当前」拼接。
-17. [ ] 单测：全开快照含六段、关域后对应段消失、超长截断仍 ≤ 上限、模板版本可见；注入只发生一次。
-18. [ ] 若 ACP schema 无 `session/new.systemPrompt`：只做首条消息路径，并在契约 §3 补一行（v1.1）。
+15. [x] `application/agent/context.rs`：版本常量、组装、字符/字节双上限、逐段追加、`（快照已截断）`。
+16. [x] `ensure_session` 协商 `systemPrompt`；`AgentSession` 增加 `snapshot_pending`；`run_turn` 按「快照 → 历史 → 当前」拼接。
+17. [x] 单测：全开快照含六段、关域后对应段消失、超长截断仍 ≤ 上限、模板版本可见；注入只发生一次。
+18. [x] ACP v1 确实定义了 `session/new.systemPrompt`（`{mode:"append", content:[…]}`，需 Agent 声明 `sessionCapabilities.systemPrompt`），因此按能力位实现，并回写契约 §3（v1.1 增量）。
 
 ### M3.5 设置页
 
@@ -295,3 +295,4 @@ mcp/tools/activity.rs get_recent_activity
 
 - 2026-12-01 18:27：计划创建。核对现有 MCP、仓储与会话代码后，确定五个开关存 `0013 app_settings` 单键 JSON（子进程可只读同库读取）、工具按域过滤、快照走能力位优先 / 首条消息兜底、`tools.rs` 先拆后补。未开工。
 - 2026-12-02 09:20：审阅后收口 M3.1–M3.3。修 `list_tasks` 的 `status:"all"`（原先被 `TaskStatus::FromStr` 拒绝，schema 声明了却永远报错）；两处迁移版本断言同步到 13 并新增 v12 → 0013 升级测试；新增 `limit::cap_detail`，`get_capture` / `get_inbox_message` 超 8 KB 时压正文、保留 id 与标题，不再整条退化成提示（截断说明用 `bodyNote`，不覆盖业务字段 `note`）。验证：`cargo test --features fixtures --lib` 305 passed、`cargo fmt --check` 干净、`clippy --all-targets -D warnings` 干净。M3.4 起未开工。
+- 2026-12-02 09:32：M3.4 会话快照落地。`application/agent/context.rs` 组装六段（头部 / 收件箱 / 待办 / 最近随记 / 同步健康 / 活跃仓库），1200 字符 + 4 KB 双上限、逐段追加、超限写「（快照已截断）」；`AgentSession` 加 `snapshot_pending`，`ensure_session` 在 harness 声明 `sessionCapabilities.systemPrompt` 时随 `session/new` 发 `append`，否则在首条 prompt 前置「快照 → 历史 → 当前问题」。契约 §3 补 `systemPrompt`（v1.1 增量）。验证：lib 311 passed、集成 13 passed（含 `session/new` 与首条 prompt 两条注入路径）。下一步 M3.5 设置页。

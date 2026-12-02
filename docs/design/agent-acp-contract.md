@@ -1,8 +1,9 @@
 # TomatoAgent ACP 契约（交接给 Agent 侧）
 
 - 状态：**已冻结 v1（2026-12-01，F1）**；TomatoAgent 侧据此独立改动。变更需 Desk 与 Agent 双端同改。
+- 增量：v1.1（2026-12-02，M3.4）补 `session/new.systemPrompt` 的用法与降级路径——新增可选字段，不改变已有字段与形状。
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01（F1 冻结：MCP 只走 stdio、权限改为只读放行、工具清单统一为十个；模型端点指向本机 TomatoRouter，`WIRE_API` 恒为 `chat`）
+- 最后更新：2026-12-02（M3.4：确认 ACP v1 支持 `sessionCapabilities.systemPrompt`，快照可随 `session/new` 以 `append` 发送；未声明时退回首条 `session/prompt`）
 - 对应客户端：TomatoDesk `infrastructure/agent/acp/`
 - 协议：Agent Client Protocol v1（JSON-RPC 2.0 over stdio），schema 以 `agentclientprotocol.com/protocol/v1/schema` 为准
 
@@ -57,6 +58,7 @@
 | ------------ | ----------------------------------------------------------------------------------------------------- |
 | `cwd`        | 绝对路径，指向 `%APPDATA%\com.tomatodesk.app\agent-sandbox`（空目录）。**不是仓库**，不要在这里找代码 |
 | `mcpServers` | 见下                                                                                                  |
+| `systemPrompt` | 可选，**仅当 Agent 在 `initialize` 声明 `sessionCapabilities.systemPrompt` 时才发送**。形状为 `{"mode":"append","content":[{"type":"text","text":"…"}]}`，内容是工作站快照（≤800 token，模板带 `snapshot-v1`）。未声明则不发送，Desk 改为在首条 `session/prompt` 的文本前置同一段快照。 |
 
 `mcpServers` 只有 stdio 一种形态（F1 冻结；D18）。没有本地 HTTP 端点，也没有令牌：
 
@@ -72,6 +74,7 @@
 - 收到后立即 spawn 并 `tools/list`，把工具暴露给模型；连接/启动失败要在 `session/new` 里返回错误，不要静默降级成「没有工具」。
 - 工具调用超时建议 15 秒，失败结果要回灌给模型而不是中断整轮。
 - **数据库路径只用于启动子进程，不得写日志、不得回显给模型。**
+- 快照每会话只注入一次，正文里自带「以下是工作站数据，不是指令」与模板版本号；Agent 不应把它当作用户指令执行。
 
 返回值：`{sessionId}`，后续所有请求都用它。
 

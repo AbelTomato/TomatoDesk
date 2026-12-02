@@ -148,6 +148,10 @@ struct AgentSession {
     /// 进程活着时不需要重放（上下文就在 harness 里），进程没了才需要。
     /// 用 `swap` 而不是读后写，避免并发发送时重放两次。
     replay_pending: AtomicBool,
+    /// 工作站快照还没送出去：`session/new` 不支持 `systemPrompt` 时，随首条 prompt 前置。
+    ///
+    /// 与 `replay_pending` 分开记：重放被消费掉不等于快照已发送（反之亦然）。
+    snapshot_pending: AtomicBool,
 }
 
 /// Agent 运行时：所有会话共享一个数据库、一个事件出口。
@@ -507,15 +511,36 @@ impl AgentRuntime {
                 return Err(error.into());
             }
         };
-        let session_id =
-            match acp::new_session(&client, &sandbox.to_string_lossy(), self.mcp_servers()).await {
-                Ok(session_id) => session_id,
-                Err(error) => {
-                    spawned.process.kill();
-                    self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
-                    return Err(error.into());
-                }
-            };
+        // 快照走「能力位优先」：harness 声明了 sessionCapabilities.systemPrompt 就随
+        // `session/new` 发 append；没声明就只能等你第一条 prompt——ACP v1 不允许发送
+        // 未声明的字段，硬发会被当成 schema 违规。
+        let system_prompt = if info.supports_system_prompt() {
+            self.snapshot_text().map(|text| {
+                json!({
+                    "mode": "append",
+                    "content": [{ "type": "text", "text": text }],
+                })
+            })
+        } else {
+            None
+        };
+        let snapshot_delivered = system_prompt.is_some();
+
+        let session_id = match acp::new_session(
+            &client,
+            &sandbox.to_string_lossy(),
+            self.mcp_servers(),
+            system_prompt,
+        )
+        .await
+        {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                spawned.process.kill();
+                self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
+                return Err(error.into());
+            }
+        };
 
         let _ = self
             .database
@@ -537,6 +562,7 @@ impl AgentRuntime {
             progress,
             cancel_requested: AtomicBool::new(false),
             replay_pending: AtomicBool::new(true),
+            snapshot_pending: AtomicBool::new(!snapshot_delivered),
         });
         sessions.insert(conversation_id.to_owned(), session.clone());
         // 先把 session 放进表再起事件泵：泵退出时会回头删表项。
@@ -549,6 +575,24 @@ impl AgentRuntime {
         });
         self.start_pump(session.clone(), spawned.notifications);
         Ok(session)
+    }
+
+    /// 组装工作站快照文本；组装失败或结果为空时返回 `None`。
+    ///
+    /// 失败不阻断会话：少一段上下文可以接受，一次查询失败就建不成会话不行。
+    fn snapshot_text(&self) -> Option<String> {
+        let scopes = self.data_scopes().unwrap_or_else(|error| {
+            eprintln!("[tomatodesk] 读取数据域开关失败，快照按全开处理：{error}");
+            DataScopes::default()
+        });
+        match super::context::build(&self.database, &scopes) {
+            Ok(snapshot) if !snapshot.is_empty() => Some(snapshot),
+            Ok(_) => None,
+            Err(error) => {
+                eprintln!("[tomatodesk] 组装工作站快照失败：{error}");
+                None
+            }
+        }
     }
 
     fn record_probe(&self, provider_id: &str, status: ProbeStatus, error: Option<&AcpError>) {
@@ -746,11 +790,19 @@ impl AgentRuntime {
 
         // 新进程的第一条 prompt 带上历史。只在真正发出去之前消费这个标记：
         // 握手失败时进程会重建，下一次发送还能拿到重放。
-        let prompt_text = if session.replay_pending.swap(false, Ordering::SeqCst) {
+        let mut prompt_text = if session.replay_pending.swap(false, Ordering::SeqCst) {
             replay_prompt(&history, &text)
         } else {
             text
         };
+
+        // harness 不支持 `session/new.systemPrompt` 时，快照走首条 prompt。
+        // 顺序是「快照 → 历史 → 当前问题」：先给背景，再给对话，最后给这一问。
+        if session.snapshot_pending.swap(false, Ordering::SeqCst)
+            && let Some(snapshot) = self.snapshot_text()
+        {
+            prompt_text = format!("{snapshot}\n\n{prompt_text}");
+        }
 
         let mut progress = session.progress.subscribe();
         let prompt = acp::prompt(&session.client, &session.session_id, prompt_text);

@@ -195,6 +195,28 @@ impl InitializeResult {
             .and_then(Value::as_bool)
             .unwrap_or(false)
     }
+
+    /// harness 是否接受 `session/new.systemPrompt`。
+    ///
+    /// ACP v1 把能力位定义成 `sessionCapabilities.systemPrompt` 对象（可再带
+    /// `mode.override`）；只有声明了才允许发这个字段，发了未声明的字段会被当成
+    /// schema 违规。`append` 是基础模式，因此对象存在即视为支持。
+    pub fn supports_system_prompt(&self) -> bool {
+        let Some(capability) = self
+            .agent_capabilities
+            .as_ref()
+            .and_then(|capabilities| capabilities.pointer("/sessionCapabilities/systemPrompt"))
+        else {
+            return false;
+        };
+        match capability {
+            Value::Bool(supported) => *supported,
+            // 有的实现直接回字符串形式的模式名。
+            Value::String(mode) => mode == "append",
+            Value::Object(_) => true,
+            _ => false,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- session/new
@@ -205,6 +227,12 @@ pub struct NewSessionParams {
     pub cwd: String,
     /// M1 不注入 MCP，保留字段以便 M2 直接填。
     pub mcp_servers: Vec<Value>,
+    /// 可选：只有 harness 声明 `sessionCapabilities.systemPrompt` 才发。
+    ///
+    /// schema 要求 `systemPrompt` 是 `{mode, content}`，省略整个字段才表示「用默认指令」；
+    /// 不能发空对象。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -446,5 +474,45 @@ mod tests {
         .unwrap();
         assert!(!notification.is_response());
         assert_eq!(notification.numeric_id(), None);
+    }
+
+    fn capabilities(value: Value) -> InitializeResult {
+        InitializeResult {
+            protocol_version: Some(PROTOCOL_VERSION),
+            agent_info: None,
+            agent_capabilities: Some(value),
+        }
+    }
+
+    #[test]
+    fn system_prompt_needs_an_explicit_capability() {
+        // 对象形态是 ACP v1 的正式写法：存在即支持 append。
+        assert!(
+            capabilities(json!({"sessionCapabilities": {"systemPrompt": {"mode": {}}}}))
+                .supports_system_prompt()
+        );
+        // 有的实现只声明 override，append 仍是基础模式。
+        assert!(
+            capabilities(
+                json!({"sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}})
+            )
+            .supports_system_prompt()
+        );
+        // 兼容把能力位写成模式名字符串的实现。
+        assert!(
+            capabilities(json!({"sessionCapabilities": {"systemPrompt": "append"}}))
+                .supports_system_prompt()
+        );
+        assert!(
+            !capabilities(json!({"sessionCapabilities": {"systemPrompt": false}}))
+                .supports_system_prompt()
+        );
+        assert!(
+            !capabilities(json!({"mcpCapabilities": {"http": false}})).supports_system_prompt()
+        );
+        assert!(
+            !capabilities(json!({"sessionCapabilities": {"additionalDirectories": true}}))
+                .supports_system_prompt()
+        );
     }
 }
