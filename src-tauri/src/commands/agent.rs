@@ -276,14 +276,14 @@ pub async fn save_agent_router_config(
     save_agent_router_config_in(&service, &gateway, parse_input(input)?).await
 }
 
-/// 存/删 provider 密钥。返回「现在是否有密钥」，不回声任何内容。
+/// 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回声任何内容。
 pub(super) fn save_agent_router_key_in(
     service: &RouterConfigService,
     input: RouterProviderKeyInput,
 ) -> CommandResult<bool> {
-    let (provider_id, key) = input.validate()?;
+    let (provider_id, previous_id, key, clear) = input.validate()?;
     service
-        .save_key(&provider_id, &key)
+        .save_key(&provider_id, &key, previous_id.as_deref(), clear)
         .map_err(CommandError::internal)
 }
 

@@ -1430,6 +1430,24 @@ export function saveAgentRouterConfig(input: {
 }
 
 /** 存/删一个 provider 的密钥；传空字符串等于删除。返回「现在是否有密钥」。 */
-export function saveAgentRouterKey(providerId: string, key: string): Promise<boolean> {
-  return call("save_agent_router_key", { input: { providerId, key } });
+/**
+ * 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回传任何内容。
+ *
+ * `previousId` 是保存前的 id：表单里改了 id 就带上它，凭据会从旧键搬过来。
+ * `clear` 与「这次没输入」分开：空 key 既可能是「不动」，也可能是「删掉」。
+ */
+export function saveAgentRouterKey(input: {
+  providerId: string;
+  previousId?: string | null;
+  key?: string;
+  clear?: boolean;
+}): Promise<boolean> {
+  return call("save_agent_router_key", {
+    input: {
+      providerId: input.providerId,
+      previousId: input.previousId ?? null,
+      key: input.key ?? "",
+      clear: input.clear ?? false,
+    },
+  });
 }

@@ -125,7 +125,7 @@ impl RouterConfigService {
         })
     }
 
-    /// 保存：指纹核对 → 临时文件 → `--check` → 落盘。
+    /// 保存：派生变量名 → 指纹核对 → 临时文件 → `--check` → 落盘。
     ///
     /// 返回 `Err` 只表示「校验这件事没做成」（找不到 Router、写临时文件失败），
     /// 与「配置非法」严格区分：前者是环境问题，后者是用户改一改就能过。
@@ -134,6 +134,8 @@ impl RouterConfigService {
         config: &RouterConfig,
         expected_hash: Option<&str>,
     ) -> Result<SaveOutcome, String> {
+        let config = self.with_derived_env(config);
+        let config = &config;
         if self.path.exists() {
             let text = std::fs::read_to_string(&self.path)
                 .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
@@ -209,18 +211,80 @@ impl RouterConfigService {
         }
     }
 
-    /// 存密钥。空值按「删除」处理：表单里清空输入框就是想去掉它。
-    pub fn save_key(&self, provider_id: &str, key: &str) -> Result<bool, String> {
-        let key = key.trim();
-        if provider_id.trim().is_empty() {
+    /// 存 / 迁移 / 删除 provider 密钥。
+    ///
+    /// `previous_id` 是这次保存前该 provider 的 id：表单里改了 id，密钥必须跟着搬，
+    /// 否则凭据留在旧键下，界面显示「没有密钥」，而网关也拿不到它。
+    ///
+    /// `clear` 为真时删除；`key` 为空且 `clear` 为假时只做迁移，不改内容。
+    pub fn save_key(
+        &self,
+        provider_id: &str,
+        key: &str,
+        previous_id: Option<&str>,
+        clear: bool,
+    ) -> Result<bool, String> {
+        let provider_id = provider_id.trim();
+        if provider_id.is_empty() {
             return Err("provider id 不能为空".into());
         }
-        if key.is_empty() {
+        // 只在新旧确实不同的时候迁移：同一个 id 上「删旧再写新」会把刚存的密钥删掉。
+        let previous = previous_id
+            .map(str::trim)
+            .filter(|previous| !previous.is_empty() && *previous != provider_id);
+
+        if clear {
             secrets::delete_router_provider_key(provider_id)?;
+            if let Some(previous) = previous {
+                secrets::delete_router_provider_key(previous)?;
+            }
             return Ok(false);
         }
-        secrets::save_router_provider_key(provider_id, key)?;
-        Ok(true)
+
+        let key = key.trim();
+        if !key.is_empty() {
+            secrets::save_router_provider_key(provider_id, key)?;
+            if let Some(previous) = previous {
+                secrets::delete_router_provider_key(previous)?;
+            }
+            return Ok(true);
+        }
+
+        // 没输入新密钥：可能是「没动」，也可能是「改了 id」。旧条目有值就搬过来。
+        if let Some(previous) = previous
+            && let Some(carried) = secrets::get_router_provider_key(previous)?
+        {
+            secrets::save_router_provider_key(provider_id, &carried)?;
+            secrets::delete_router_provider_key(previous)?;
+            return Ok(true);
+        }
+        Ok(secrets::get_router_provider_key(provider_id)?.is_some())
+    }
+
+    /// 有密钥但 `api_key_env` 为空时补一个派生名。
+    ///
+    /// 注入方（`gateway::provider_keys`）只认 `api_key_env`：缺它就是「密钥存好了
+    /// 却不生效」。这个名字对用户没有意义（表单不再让填），所以由这里兜住，
+    /// 顺手也修复了「手工删掉那行」的历史配置。
+    fn with_derived_env(&self, config: &RouterConfig) -> RouterConfig {
+        let mut config = config.clone();
+        for provider in &mut config.providers {
+            if provider
+                .api_key_env
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                continue;
+            }
+            if secrets::get_router_provider_key(&provider.id)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                provider.api_key_env = Some(derive_api_key_env(&provider.id));
+            }
+        }
+        config
     }
 
     fn current_hash(&self) -> Result<Option<String>, String> {
@@ -231,6 +295,20 @@ impl RouterConfigService {
             .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
         Ok(Some(fingerprint(&text)))
     }
+}
+
+/// `TOMATO_UPSTREAM_<ID>`：环境变量名只允许 `[A-Z0-9_]`，id 里的 `-`、`.` 一律折成下划线。
+/// provider id 唯一，派生名也就唯一，不会两个 provider 抢同一个变量。
+fn derive_api_key_env(provider_id: &str) -> String {
+    let mut name = String::from("TOMATO_UPSTREAM_");
+    for character in provider_id.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            name.push(character.to_ascii_uppercase());
+        } else {
+            name.push('_');
+        }
+    }
+    name
 }
 
 /// 内容指纹。不是加密哈希——只用来回答「这份文件还是我打开时那份吗」，
@@ -384,6 +462,129 @@ mod tests {
     fn blank_key_deletes_instead_of_storing_an_empty_string() {
         // 不碰真实 Credential Manager 里的既有条目：用一个不会与真实 provider 重名的 id。
         let service = service("keys");
-        assert!(!service.save_key("test-blank-key", "   ").expect("save"));
+        assert!(
+            !service
+                .save_key("test-blank-key", "   ", None, true)
+                .expect("save")
+        );
+    }
+
+    #[test]
+    fn derived_env_names_are_uppercase_and_safe() {
+        assert_eq!(derive_api_key_env("relay"), "TOMATO_UPSTREAM_RELAY");
+        assert_eq!(
+            derive_api_key_env("openai-4.main"),
+            "TOMATO_UPSTREAM_OPENAI_4_MAIN"
+        );
+        assert_ne!(derive_api_key_env("a"), derive_api_key_env("b"));
+    }
+
+    /// 没密钥就不该编一个变量名出来：无鉴权 provider 一直是合法的。
+    #[test]
+    fn providers_without_a_key_keep_no_env_name() {
+        let service = service("derive-none");
+        let mut provider = ProviderSection::new("test-derive-none");
+        provider.base_url = "http://127.0.0.1:1/v1".into();
+        let config = RouterConfig {
+            server: router::ServerSection::loopback(18799),
+            providers: vec![provider],
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec!["test-derive-none".into()],
+            }],
+        };
+        let derived = service.with_derived_env(&config);
+        assert!(derived.providers[0].api_key_env.is_none());
+    }
+
+    /// 已有变量名不许被覆盖：用户手工写的名字和凭据条目是配对的。
+    #[test]
+    fn an_existing_env_name_is_left_alone() {
+        let service = service("derive-keep");
+        let config = valid_config(18799);
+        let derived = service.with_derived_env(&config);
+        assert_eq!(
+            derived.providers[0].api_key_env.as_deref(),
+            Some("RELAY_KEY")
+        );
+    }
+
+    /// 有密钥却缺变量名 = 密钥存了但不生效：保存时补一个派生名兜住。
+    #[test]
+    fn a_stored_key_gets_a_derived_env_name() {
+        let service = service("derive-key");
+        let id = "test-derive-with-key";
+        if secrets::save_router_provider_key(id, "secret").is_err() {
+            return;
+        }
+        let mut provider = ProviderSection::new(id);
+        provider.base_url = "http://127.0.0.1:1/v1".into();
+        let config = RouterConfig {
+            server: router::ServerSection::loopback(18799),
+            providers: vec![provider],
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec![id.into()],
+            }],
+        };
+        let derived = service.with_derived_env(&config);
+        assert_eq!(
+            derived.providers[0].api_key_env.as_deref(),
+            Some("TOMATO_UPSTREAM_TEST_DERIVE_WITH_KEY")
+        );
+        let _ = secrets::delete_router_provider_key(id);
+    }
+
+    /// 改名后凭据必须跟着走：留在旧 id 上等同于「界面上没有密钥」。
+    ///
+    /// 会碰真实 Credential Manager，但只用 `test-` 前缀的条目并在结尾清掉；
+    /// 容器里没有凭据服务时直接跳过。
+    #[test]
+    fn renaming_a_provider_carries_its_key() {
+        let service = service("rename");
+        let (from, to) = ("test-rename-from", "test-rename-to");
+        if secrets::save_router_provider_key(from, "secret").is_err() {
+            return;
+        }
+        assert!(
+            service
+                .save_key(to, "", Some(from), false)
+                .expect("migrate should run")
+        );
+        assert_eq!(
+            secrets::get_router_provider_key(to)
+                .expect("get")
+                .as_deref(),
+            Some("secret")
+        );
+        assert!(
+            secrets::get_router_provider_key(from)
+                .expect("get")
+                .is_none(),
+            "旧条目要清掉，否则改名会在凭据里留垃圾"
+        );
+        let _ = secrets::delete_router_provider_key(to);
+    }
+
+    /// `previousId == providerId` 时不能「先删旧再写」——那会把刚存的密钥删掉。
+    #[test]
+    fn saving_on_the_same_id_keeps_the_key() {
+        let service = service("same-id");
+        let id = "test-same-id";
+        if secrets::save_router_provider_key(id, "secret").is_err() {
+            return;
+        }
+        assert!(
+            service
+                .save_key(id, "", Some(id), false)
+                .expect("save should run")
+        );
+        assert_eq!(
+            secrets::get_router_provider_key(id)
+                .expect("get")
+                .as_deref(),
+            Some("secret")
+        );
+        let _ = secrets::delete_router_provider_key(id);
     }
 }

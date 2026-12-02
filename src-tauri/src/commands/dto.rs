@@ -1189,19 +1189,30 @@ impl SaveRouterConfigInput {
     }
 }
 
-/// 存一个 provider 的上游密钥。空密钥等于删除（表单清空输入框就是不想留）。
+/// 存 / 迁移 / 删除一个 provider 的上游密钥。
+///
+/// `previousId` 是保存前该 provider 的 id：表单里改了 id 就靠它把凭据搬过去。
+/// `clear` 为真表示「移除密钥」，与「这次没输入」区分开——两者都是空 key，
+/// 但一个要删、一个要留。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouterProviderKeyInput {
     pub provider_id: String,
+    #[serde(default)]
+    pub previous_id: Option<String>,
+    #[serde(default)]
     pub key: String,
+    #[serde(default)]
+    pub clear: bool,
 }
 
 impl RouterProviderKeyInput {
-    pub(super) fn validate(self) -> CommandResult<(String, String)> {
+    pub(super) fn validate(self) -> CommandResult<(String, Option<String>, String, bool)> {
         Ok((
             required_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
+            optional_text("previousId", self.previous_id, MAX_PROVIDER_ID_LENGTH)?,
             optional_text("key", Some(self.key), MAX_AGENT_MESSAGE_LENGTH)?.unwrap_or_default(),
+            self.clear,
         ))
     }
 }

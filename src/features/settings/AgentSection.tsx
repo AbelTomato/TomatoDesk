@@ -21,12 +21,14 @@ import { Field } from "./Field";
 /**
  * 网关配置表单。
  *
- * 三条约束决定了这里的形状：
+ * 四条约束决定了这里的形状：
  * 1. **真源是 `router.toml`。** 表单只是它的一个视图，路径直接显示出来；
  *    保存前由 Router 自己的 `--check` 判定，非法配置不落盘。
- * 2. **密钥不进文件。** 每个 provider 单独一个「保存密钥」动作，写 Credential Manager；
- *    输入框永远是空的，只显示「已保存 / 未设置」。
- * 3. **外部改过的文件不覆盖。** 打开时记指纹，保存时带回；对不上就停下并提示重新加载。
+ * 2. **密钥不进文件。** 密钥随一次「保存」写入 Credential Manager，配置文件里
+ *    只有变量名——而且这个名字也不再让人填：后端按 provider id 派生。
+ * 3. **一次保存 = 一个动作。** 密钥、id 改名后的凭据迁移、配置落盘都在同一次
+ *    提交里完成，避免「密钥存了但配置没保存」和「改了 id 密钥失联」。
+ * 4. **外部改过的文件不覆盖。** 打开时记指纹，保存时带回；对不上就停下并提示重新加载。
  */
 
 interface ModelRow {
@@ -37,6 +39,12 @@ interface ModelRow {
 
 type ProviderDraft = Omit<RouterProviderConfig, "models"> & {
   rowId: string;
+  /** 打开表单时的 id。改名后靠它把 Credential Manager 里的条目搬过去。 */
+  originalId: string;
+  /** 本次输入的新密钥。空表示不动——删除要用 `keyClear` 明说。 */
+  keyInput: string;
+  /** 勾上就在保存时删掉已有密钥。 */
+  keyClear: boolean;
   modelRows: ModelRow[];
 };
 
@@ -76,6 +84,9 @@ function emptyProvider(index: number): ProviderDraft {
     queue_timeout_ms: 800,
     cooldown_ms: 30_000,
     failure_threshold: 3,
+    originalId: "",
+    keyInput: "",
+    keyClear: false,
     modelRows: [],
   };
 }
@@ -88,6 +99,9 @@ function toDraft(config: RouterConfig): Draft {
       name: provider.name ?? "",
       api_key_env: provider.api_key_env ?? "",
       rowId: rowId(),
+      originalId: provider.id,
+      keyInput: "",
+      keyClear: false,
       modelRows: Object.entries(provider.models).map(([client, upstream]) => ({
         rowId: rowId(),
         client,
@@ -114,6 +128,8 @@ function toConfig(draft: Draft): RouterConfig {
         name: provider.name?.trim() ? provider.name.trim() : null,
         base_url: provider.base_url.trim(),
         wire_api: provider.wire_api,
+        // 不在这里编名字：已有值原样带回（手工配过的名字和凭据条目是配对的），
+        // 空值留给后端——它知道这个 provider 到底有没有密钥。
         api_key_env: provider.api_key_env?.trim() ? provider.api_key_env.trim() : null,
         models,
         max_concurrency: provider.max_concurrency,
@@ -130,12 +146,19 @@ function toConfig(draft: Draft): RouterConfig {
   };
 }
 
+/** 前端预览用的派生名，规则与后端 `derive_api_key_env` 一致。 */
+function previewEnvName(providerId: string): string {
+  return `TOMATO_UPSTREAM_${providerId
+    .trim()
+    .replace(/[^A-Za-z0-9]/g, "_")
+    .toUpperCase()}`;
+}
+
 function AgentSection() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [path, setPath] = useState("");
   const [hash, setHash] = useState<string | null>(null);
   const [keyProviders, setKeyProviders] = useState<string[]>([]);
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -144,6 +167,10 @@ function AgentSection() {
   const [stale, setStale] = useState(false);
   /** 文件不是合法 TOML：表单只读，保存一律拒绝。 */
   const [parseError, setParseError] = useState<string | null>(null);
+  /** 点过一次「保存」但存在路段警告：第二次才真的写。 */
+  const [acknowledged, setAcknowledged] = useState(false);
+  /** 本次编辑里删掉的 provider id：保存时顺手清掉它们的凭据，别在凭据里留垃圾。 */
+  const [removedIds, setRemovedIds] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     const [view, report] = await Promise.all([
@@ -159,6 +186,7 @@ function AgentSection() {
     setErrors([]);
     setMessage(null);
     setParseError(view.parseError);
+    setRemovedIds([]);
   }, []);
 
   useEffect(() => {
@@ -169,6 +197,23 @@ function AgentSection() {
   }, [load]);
 
   const providerIds = useMemo(() => draft?.providers.map((provider) => provider.id) ?? [], [draft]);
+
+  /**
+   * 没被任何路由引用的 provider。不是错误（备用上游也是合法配置），
+   * 但「配完发现对话页没模型」多半就是它，所以保存前必须说一声。
+   */
+  const orphanProviders = useMemo(() => {
+    if (!draft) return [];
+    const referenced = new Set(draft.routes.flatMap((route) => route.chain.map((id) => id.trim())));
+    return draft.providers
+      .map((provider) => provider.id.trim())
+      .filter((id) => id && !referenced.has(id));
+  }, [draft]);
+
+  // 改了任何字段就撤销上一次的「仍要保存」：确认针对的是那一刻的配置。
+  useEffect(() => {
+    setAcknowledged(false);
+  }, [draft]);
 
   const patchProvider = useCallback((rowId: string, patch: Partial<ProviderDraft>) => {
     setDraft((current) =>
@@ -188,6 +233,10 @@ function AgentSection() {
       if (!current) return current;
       const removed = current.providers.find((provider) => provider.rowId === rowId);
       if (!removed) return current;
+      // 已经保存过的 provider 才有凭据可清；新建又删掉的没有。
+      if (removed.originalId) {
+        setRemovedIds((ids) => [...new Set([...ids, removed.originalId])]);
+      }
       return {
         ...current,
         providers: current.providers.filter((provider) => provider.rowId !== rowId),
@@ -195,7 +244,7 @@ function AgentSection() {
         // 顺手清掉，比让用户自己去找哪条链坏了友好。
         routes: current.routes.map((route) => ({
           ...route,
-          chain: route.chain.filter((id) => id !== removed.id),
+          chain: route.chain.filter((id) => id.trim() !== removed.id.trim()),
         })),
       };
     });
@@ -233,50 +282,59 @@ function AgentSection() {
     });
   }, []);
 
+  /**
+   * 一次保存做完三件事：写凭据（含改名迁移）→ 落配置 → 重新加载。
+   *
+   * 顺序不能反：配置一落盘网关就会 reload，那时密钥必须已经在 Credential Manager 里。
+   */
   const save = useCallback(async () => {
     if (!draft) return;
+    if (orphanProviders.length > 0 && !acknowledged) {
+      setAcknowledged(true);
+      setFailed(false);
+      setMessage("有 provider 没有被任何路由引用，确认后会照此保存。");
+      return;
+    }
     setBusy(true);
     setErrors([]);
     setStale(false);
+    setAcknowledged(false);
     try {
+      for (const provider of draft.providers) {
+        const providerId = provider.id.trim();
+        if (!providerId) continue;
+        const renamed = provider.originalId !== "" && provider.originalId !== providerId;
+        // 没输入、没勾删除、也没改名：这个 provider 的凭据不需要碰。
+        if (!provider.keyInput.trim() && !provider.keyClear && !renamed) continue;
+        await saveAgentRouterKey({
+          providerId,
+          previousId: provider.originalId || null,
+          key: provider.keyInput,
+          clear: provider.keyClear,
+        });
+      }
+      for (const providerId of removedIds) {
+        await saveAgentRouterKey({ providerId, clear: true });
+      }
+
       const outcome = await saveAgentRouterConfig({ config: toConfig(draft), expectedHash: hash });
-      setMessage(outcome.message);
       setFailed(!outcome.saved);
       setStale(outcome.stale);
       setErrors(outcome.report?.errors.map((error) => `${error.code}：${error.message}`) ?? []);
+      const text =
+        outcome.saved && outcome.reload ? `${outcome.message}。${outcome.reload}` : outcome.message;
       if (outcome.saved) {
-        setHash(outcome.hash);
-        if (outcome.reload) setMessage(`${outcome.message}。${outcome.reload}`);
-        setGateway(await getAgentRouterStatus().catch(() => null));
+        // 重新读一遍：派生出来的变量名、改名后的「已有密钥」都要反映到界面上。
+        await load();
       }
+      setMessage(text);
     } catch (error) {
       setFailed(true);
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
-  }, [draft, hash]);
-
-  const saveKey = useCallback(
-    async (providerId: string) => {
-      const value = keyInputs[providerId] ?? "";
-      try {
-        const stored = await saveAgentRouterKey(providerId, value);
-        setKeyProviders((current) =>
-          stored
-            ? [...new Set([...current, providerId])]
-            : current.filter((id) => id !== providerId),
-        );
-        setKeyInputs((current) => ({ ...current, [providerId]: "" }));
-        setFailed(false);
-        setMessage(stored ? "密钥已保存到系统凭据管理" : "密钥已删除");
-      } catch (error) {
-        setFailed(true);
-        setMessage(error instanceof Error ? error.message : String(error));
-      }
-    },
-    [keyInputs],
-  );
+  }, [draft, hash, load, orphanProviders.length, acknowledged, removedIds]);
 
   const toggleGateway = useCallback(async () => {
     setBusy(true);
@@ -398,7 +456,11 @@ function AgentSection() {
         <>
           <div className="mt-5 space-y-3">
             {draft.providers.map((provider) => {
-              const hasKey = keyProviders.includes(provider.id);
+              // 改过 id 也要认得出「这个 provider 有密钥」：凭据还挂在旧 id 上，
+              // 但保存时会被搬过来，界面不该在这期间显示成「没有密钥」。
+              const hasKey =
+                keyProviders.includes(provider.id) ||
+                (provider.originalId !== "" && keyProviders.includes(provider.originalId));
               return (
                 <div key={provider.rowId} className="rounded-lg border border-border p-3">
                   <div className="flex flex-wrap items-end gap-2">
@@ -536,40 +598,50 @@ function AgentSection() {
                     </div>
 
                     <div>
-                      <Field label="密钥环境变量名" hint="文件里只写变量名；值保存在系统凭据管理">
-                        <Input
-                          placeholder="RELAY_API_KEY"
-                          value={provider.api_key_env ?? ""}
-                          onChange={(event) =>
-                            patchProvider(provider.rowId, { api_key_env: event.target.value })
-                          }
-                        />
+                      <Field
+                        label="上游密钥"
+                        hint={
+                          hasKey
+                            ? "已存在系统凭据管理，不写进配置文件"
+                            : "留空表示这个 provider 不需要鉴权"
+                        }
+                      >
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="password"
+                            placeholder={hasKey ? "已保存，留空表示不修改" : "粘贴上游密钥"}
+                            value={provider.keyInput}
+                            disabled={provider.keyClear}
+                            onChange={(event) =>
+                              patchProvider(provider.rowId, { keyInput: event.target.value })
+                            }
+                          />
+                          {hasKey ? (
+                            <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                              <input
+                                type="checkbox"
+                                checked={provider.keyClear}
+                                onChange={(event) =>
+                                  patchProvider(provider.rowId, {
+                                    keyClear: event.target.checked,
+                                    keyInput: event.target.checked ? "" : provider.keyInput,
+                                  })
+                                }
+                              />
+                              移除
+                            </label>
+                          ) : null}
+                        </div>
                       </Field>
-                      <div className="mt-2 flex items-center gap-2">
-                        <Input
-                          type="password"
-                          placeholder={hasKey ? "已保存，留空表示不修改" : "粘贴上游密钥"}
-                          value={keyInputs[provider.id] ?? ""}
-                          onChange={(event) =>
-                            setKeyInputs((current) => ({
-                              ...current,
-                              [provider.id]: event.target.value,
-                            }))
-                          }
-                        />
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void saveKey(provider.id)}
-                          disabled={!provider.id.trim() || busy}
-                        >
-                          {hasKey ? "替换/删除" : "保存密钥"}
-                        </Button>
-                      </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {hasKey
-                          ? "该 provider 已保存密钥；输入框留空点按钮即删除。"
-                          : "尚未保存密钥。"}
+                        环境变量名由 Desk 生成：
+                        <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">
+                          {provider.api_key_env || previewEnvName(provider.id)}
+                        </code>
+                        {provider.api_key_env ? null : "（保存后写入）"}
+                        {provider.originalId && provider.originalId !== provider.id.trim()
+                          ? "；id 已改名，密钥会跟着迁移"
+                          : ""}
                       </p>
                     </div>
                   </div>
@@ -736,9 +808,27 @@ function AgentSection() {
             )}
           </div>
 
+          {orphanProviders.length > 0 ? (
+            <div className="mt-4 rounded-lg border border-warning/40 bg-warning/10 p-3">
+              <p className="text-sm text-warning">
+                这些 provider 没有被任何路由的链引用，它们的模型不会出现在对话页：
+              </p>
+              <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                {orphanProviders.map((id) => (
+                  <li key={id} className="font-mono">
+                    {id}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-muted-foreground">
+                要让它生效，去上面的「路由链」把 id 加进某条链。备用上游可以忽略这条。
+              </p>
+            </div>
+          ) : null}
+
           <div className="mt-5 flex items-center gap-2">
             <Button onClick={() => void save()} disabled={busy || parseError !== null}>
-              保存并校验
+              {acknowledged && orphanProviders.length > 0 ? "仍要保存" : "保存并校验"}
             </Button>
             <Button variant="ghost" onClick={() => void openConfigFile()} disabled={!path}>
               打开配置文件
@@ -780,6 +870,8 @@ function toTomlPreview(draft: Draft): string {
     lines.push(`wire_api = ${JSON.stringify(provider.wire_api)}`);
     if (provider.api_key_env) {
       lines.push(`api_key_env = ${JSON.stringify(provider.api_key_env)}`);
+    } else {
+      lines.push(`# api_key_env 由 Desk 在保存时按 id 派生（TOMATO_UPSTREAM_…）`);
     }
     for (const row of provider.modelRows) {
       if (row.client.trim()) {

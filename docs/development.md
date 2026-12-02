@@ -64,7 +64,7 @@ cargo test --features fixtures --test router_gateway
 - 探测端口默认 8787；开发时用 `TOMATODESK_ROUTER_PORT` 改到 18787，避免碰到 Codex Desktop 正在用的实例。
 - 探测与就绪轮询的 HTTP 客户端一律 `no_proxy()`：reqwest 默认读 `HTTP_PROXY`，本机装了代理工具时会把发往 127.0.0.1 的请求也丢给代理，表现为「网关活着但探测超时」。
 - 托管模式**不传** `--parent-pid`：托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop（规范 §5.2 / D19）。
-- 上游密钥只进子进程环境：`router.toml` 里写 `api_key_env` 的变量名，值在 Credential Manager（键名 `router-key:<provider id>`）。
+- 上游密钥只进子进程环境：`router.toml` 里写 `api_key_env` 的变量名，值在 Credential Manager（键名 `router-key:<provider id>`）。变量名由 Desk 按 id 派生（`TOMATO_UPSTREAM_<ID>`），设置页不让人填；手工写的名字原样保留。密钥随保存一起写入，改 id 时凭据自动迁移，删 provider 时凭据一并清理。
 
 工程进度和验证记录见 `docs/execution-plans/` 与 `docs/development-logs/`。
 
