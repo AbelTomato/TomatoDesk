@@ -22,6 +22,7 @@ pnpm tauri:dev
 ```
 
 - `pnpm tauri:dev` 是常规开发入口：在 `tauri dev` 基础上叠加 `src-tauri/tauri.dev.conf.json`（`productName` / `identifier` 换成开发专用），因此本机可以同时运行已安装的生产版与开发版。直接 `pnpm tauri dev` 会退回共享数据目录、共享热键，只适合临时调试。
+- **别在带进程注入的 shell 里跑 GUI**：从 WorkBuddy（或其他会向子进程注入 DLL 的工具）的集成终端启动 Tauri 时，注入的 `tsbx.dll` 会被代码完整性拦在 `msedgewebview2.exe` 里，Chromium 渲染进程起不来，表现为「窗口和 WebView2 外壳都出现，但用户 `setup` 不执行、数据库不迁移、stderr 无报错」。用系统终端、Explorer 双击或 VS Code 集成终端启动即可。排查时可用 `Microsoft-Windows-CodeIntegrity/Operational` 事件 3033 确认，而不是去重装 WebView2 运行时。
 - `pnpm check:design`：扫描 `src/`，检查旧色板 token、硬编码白色文字、彩色填充底，以及 `backdrop-blur` 是否只出现在浮层组件。规范见 `docs/design/design-language.md`。
 - `pnpm test`：运行 Vitest 单测，目前覆盖 Markdown 链接 / 图片的协议白名单（`src/components/markdown/markdownUrl.test.ts`）。
 - 开发模式下可用 URL 参数单独预览界面，不需要启动 Tauri 窗口：
@@ -67,6 +68,37 @@ cargo test --features fixtures --test router_gateway
 
 工程进度和验证记录见 `docs/execution-plans/` 与 `docs/development-logs/`。
 
+## 本地接 TomatoAgent（harness 投影）
+
+应用启动时会补一条 `tomato-agent` 描述符（`ensure_builtin_provider`）：**只在缺失时写**，用户改过的命令与开关不会被升级冲掉。可执行文件按下面的顺序找，全找不到也照样写，但 `enabled=false`、探测记 `missing`，界面上会明确写「未找到可执行文件」。
+
+1. `TOMATODESK_TOMATO_AGENT_BIN`
+2. 主程序同级 `tomato-agent/tomato-agent.exe`（打包后的落点）
+3. 主程序同级 `resources/tomato-agent/tomato-agent.exe`
+4. 调试构建猜 `../TomatoAgent/backend/dist/tomato-agent/tomato-agent.exe`
+5. `PATH` 上的 `tomato-agent`
+
+启动上下文由 `infrastructure/agent/drivers/` 组装，**这是全仓唯一按 harness 分支的地方**。`application` 层不出现 `match harness`，否则「换 harness 不改上层」这个前提就破了。TomatoAgent 的四个变量：
+
+| 变量 | 取值 |
+| --- | --- |
+| `TOMATODESK_LLM_BASE_URL` | `http://127.0.0.1:<当前端口>/v1`，端口取网关**当前**端口（可能已退到随机端口） |
+| `TOMATODESK_LLM_API_KEY` | Credential Manager 的 `router-token`；缺失时用占位 `tomatodesk-local` |
+| `TOMATODESK_LLM_MODEL` | 会话选的模型 → 否则 `/v1/models` 的第一个 |
+| `TOMATODESK_LLM_WIRE_API` | 恒为 `chat`，不进库 |
+
+网关不 Ready 时**不 spawn**，直接报「网关未就绪」——起一个必然 401 的进程只会让用户以为「模型没响应」。
+
+手工验证真实产物（不经过 UI，也不发 prompt）：
+
+```powershell
+$env:TOMATODESK_TOMATO_AGENT_BIN = "D:\...\TomatoAgent\backend\dist\tomato-agent\tomato-agent.exe"
+cd src-tauri
+cargo test --features fixtures --test tomato_agent_handshake -- --ignored --nocapture
+```
+
+这条用例走完整的 `drivers::plan` → `acp::spawn` → `initialize`，断言握手到的是 `tomato-agent`、协议版本 1、并且声明了 `sessionCapabilities.systemPrompt`（快照因此能随 `session/new` 发）。缺 `TOMATODESK_LLM_MODEL` 时产物退出码 2 并在 stderr 打印 `missing config: TOMATODESK_LLM_MODEL`，探测失败会把最后 5 行 stderr 一起带出来。
+
 ## 历史链接回填脚本
 
 早期版本把整条 URL 当标题，列表里一批链接记录长得一样。`src-tauri/src/bin/backfill_capture_labels.rs` 用当前 `link_label` 规则重算缺失的标题与摘要，与应用内的即时保存、后台补全共用同一套命名。先退出 TomatoDesk，再按需运行：
@@ -107,6 +139,42 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- 
 脚本使用 Windows MSVC Cargo，并将安装包、签名文件（`*.exe.sig`）、`latest.json`、SHA-256 校验文件和构建清单写入 `artifacts/installers/<版本>/<短提交号>/`。`artifacts/` 为本地构建产物，不纳入版本控制。
 
 打包需要 updater 签名密钥：优先读取环境变量 `TAURI_SIGNING_PRIVATE_KEY`，未设置时回退到 `~/.tauri/tomatodesk.key`；两者都不存在时脚本直接失败，避免产出无法自动更新的安装包。
+
+### 随包分发的 Router 与 TomatoAgent
+
+安装包里带两个兄弟仓库的产物：`tomato-router.exe` 与整个 `tomato-agent/` 目录（PyInstaller onedir，含 `_internal/`）。它们**不入库**，由 `scripts/stage-binaries.ps1` 暂存到 `src-tauri/binaries/`，再由 `tauri.conf.json` 的 `bundle.resources` 打进安装包。`build-installer.ps1` 会在 `pnpm tauri build` 之前自动调用它，所以正常流程不需要单独执行。
+
+单独暂存（想先看看产物版本与体积时）：
+
+```powershell
+./scripts/stage-binaries.ps1
+```
+
+源路径解析顺序：参数（`-RouterSource` / `-AgentSource`）→ 环境变量（`TOMATODESK_ROUTER_SRC` / `TOMATODESK_AGENT_SRC`）→ 兄弟仓库默认位置（`../TomatoRouter/target/release/tomato-router.exe`、`../TomatoAgent/backend/dist/tomato-agent`）。CI 里用环境变量指向 `vendor/` 下的 checkout。产物缺失时脚本直接失败，并提示先构建哪个仓库。
+
+暂存后会打印两边版本、体积与 Router 的 SHA-256，并写 `src-tauri/binaries/staged.json` 供打包后核对。
+
+构建两个产物本身：
+
+```powershell
+cd ../TomatoRouter && cargo build --release
+cd ../TomatoAgent/backend
+uv sync --locked --group build
+.venv/Scripts/python.exe -m PyInstaller --clean --noconfirm tomato-agent.spec
+```
+
+`resources` 的写法有一个坑：**目录必须用 `"dir/": "目标/"` 才会保留子目录结构**。写成 `"dir/**/*": "目标/"` 会把所有文件拍平到目标目录一层——onedir 的 `_internal/` 会被抹掉，同名文件还会互相覆盖（`cacert.pem`、`py.typed`、`LICENSE` 这类）。拍平后 `tomato-agent.exe version` 仍可能启动，但缺 `_internal` 里的运行时会话一跑工具就崩，且现象不像打包问题。判断方法很简单：打包后看 `tomato-agent/` 下是不是只有 `tomato-agent.exe` 和 `_internal/` 两项。
+
+产物落点（2026-12-02 实测，Windows NSIS，Tauri 2.12）：`bundle.resources` 的目标路径相对资源目录，而 Windows 上资源目录就是 exe 所在目录。所以安装后是：
+
+```text
+<安装目录>\TomatoDesk.exe
+<安装目录>\tomato-router.exe
+<安装目录>\tomato-agent\tomato-agent.exe
+<安装目录>\tomato-agent\_internal\...
+```
+
+打包目录里（`%TEMP%\TomatoDesk\cargo-target\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考：Router 9.19 MB + agent 30.48 MB（82 个文件），NSIS 安装包 30.81 MB；对比 0.1.0 的 3.5 MB，增量约 27 MB。
 
 ## CI 与 GitHub Release
 

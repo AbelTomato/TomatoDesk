@@ -1,8 +1,8 @@
 # 实施计划：v1.0.0 Agent 接入（跨仓）
 
-- 状态：草稿，待评审
+- 状态：进行中（M0 / M1 / M3 完成；M2 余 OpenCode 与端到端；M4 Agent 侧完成，Desk 侧细化计划已产出；M5 细化计划已产出）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01
+- 最后更新：2026-12-02 15:40
 - 负责人：Desk 侧 + Router 侧 + Agent 侧（三个仓库各自推进）
 
 ## 目标
@@ -160,13 +160,18 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 ### M4 · TomatoAgent（Tomato-Agent 仓库）
 
 > 开工条件：F1 已冻结（`agent-acp-contract.md` v1）。MCP 只走 stdio；验收第 4 条在 M3 落地前后各跑一次。
+> Desk 侧细化计划：`docs/execution-plans/2026-12-02-agent-m4-tomatoagent.md`（第 22 条展开，含三处硬缺口与六个决策）。
 
-19. [ ] 按 `agent-acp-contract.md` 实现 `tomato-agent acp`：`acp/server.py`、`acp/mapping.py`、`engine/loop.py`、`mcp/client.py`、`prompt/system.py`、`llm/openai_compat.py`。
-20. [ ] 环境变量只接 Router 地址与本地 token；`WIRE_API` 恒 `chat`，不实现 responses 客户端。
-21. [ ] 跑完契约里的 10 条验收清单。
+19. [x] 按 `agent-acp-contract.md` 实现 `tomato-agent acp`：`acp/server.py`、`acp/mapping.py`、`engine/loop.py`、`mcp/client.py`、`prompt/system.py`、`llm/openai_compat.py`。
+20. [x] 环境变量只接 Router 地址与本地 token；`WIRE_API` 恒 `chat`，不实现 responses 客户端。
+21. [x] 跑完契约里的 10 条验收清单。
 22. [ ] Desk 侧把默认 harness 切到 TomatoAgent，验证「换 harness 未改 `domain` / `application`」。
 
+> 补充（2026-12-02）：19–21 已由 Agent 侧交付，证据见 `TomatoAgent/docs/acceptance/2026-12-02-M4.5打包与M4.6验收复验.md`：onedir 产物 31.34 MB、契约 §10 十条 12/12（第 4 条用 Desk 真实 `--mcp-stdio`，十工具）、连续 20 轮 20/20 `end_turn` 且无 MCP 残留、握手中位约 1.0s。第 22 条在 Desk 侧，被三处缺口挡住：`acp::spawn` 无 env 参数、`Provider` 无启动上下文、没有描述符写入口（`lib.rs:155` 仍无条件写 `fake` 描述符）。同一处会连带探测恒 `Failed`，因为 `probe_one` 与 `ensure_session` 共用 `spawn`。
+
 ### M5 · Codex + 打包 + 发布（Desk）
+
+> 细化计划：`docs/execution-plans/2026-12-02-agent-m5-codex-packaging.md`。
 
 23. [ ] `codex-acp` 接入：`npx -y @zed-industries/codex-acp`，首次启动提示「需要下载」。
 24. [ ] `CODEX_HOME` 投影：`config.toml` 见规范 §4.4；每会话一个目录，删会话时一并清理。
@@ -179,6 +184,8 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 27. [ ] 体积与误报：记录安装包增量（预期 60–100MB）；对 onedir 产物做一次多引擎扫描，误报补签名而不是改打包方式。
 28. [ ] 性能与文案：首字延迟、长回复滚动、五类错误文案（harness 未装 / 网关未启动 / 上游不可达 / 超时 / 已取消）。
 29. [ ] 文档与 release notes：`docs/releases/`、`docs/development.md` 补打包说明。
+
+> 补充（2026-12-02）：核对 `release.yml` 与 `tauri.conf.json` 后确认两个新缺口——安装包没有 `bundle.resources`，且 Release workflow 只 checkout 本仓。直接打 tag 会产出「没有 Router 与 TomatoAgent」的安装包。细化计划把「产物来源」单列为 D-M5-4：优先在 CI 跨仓构建，权限或时长不可接受时退到「预构建产物 Release + 固定 tag 下载」。两者的唯一入口都是 `scripts/stage-binaries.ps1`。
 
 ## 涉及文件与模块
 
@@ -265,3 +272,4 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 - 2026-12-01 18:10：**Step 0 契约冻结完成**。F1（`agent-acp-contract.md` v1）与 F4（规范 §6.5）提前冻结：MCP 只走 stdio、权限改为只读工具 `allow_once`、工具清单统一为十个并逐项列出；F4 冻结 schema 约定、8KB/4KB 截断、白名单、错误语义与增量变更规则。跨仓依赖改为 M3 只依赖 F4、M4 只依赖 F1，不再等 M2 收尾；M3/M4 步骤补上 `READ_ONLY_TOOLS` 派生、快照能力位协商与数据域开关存储待定项。M2 计划补记两个代码缺口（spawn 无 env 注入、描述符无写入入口），留待 M2.4。验证：仅文档与注释，未跑构建。
 
 - 2026-12-01 18:29：**M3 细化计划产出**（`2026-12-01-agent-m3-data-plane.md`）。确定数据域开关存 `0013 app_settings` 单键 JSON（MCP 子进程只读同库即可读到）、八个工具的入参与白名单、`tools/list`/`tools/call` 按域过滤、`READ_ONLY_TOOLS` 从 `specs()` 派生、快照六段与字符/字节双上限、`tools.rs` 先拆后补；并定下六处风险与回滚。M3 未开工。
+- 2026-12-02 15:40：**M4 / M5 细化计划产出**。M4（`2026-12-02-agent-m4-tomatoagent.md`）只做 Desk 侧第 22 条：核对代码确认三处硬缺口（`acp::spawn` 无 env、`Provider` 无启动上下文、无描述符写入口且 `lib.rs:155` 仍无条件写 `fake`），定下「env 入库但拒密钥 / 驱动层唯一组装点 / 网关三件套取值顺序 / 探测与会话共用上下文 / spawn 补 `.cmd` 解析 / 内置描述符只补不覆盖」六个决策，OpenCode 推迟 v1.1。M5（`2026-12-02-agent-m5-codex-packaging.md`）覆盖 Codex 接入、`CODEX_HOME` 按会话隔离、`bundle.resources` + `stage-binaries`、体积与误报、五类错误文案、`agent.enabled` 与 1.0.0 发布；并指出 Release workflow 只 checkout 本仓，直接打 tag 会产出缺依赖的安装包。Agent 侧 19–21 按验收文档回执勾选。
