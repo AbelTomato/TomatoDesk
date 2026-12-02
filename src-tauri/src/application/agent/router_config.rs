@@ -19,7 +19,7 @@ use std::{
 use serde::Serialize;
 
 use crate::infrastructure::{
-    agent::router::{self, CheckReport, RouterConfig},
+    agent::router::{self, CheckReport, ProviderSection, RouterConfig},
     secrets,
 };
 
@@ -261,27 +261,34 @@ impl RouterConfigService {
         Ok(secrets::get_router_provider_key(provider_id)?.is_some())
     }
 
-    /// 有密钥但 `api_key_env` 为空时补一个派生名。
+    /// 有密钥就把配置补齐到「这份密钥真的会被用上」。
     ///
-    /// 注入方（`gateway::provider_keys`）只认 `api_key_env`：缺它就是「密钥存好了
-    /// 却不生效」。这个名字对用户没有意义（表单不再让填），所以由这里兜住，
-    /// 顺手也修复了「手工删掉那行」的历史配置。
+    /// 两件事，都源于同一个事实：密钥只在 Router 判定「需要鉴权」时才发送。
+    ///
+    /// 1. `api_key_env` 为空 → 补一个派生名。注入方（`gateway::provider_keys`）
+    ///    只认这个名字，缺它就是「密钥存好了却不生效」。
+    /// 2. `auth.type = "none"` → 删掉。它明确写着「不鉴权」，留着的话 Router 永远
+    ///    不发这个密钥，用户看到的就是上游 401 或 502——而密钥明明已经贴进去了。
+    ///    贴了密钥就是想用它，以密钥为准。
     fn with_derived_env(&self, config: &RouterConfig) -> RouterConfig {
         let mut config = config.clone();
         for provider in &mut config.providers {
-            if provider
+            let keyed = secrets::get_router_provider_key(&provider.id)
+                .ok()
+                .flatten()
+                .is_some();
+            if !keyed {
+                continue;
+            }
+            if !provider
                 .api_key_env
                 .as_deref()
                 .is_some_and(|name| !name.trim().is_empty())
             {
-                continue;
-            }
-            if secrets::get_router_provider_key(&provider.id)
-                .ok()
-                .flatten()
-                .is_some()
-            {
                 provider.api_key_env = Some(derive_api_key_env(&provider.id));
+            }
+            if auth_is_none(provider) {
+                provider.extra.remove("auth");
             }
         }
         config
@@ -295,6 +302,16 @@ impl RouterConfigService {
             .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
         Ok(Some(fingerprint(&text)))
     }
+}
+
+/// `[providers.auth] type = "none"`：Router 明确声明「这个上游不要密钥」。
+fn auth_is_none(provider: &ProviderSection) -> bool {
+    provider
+        .extra
+        .get("auth")
+        .and_then(|auth| auth.get("type"))
+        .and_then(|kind| kind.as_str())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("none"))
 }
 
 /// `TOMATO_UPSTREAM_<ID>`：环境变量名只允许 `[A-Z0-9_]`，id 里的 `-`、`.` 一律折成下划线。
@@ -570,6 +587,63 @@ chain = ["test-probe-no-key"]
             Some("TOMATO_UPSTREAM_TEST_DERIVE_WITH_KEY")
         );
         let _ = secrets::delete_router_provider_key(id);
+    }
+
+    /// 有密钥却写着 `auth.type = "none"` 时，`none` 必须让位：
+    /// 留着它，Router 不会发送这份密钥，用户贴了密钥却还是 401。
+    #[test]
+    fn a_keyed_provider_loses_auth_none() {
+        let service = service("auth-none-keyed");
+        let id = "test-auth-none-keyed";
+        if secrets::save_router_provider_key(id, "secret").is_err() {
+            return;
+        }
+        let text = format!(
+            r#"
+[server]
+listen = "127.0.0.1:18799"
+
+[[providers]]
+id = "{id}"
+base_url = "https://relay.example.com/v1"
+
+[providers.auth]
+type = "none"
+"#
+        );
+        let config: RouterConfig = toml::from_str(&text).expect("parse");
+        let derived = service.with_derived_env(&config);
+        assert!(
+            !derived.providers[0].extra.contains_key("auth"),
+            "有密钥时 auth.type = none 要删掉：{:?}",
+            derived.providers[0].extra
+        );
+        assert_eq!(
+            derived.providers[0].api_key_env.as_deref(),
+            Some("TOMATO_UPSTREAM_TEST_AUTH_NONE_KEYED")
+        );
+        let _ = secrets::delete_router_provider_key(id);
+    }
+
+    /// 没有密钥时一个字都不动：`auth.type = "none"` 是用户自己写的合法声明。
+    #[test]
+    fn a_keyless_provider_keeps_auth_none() {
+        let service = service("auth-none-keyless");
+        let text = r#"
+[server]
+listen = "127.0.0.1:18799"
+
+[[providers]]
+id = "test-auth-none-keyless"
+base_url = "http://127.0.0.1:9/v1"
+
+[providers.auth]
+type = "none"
+"#;
+        let config: RouterConfig = toml::from_str(text).expect("parse");
+        let derived = service.with_derived_env(&config);
+        assert!(derived.providers[0].extra.contains_key("auth"));
+        assert!(derived.providers[0].api_key_env.is_none());
     }
 
     /// 改名后凭据必须跟着走：留在旧 id 上等同于「界面上没有密钥」。

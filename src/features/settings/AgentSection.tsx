@@ -495,6 +495,11 @@ function AgentSection() {
               const hasKey =
                 keyProviders.includes(provider.id) ||
                 (provider.originalId !== "" && keyProviders.includes(provider.originalId));
+              // 文件里写着 `auth.type = "none"`。贴了密钥后 Desk 会把这一段删掉，
+              // 否则 Router 判定「不鉴权」，密钥永远发不出去。
+              const authKind = (provider.extra.auth as { type?: unknown } | undefined)?.type;
+              const markedKeyless =
+                typeof authKind === "string" && authKind.toLowerCase() === "none";
               return (
                 <div key={provider.rowId} className="rounded-lg border border-border p-3">
                   <div className="flex flex-wrap items-end gap-2">
@@ -677,6 +682,12 @@ function AgentSection() {
                           ? "；id 已改名，密钥会跟着迁移"
                           : ""}
                       </p>
+                      {markedKeyless ? (
+                        <p className="mt-1 text-xs text-warning">
+                          该 provider 在文件里标记为「不鉴权」（auth.type =
+                          none）。保存密钥后会删掉这一段，否则密钥发不出去。
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                 </div>
