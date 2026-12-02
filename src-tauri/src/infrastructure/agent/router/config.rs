@@ -56,7 +56,7 @@ impl ServerSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSection {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +80,13 @@ pub struct ProviderSection {
     pub cooldown_ms: u64,
     #[serde(default = "default_failure_threshold")]
     pub failure_threshold: u32,
+    /// Desk 不认识的字段（`auth` / `headers` / `query` / `compat` / `api_key`…）原样透传。
+    ///
+    /// 不这么做，保存一次就会把它们整段抹掉。最要命的是 `auth`：Router 的
+    /// `has_auth()` 在整段缺失时默认 `true`，无鉴权 provider 会变成
+    /// 「要求密钥却没给」，请求阶段直接失败——而用户看到的只是「上游 502」。
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
 }
 
 impl ProviderSection {
@@ -99,6 +106,7 @@ impl ProviderSection {
             queue_timeout_ms: default_queue_timeout_ms(),
             cooldown_ms: default_cooldown_ms(),
             failure_threshold: default_failure_threshold(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -110,7 +118,7 @@ pub struct RouteSection {
     pub chain: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouterConfig {
     pub server: ServerSection,
     #[serde(default)]
@@ -300,6 +308,52 @@ mod tests {
         let toml = config.to_toml().expect("生成 TOML");
         let parsed: RouterConfig = toml::from_str(&toml).expect("读回 TOML");
         assert_eq!(parsed, config);
+    }
+
+    /// 保存一次不能把 Desk 不认识的字段抹掉。
+    ///
+    /// 真实案例：`[providers.auth] type = "none"` 的路由被表单保存后 auth 整段
+    /// 消失，Router 的 `has_auth()` 于是默认成 `true`，无鉴权上游变成「要求密钥
+    /// 却没给」，请求阶段失败，而界面只能看到上游 502。
+    #[test]
+    fn unknown_provider_fields_survive_a_round_trip() {
+        let text = r#"
+[server]
+listen = "127.0.0.1:8787"
+
+[[providers]]
+id = "probe"
+base_url = "http://127.0.0.1:9/v1"
+headers = { "X-Trace" = "1" }
+
+[providers.auth]
+type = "none"
+
+[providers.models]
+"*" = "gpt-6-luna"
+
+[[routes]]
+model = "*"
+chain = ["probe"]
+"#;
+        let config: RouterConfig = toml::from_str(text).expect("解析");
+        assert!(
+            config.providers[0].extra.contains_key("auth"),
+            "auth 段要进 extra：{:?}",
+            config.providers[0].extra
+        );
+
+        let written = config.to_toml().expect("序列化");
+        let parsed: RouterConfig = toml::from_str(&written).expect("再解析");
+        assert_eq!(
+            parsed.providers[0].extra, config.providers[0].extra,
+            "往返之后未知字段必须一字不差：{written}"
+        );
+        assert!(
+            written.contains("auth") && written.contains("none"),
+            "auth 段要写回文件：{written}"
+        );
+        assert!(parsed.providers[0].models.contains_key("*"));
     }
 
     #[test]

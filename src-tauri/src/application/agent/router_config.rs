@@ -469,6 +469,43 @@ mod tests {
         );
     }
 
+    /// 无鉴权 provider 经表单保存后仍要能过 `--check`，且 `auth` 段要原样写回。
+    ///
+    /// 这是 `[providers.auth] type = "none"` 的真实场景：少这一段，Router 会把
+    /// provider 当成「要求密钥」，请求阶段失败，界面上只剩一句上游 502。
+    #[tokio::test]
+    async fn a_keyless_provider_keeps_its_auth_section() {
+        if !router_available() {
+            return;
+        }
+        let service = service("auth-none");
+        let text = r#"
+[server]
+listen = "127.0.0.1:18799"
+
+[[providers]]
+id = "test-probe-no-key"
+name = "无鉴权上游"
+base_url = "http://127.0.0.1:9/v1"
+
+[providers.auth]
+type = "none"
+
+[providers.models]
+"probe-model" = "probe-model"
+
+[[routes]]
+model = "*"
+chain = ["test-probe-no-key"]
+"#;
+        let config: RouterConfig = toml::from_str(text).expect("解析");
+        let outcome = service.save(&config, None).await.expect("save should run");
+        assert!(outcome.saved, "{}", outcome.message);
+        let written = std::fs::read_to_string(service.path()).expect("read");
+        assert!(written.contains("[providers.auth]"), "{written}");
+        assert!(written.contains("none"), "{written}");
+    }
+
     #[test]
     fn derived_env_names_are_uppercase_and_safe() {
         assert_eq!(derive_api_key_env("relay"), "TOMATO_UPSTREAM_RELAY");

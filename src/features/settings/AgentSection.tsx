@@ -45,8 +45,38 @@ type ProviderDraft = Omit<RouterProviderConfig, "models"> & {
   keyInput: string;
   /** 勾上就在保存时删掉已有密钥。 */
   keyClear: boolean;
+  /** Desk 不认识的字段（`auth` / `headers` / `compat`…），原样带回，不解释。 */
+  extra: Record<string, unknown>;
   modelRows: ModelRow[];
 };
+
+/**
+ * Desk 认识的 provider 字段。其余键一律进 `extra` 原样回传。
+ *
+ * 不带回的后果很具体：`[providers.auth] type = "none"` 一丢，Router 的
+ * `has_auth()` 就默认成「要密钥」，无鉴权上游在请求阶段失败，界面只剩上游 502。
+ */
+const PROVIDER_FIELDS = new Set([
+  "id",
+  "name",
+  "base_url",
+  "wire_api",
+  "api_key_env",
+  "models",
+  "max_concurrency",
+  "max_queue",
+  "queue_timeout_ms",
+  "cooldown_ms",
+  "failure_threshold",
+]);
+
+function unknownFields(provider: RouterProviderConfig): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(provider)) {
+    if (!PROVIDER_FIELDS.has(key)) extra[key] = value;
+  }
+  return extra;
+}
 
 interface RouteDraft extends RouterRouteConfig {
   rowId: string;
@@ -87,6 +117,7 @@ function emptyProvider(index: number): ProviderDraft {
     originalId: "",
     keyInput: "",
     keyClear: false,
+    extra: {},
     modelRows: [],
   };
 }
@@ -102,6 +133,7 @@ function toDraft(config: RouterConfig): Draft {
       originalId: provider.id,
       keyInput: "",
       keyClear: false,
+      extra: unknownFields(provider),
       modelRows: Object.entries(provider.models).map(([client, upstream]) => ({
         rowId: rowId(),
         client,
@@ -124,6 +156,8 @@ function toConfig(draft: Draft): RouterConfig {
         models[client] = row.upstream.trim();
       }
       return {
+        // 不认识的字段放前面：显式字段同名时以表单为准。
+        ...provider.extra,
         id: provider.id.trim(),
         name: provider.name?.trim() ? provider.name.trim() : null,
         base_url: provider.base_url.trim(),
@@ -872,6 +906,9 @@ function toTomlPreview(draft: Draft): string {
       lines.push(`api_key_env = ${JSON.stringify(provider.api_key_env)}`);
     } else {
       lines.push(`# api_key_env 由 Desk 在保存时按 id 派生（TOMATO_UPSTREAM_…）`);
+    }
+    for (const key of Object.keys(provider.extra)) {
+      lines.push(`# ${key} 由 Desk 原样保留`);
     }
     for (const row of provider.modelRows) {
       if (row.client.trim()) {
