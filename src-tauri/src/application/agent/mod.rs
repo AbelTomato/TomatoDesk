@@ -4,6 +4,7 @@
 //! 换 harness 只动 `infrastructure/agent/acp`，换网关只动 `infrastructure/agent/router`。
 
 pub mod context;
+pub mod failure;
 pub mod gateway;
 pub mod router_config;
 pub mod session;

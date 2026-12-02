@@ -98,6 +98,9 @@ impl From<AgentError> for CommandError {
             // 驱动层的三类失败（网关没起、缺模型、harness 还没接）都是用户能看懂
             // 且能自己处理的情况，按入参问题透出原话，不包成「内部错误」。
             AgentError::Driver(error) => Self::validation(error.to_string()),
+            // 会话没建起来（缺配置、鉴权失败、数据面起不来）：文案已经是人话，
+            // 用户照着改环境就能解决，不该显示成「内部错误」。
+            AgentError::Launch { message, .. } => Self::validation(message),
         }
     }
 }

@@ -1,0 +1,193 @@
+//! 一轮失败的归类：把 harness 的原话翻译成「用户能据此做什么」。
+//!
+//! TomatoAgent 把失败都塞进 JSON-RPC error（居多 `-32603`）或退出码里，原文对用户
+//! 没有信息量：`model request failed（-32603）` 既不说清是密钥错了还是上游不通，
+//! 也不提它自己写在 stderr 的 `missing config:`。这里统一按「错误原文 + harness 的
+//! stderr 尾部」判定成一组稳定 code，前端据此选文案，消息里带上能行动的细节。
+//!
+//! 只做分类、不改错误本身：判定不中时原样透出 `AcpError` 的 code 与文案，
+//! 宁可少分类，也不要把「渠道鉴权失败」这种结论硬套到别的问题上。
+
+use crate::infrastructure::agent::acp::AcpError;
+
+/// 一条失败的可展示形态。`code` 落库给前端选文案，`message` 直接进错误横幅。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// 从 `missing config: TOMATODESK_LLM_MODEL` 里取出变量名。
+const MISSING_CONFIG: &str = "missing config:";
+
+pub fn classify(error: &AcpError, stderr_tail: &[String]) -> Failure {
+    // 两份文本：小写的用于匹配，原文的用于取变量名（`TOMATODESK_LLM_MODEL` 不能被折成小写）。
+    let raw = raw_text(error, stderr_tail);
+    let haystack = raw.to_lowercase();
+
+    if let Some(variable) = missing_config(&raw) {
+        return Failure {
+            code: "harness_config_missing",
+            message: format!("harness 配置缺失：{variable}（检查该 harness 的启动环境变量）"),
+        };
+    }
+
+    if mentions_auth(&haystack) {
+        return Failure {
+            code: "llm_auth_failed",
+            message: "渠道鉴权失败：检查网关上游的密钥与额度".to_owned(),
+        };
+    }
+
+    // 数据面起不来时 harness 通常先报 MCP 相关失败，再以 `-32603` 收场。
+    if mentions_mcp_startup(&haystack) {
+        return Failure {
+            code: "mcp_startup_failed",
+            message:
+                "数据面启动失败：检查 Desk 数据库是否可读，以及 `tomatodesk --mcp-stdio` 能否启动"
+                    .to_owned(),
+        };
+    }
+
+    if upstream_request_failed(error, &haystack) {
+        return Failure {
+            code: "llm_unreachable",
+            message: match last_line(stderr_tail) {
+                Some(line) => format!("渠道请求失败（上游不可达或鉴权失败）：{line}"),
+                None => "渠道请求失败（上游不可达或鉴权失败）".to_owned(),
+            },
+        };
+    }
+
+    Failure {
+        code: error.code(),
+        message: error.to_string(),
+    }
+}
+
+fn raw_text(error: &AcpError, stderr_tail: &[String]) -> String {
+    let mut text = error.to_string();
+    for line in stderr_tail {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
+
+fn missing_config(haystack: &str) -> Option<String> {
+    let start = haystack.find(MISSING_CONFIG)? + MISSING_CONFIG.len();
+    let rest = haystack[start..].trim_start();
+    let variable = rest
+        .split(|character: char| {
+            character.is_whitespace() || matches!(character, '，' | ',' | '。' | '.' | ')' | '）')
+        })
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if variable.is_empty() {
+        None
+    } else {
+        Some(variable.to_owned())
+    }
+}
+
+fn mentions_auth(haystack: &str) -> bool {
+    const MARKERS: [&str; 4] = ["401", "unauthorized", "invalid api key", "invalid_api_key"];
+    MARKERS.iter().any(|marker| haystack.contains(marker))
+}
+
+fn mentions_mcp_startup(haystack: &str) -> bool {
+    haystack.contains("mcp")
+        && ["start", "spawn", "fail", "connect", "launch"]
+            .iter()
+            .any(|marker| haystack.contains(marker))
+}
+
+/// JSON-RPC 内部错误（`-32603`）在实际链路里几乎都是「模型请求没打通」。
+fn upstream_request_failed(error: &AcpError, haystack: &str) -> bool {
+    let internal_error = matches!(error, AcpError::Protocol(_)) && haystack.contains("-32603");
+    internal_error || haystack.contains("model request failed")
+}
+
+fn last_line(stderr_tail: &[String]) -> Option<String> {
+    stderr_tail
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .map(|line| line.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn missing_config_names_the_variable() {
+        let error = AcpError::Exited(Some(2));
+        let failure = classify(
+            &error,
+            &lines(&["error: missing config: TOMATODESK_LLM_MODEL"]),
+        );
+        assert_eq!(failure.code, "harness_config_missing");
+        assert!(
+            failure.message.contains("TOMATODESK_LLM_MODEL"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn unauthorized_upstream_is_auth_failure() {
+        let error = AcpError::Protocol("model request failed（-32603）".into());
+        let failure = classify(&error, &lines(&["upstream returned 401 Unauthorized"]));
+        assert_eq!(failure.code, "llm_auth_failed");
+    }
+
+    #[test]
+    fn mcp_startup_failure_points_at_the_data_plane() {
+        let error = AcpError::Protocol("model request failed（-32603）".into());
+        let failure = classify(&error, &lines(&["mcp server failed to start: db locked"]));
+        assert_eq!(failure.code, "mcp_startup_failed");
+    }
+
+    #[test]
+    fn other_internal_errors_keep_the_last_stderr_line() {
+        let error = AcpError::Protocol("model request failed（-32603）".into());
+        let failure = classify(
+            &error,
+            &lines(&["trying upstream 127.0.0.1:9", "connection refused", ""]),
+        );
+        assert_eq!(failure.code, "llm_unreachable");
+        assert!(
+            failure.message.contains("connection refused"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("trying upstream"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn internal_error_without_stderr_still_reads_as_upstream() {
+        let error = AcpError::Protocol("model request failed（-32603）".into());
+        let failure = classify(&error, &[]);
+        assert_eq!(failure.code, "llm_unreachable");
+        assert_eq!(failure.message, "渠道请求失败（上游不可达或鉴权失败）");
+    }
+
+    #[test]
+    fn unknown_failures_keep_their_own_code() {
+        let error = AcpError::Spawn("找不到可执行文件".into());
+        let failure = classify(&error, &[]);
+        assert_eq!(failure.code, "spawn_failed");
+        assert!(failure.message.contains("找不到可执行文件"));
+    }
+}

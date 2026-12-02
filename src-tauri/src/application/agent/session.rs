@@ -94,6 +94,11 @@ pub enum AgentError {
     NotFound(&'static str),
     /// 入参问题：空消息、harness 被禁用等，用户能自己修。
     Invalid(String),
+    /// 会话没建起来：harness 起不来或握手不对，已按 stderr 归类成人话。
+    Launch {
+        code: &'static str,
+        message: String,
+    },
 }
 
 impl AgentError {
@@ -104,6 +109,7 @@ impl AgentError {
             Self::Driver(error) => error.code(),
             Self::NotFound(_) => "not_found",
             Self::Invalid(_) => "invalid_request",
+            Self::Launch { code, .. } => code,
         }
     }
 }
@@ -116,6 +122,7 @@ impl fmt::Display for AgentError {
             Self::Driver(error) => write!(formatter, "{error}"),
             Self::NotFound(entity) => write!(formatter, "{entity} 不存在"),
             Self::Invalid(message) => write!(formatter, "{message}"),
+            Self::Launch { message, .. } => write!(formatter, "{message}"),
         }
     }
 }
@@ -695,9 +702,17 @@ impl AgentRuntime {
         let info = match acp::initialize(&client, self.client_version).await {
             Ok(info) => info,
             Err(error) => {
+                let failure = super::failure::classify(&error, &spawned.process.stderr_tail());
                 spawned.process.kill();
-                self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
-                return Err(error.into());
+                self.record_probe_message(
+                    &provider.id,
+                    ProbeStatus::Failed,
+                    Some(&failure.message),
+                );
+                return Err(AgentError::Launch {
+                    code: failure.code,
+                    message: failure.message,
+                });
             }
         };
         // 快照走「能力位优先」：harness 声明了 sessionCapabilities.systemPrompt 就随
@@ -725,9 +740,17 @@ impl AgentRuntime {
         {
             Ok(session_id) => session_id,
             Err(error) => {
+                let failure = super::failure::classify(&error, &spawned.process.stderr_tail());
                 spawned.process.kill();
-                self.record_probe(&provider.id, ProbeStatus::Failed, Some(&error));
-                return Err(error.into());
+                self.record_probe_message(
+                    &provider.id,
+                    ProbeStatus::Failed,
+                    Some(&failure.message),
+                );
+                return Err(AgentError::Launch {
+                    code: failure.code,
+                    message: failure.message,
+                });
             }
         };
 
@@ -784,12 +807,12 @@ impl AgentRuntime {
         }
     }
 
-    fn record_probe(&self, provider_id: &str, status: ProbeStatus, error: Option<&AcpError>) {
-        let message = error.map(ToString::to_string);
+    /// 归类过的失败说明直接落库：探测徽标的悬停提示与错误横幅用同一句话。
+    fn record_probe_message(&self, provider_id: &str, status: ProbeStatus, message: Option<&str>) {
         let _ = self
             .database
             .agent_providers()
-            .set_probe(provider_id, status, message.as_deref());
+            .set_probe(provider_id, status, message);
     }
 
     /// 事件泵：把 `session/update` 翻成归一化事件，并累积本轮正文。
@@ -1032,28 +1055,25 @@ impl AgentRuntime {
             }
             Err(error) => {
                 // 用户取消后强杀进程会得到 `Exited`：这是「已停止」，不是「失败」。
-                let (status, code, reason) = match (&error, cancelled) {
-                    (AcpError::Cancelled, _) => (
-                        MessageStatus::Interrupted,
-                        "cancelled",
-                        "cancelled".to_owned(),
-                    ),
-                    (_, true) => (
-                        MessageStatus::Interrupted,
-                        "cancelled",
-                        "cancelled".to_owned(),
-                    ),
-                    (_, false) => (MessageStatus::Failed, error.code(), String::new()),
+                let stopped = cancelled || matches!(error, AcpError::Cancelled);
+                // 失败才归类：分类要用 harness 的 stderr 尾巴，而「已停止」不需要解释。
+                let failure = (!stopped)
+                    .then(|| super::failure::classify(&error, &session.process.stderr_tail()));
+                let (status, code) = if stopped {
+                    (MessageStatus::Interrupted, "cancelled")
+                } else {
+                    let code = failure
+                        .as_ref()
+                        .map(|failure| failure.code)
+                        .unwrap_or("failed");
+                    (MessageStatus::Failed, code)
                 };
+                let reason = if stopped { Some("cancelled") } else { None };
                 let _ = self.database.agent_messages().finalize(
                     &message_id,
                     status,
                     &content,
-                    if reason.is_empty() {
-                        None
-                    } else {
-                        Some(&reason)
-                    },
+                    reason,
                     if status == MessageStatus::Failed {
                         Some(code)
                     } else {
@@ -1066,6 +1086,7 @@ impl AgentRuntime {
                         message_id,
                         error_code: code.to_owned(),
                         message: stall_message(stalled, self.turn_timeouts)
+                            .or_else(|| failure.map(|failure| failure.message))
                             .unwrap_or_else(|| error.to_string()),
                     });
                 } else {
