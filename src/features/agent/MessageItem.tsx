@@ -23,6 +23,7 @@ const errorLabels: Record<string, string> = {
   harness_config_missing: "后端配置缺失",
   llm_auth_failed: "渠道鉴权失败",
   llm_unreachable: "渠道请求失败",
+  llm_rate_limited: "渠道限流",
   mcp_startup_failed: "数据面启动失败",
   interrupted_by_restart: "上次回复被中断（应用重启）",
   cancelled: "已停止",

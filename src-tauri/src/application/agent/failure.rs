@@ -41,6 +41,14 @@ pub fn classify(error: &AcpError, stderr_tail: &[String]) -> Failure {
         };
     }
 
+    // harness 自己判定的业务 code 最可信：`llm_http_502` 明确指向上游，不该被
+    // stderr 里任何一行「mcp ... fail」的残留日志抢走结论。
+    if let Some(code) = harness_code(error)
+        && let Some(failure) = from_harness_code(&code)
+    {
+        return failure;
+    }
+
     if mentions_auth(&haystack) {
         return Failure {
             code: "llm_auth_failed",
@@ -64,7 +72,7 @@ pub fn classify(error: &AcpError, stderr_tail: &[String]) -> Failure {
 
     // 数据面起不来时 harness 通常先报 MCP 相关失败，再以 `-32603` 收场。原文要留着：
     // 它的 `data.code`（`mcp_startup_failed` / `unsupported_mcp_transport`）是唯一线索。
-    if mentions_mcp_startup(&haystack) {
+    if mentions_mcp_startup(stderr_tail) {
         return Failure {
             code: "mcp_startup_failed",
             message: match last_line(stderr_tail) {
@@ -125,11 +133,72 @@ fn mentions_auth(haystack: &str) -> bool {
     MARKERS.iter().any(|marker| haystack.contains(marker))
 }
 
-fn mentions_mcp_startup(haystack: &str) -> bool {
-    haystack.contains("mcp")
-        && ["start", "spawn", "fail", "connect", "launch"]
-            .iter()
-            .any(|marker| haystack.contains(marker))
+/// harness 写在错误/`data.code` 里的业务 code，比如 `llm_http_502`。
+///
+/// 只看 `AcpError` 自己的文本：stderr 里混着正常的启动日志（`mcp_servers=1`），
+/// 把它一起扫会让「上游 502」被读成「数据面起不来」。
+fn harness_code(error: &AcpError) -> Option<String> {
+    error
+        .to_string()
+        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|token| {
+            token.starts_with("llm_")
+                || matches!(*token, "mcp_startup_failed" | "unsupported_mcp_transport")
+        })
+        .map(str::to_owned)
+}
+
+fn from_harness_code(code: &str) -> Option<Failure> {
+    if let Some(status) = code.strip_prefix("llm_http_") {
+        return Some(match status {
+            "401" | "403" => Failure {
+                code: "llm_auth_failed",
+                message: format!("渠道鉴权失败：上游返回 HTTP {status}，检查网关上游的密钥与额度"),
+            },
+            "429" => Failure {
+                code: "llm_rate_limited",
+                message: format!("渠道限流：上游返回 HTTP {status}，稍后重试或换一个 provider"),
+            },
+            _ => Failure {
+                code: "llm_unreachable",
+                message: format!(
+                    "渠道请求失败：上游返回 HTTP {status}（网关 {code}），检查设置里的上游地址是否可用"
+                ),
+            },
+        });
+    }
+
+    match code {
+        "mcp_startup_failed" => Some(Failure {
+            code: "mcp_startup_failed",
+            message: "数据面启动失败：`tomatodesk --mcp-stdio` 未能启动\
+                      （网关 mcp_startup_failed，检查数据库是否可读）"
+                .to_owned(),
+        }),
+        "unsupported_mcp_transport" => Some(Failure {
+            code: "mcp_startup_failed",
+            message: "数据面启动失败：harness 不支持这个 MCP 传输方式\
+                      （网关 unsupported_mcp_transport，需要走 stdio）"
+                .to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+/// 只在**同一行**里同时出现 mcp 与启动失败短语才算数。跨行拼 haystack 会把
+/// 「上一行的 mcp 日志 + 这一行的 prompt failed」凑成一次不存在的失败。
+fn mentions_mcp_startup(stderr_tail: &[String]) -> bool {
+    const FAILURES: [&str; 5] = [
+        "mcp startup failed",
+        "failed to start mcp",
+        "mcp server failed",
+        "could not start mcp",
+        "mcp connect failed",
+    ];
+    stderr_tail.iter().any(|line| {
+        let line = line.to_lowercase();
+        FAILURES.iter().any(|marker| line.contains(marker))
+    })
 }
 
 /// JSON-RPC 内部错误（`-32603`）在实际链路里几乎都是「模型请求没打通」。
@@ -215,6 +284,45 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+
+    #[test]
+    fn upstream_http_status_wins_over_stale_mcp_log_lines() {
+        // 真实案例：会话建好了，`session/prompt` 返回 `llm_http_502`（上游不通），
+        // stderr 里留着正常的 `mcp_servers=1` 与 `prompt failed`，跨行拼接后
+        // 被读成「数据面启动失败」——把用户送去查数据库，方向完全错。
+        let error = AcpError::Protocol(
+            "session/prompt: model request failed（-32603）：llm_http_502".into(),
+        );
+        let failure = classify(
+            &error,
+            &lines(&[
+                "INFO app.harness.mcp: mcp_servers=1 tools=10",
+                "WARNING app.acp.server: prompt failed code=llm_http_502",
+            ]),
+        );
+        assert_eq!(failure.code, "llm_unreachable");
+        assert!(failure.message.contains("502"), "{}", failure.message);
+        assert!(!failure.message.contains("数据面"), "{}", failure.message);
+    }
+
+    #[test]
+    fn upstream_429_is_rate_limited() {
+        let error = AcpError::Protocol(
+            "session/prompt: model request failed（-32603）：llm_http_429".into(),
+        );
+        let failure = classify(&error, &[]);
+        assert_eq!(failure.code, "llm_rate_limited");
+        assert!(failure.message.contains("429"), "{}", failure.message);
+    }
+
+    #[test]
+    fn upstream_401_from_harness_code_is_auth_failure() {
+        let error = AcpError::Protocol(
+            "session/prompt: model request failed（-32603）：llm_http_401".into(),
+        );
+        let failure = classify(&error, &[]);
+        assert_eq!(failure.code, "llm_auth_failed");
     }
 
     #[test]
