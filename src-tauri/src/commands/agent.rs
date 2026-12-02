@@ -12,9 +12,9 @@ use crate::{
 
 use super::{
     dto::{
-        AgentConversationInput, AgentDataScopesInput, AgentMessagesInput,
-        CreateAgentConversationInput, RouterProviderKeyInput, SaveRouterConfigInput,
-        SendAgentMessageInput, parse_input,
+        AgentConversationInput, AgentDataScopesInput, AgentMessagesInput, AgentProviderIdInput,
+        CreateAgentConversationInput, RouterProviderKeyInput, SaveAgentProviderInput,
+        SaveRouterConfigInput, SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -75,6 +75,24 @@ pub(super) async fn probe_agent_providers_in(
 /// 设置页的 harness 列表：只读描述符，不拉起进程。
 pub(super) fn list_agent_providers_in(runtime: &AgentRuntime) -> CommandResult<Vec<Provider>> {
     runtime.providers().map_err(Into::into)
+}
+
+/// 新建或更新描述符。返回落库后的版本：`cwd`、探测状态与时间戳都由后端补。
+pub(super) fn save_agent_provider_in(
+    runtime: &AgentRuntime,
+    input: SaveAgentProviderInput,
+) -> CommandResult<Provider> {
+    let provider = input.into_provider()?;
+    runtime.save_provider(provider).map_err(Into::into)
+}
+
+/// 删描述符。被会话引用时会失败——那时只能禁用。
+pub(super) fn delete_agent_provider_in(
+    runtime: &AgentRuntime,
+    input: AgentProviderIdInput,
+) -> CommandResult<bool> {
+    let id = input.validate()?;
+    runtime.delete_provider(&id).map_err(Into::into)
 }
 
 pub(super) fn get_agent_data_scopes_in(runtime: &AgentRuntime) -> CommandResult<DataScopes> {
@@ -143,6 +161,22 @@ pub async fn probe_agent_providers(
 #[tauri::command]
 pub fn list_agent_providers(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<Vec<Provider>> {
     list_agent_providers_in(&runtime)
+}
+
+#[tauri::command]
+pub fn save_agent_provider(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<Provider> {
+    save_agent_provider_in(&runtime, parse_input(input)?)
+}
+
+#[tauri::command]
+pub fn delete_agent_provider(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<bool> {
+    delete_agent_provider_in(&runtime, parse_input(input)?)
 }
 
 #[tauri::command]

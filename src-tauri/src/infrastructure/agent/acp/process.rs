@@ -12,7 +12,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, LazyLock, Mutex,
@@ -84,10 +84,80 @@ impl AcpProcess {
     }
 }
 
+/// 把描述符里的 `command` 解析成真实可执行文件。
+///
+/// 为什么不能直接把字符串交给 `Command::new`：Windows 的 `CreateProcess` **不走
+/// PATHEXT**，`npx` 在 PATH 上只有 `npx.cmd`，直接 spawn 会报 `program not found`。
+/// M5 的 Codex 走 `npx`，这条不是可选优化。
+///
+/// 顺序：带分隔符的当路径（补 `.exe`/`.cmd`/`.bat`）→ PATH 上依次试
+/// `name`、`name.exe`、`name.cmd`、`name.bat`。返回第一个存在的。
+pub fn resolve_program(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let looks_like_path = command.contains('/') || command.contains('\\');
+    let path = Path::new(command);
+    if looks_like_path || path.is_absolute() {
+        return with_extension(path);
+    }
+    let paths = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&paths) {
+        if let Some(found) = with_extension(&directory.join(command)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 原样命中优先，其次按 Windows 的可执行扩展名补全。
+fn with_extension(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        for extension in ["exe", "cmd", "bat"] {
+            let candidate = path.with_extension(extension);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// 批处理文件必须经 `cmd.exe /C` 拉起：`CreateProcess` 不能直接执行 `.cmd`。
+fn launcher(program: &Path) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let batch = program
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+            });
+        if batch {
+            let mut command = tokio::process::Command::new("cmd.exe");
+            command.arg("/C").arg(program);
+            return command;
+        }
+    }
+    tokio::process::Command::new(program)
+}
+
 /// 启动 harness 进程并接好三条管道。
 ///
 /// `cwd` 必须是空沙箱目录：harness 在 cwd 里找不到任何工作站数据。
-pub async fn spawn(command: &str, args: &[String], cwd: &Path) -> AcpResult<SpawnedAgent> {
+/// `env` 是 Desk 注入的变量（`TOMATODESK_LLM_*` 之类），**只增不清**：
+/// `tomato-agent` 需要继承 `PATH` / `SYSTEMROOT`，`npx` 更是离开 `PATH` 就找不到 node。
+pub async fn spawn(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> AcpResult<SpawnedAgent> {
     if command.trim().is_empty() {
         return Err(AcpError::Spawn("harness 命令为空".into()));
     }
@@ -97,8 +167,11 @@ pub async fn spawn(command: &str, args: &[String], cwd: &Path) -> AcpResult<Spaw
             .map_err(|error| AcpError::Spawn(format!("创建沙箱目录失败：{error}")))?;
     }
 
-    let mut cmd = tokio::process::Command::new(command);
+    let program = resolve_program(command)
+        .ok_or_else(|| AcpError::Spawn(format!("未找到可执行文件：{command}")))?;
+    let mut cmd = launcher(&program);
     cmd.args(args)
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -109,7 +182,7 @@ pub async fn spawn(command: &str, args: &[String], cwd: &Path) -> AcpResult<Spaw
 
     let mut child = cmd
         .spawn()
-        .map_err(|error| AcpError::Spawn(format!("{command}：{error}")))?;
+        .map_err(|error| AcpError::Spawn(format!("{}：{error}", program.display())))?;
 
     let stdin = child
         .stdin
@@ -371,7 +444,6 @@ mod tests {
     fn permission(tool_call: Value, options: Value) -> Value {
         json!({"sessionId": "s1", "toolCall": tool_call, "options": options})
     }
-
     fn allow_options() -> Value {
         json!([
             {"optionId": "no", "name": "拒绝", "kind": "reject_once"},
@@ -455,5 +527,89 @@ mod tests {
         let reply = reply_to_agent_request(json!(12), "fs/read_text_file", &json!({}));
         let frame: Value = serde_json::from_str(reply.trim()).expect("合法 JSON");
         assert_eq!(frame["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn resolve_rejects_empty_command() {
+        assert!(resolve_program("   ").is_none());
+        assert!(resolve_program("tomatodesk-definitely-not-installed").is_none());
+    }
+
+    /// 带分隔符的路径按文件处理：存在即命中，不存在就是没装，不能悄悄去 PATH 找别的同名程序。
+    #[test]
+    fn resolve_treats_paths_as_paths() {
+        let executable = std::env::current_exe().expect("自身路径");
+        assert_eq!(
+            resolve_program(&executable.to_string_lossy()),
+            Some(executable)
+        );
+        assert!(resolve_program("C:/definitely/not/here/harness.exe").is_none());
+    }
+
+    /// Windows 上 `npx` 只有 `npx.cmd`：不补扩展名就永远找不到它（M5 的 Codex 全靠这条）。
+    #[cfg(windows)]
+    #[test]
+    fn resolve_fills_in_windows_extensions() {
+        let dir = std::env::temp_dir().join(format!("tomatodesk-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let script = dir.join("probe-harness.cmd");
+        std::fs::write(&script, "@echo off\r\n").expect("写脚本");
+
+        assert_eq!(
+            resolve_program(&script.to_string_lossy()),
+            Some(script.clone())
+        );
+        // 不写扩展名的裸路径也要命中。
+        let bare = dir.join("probe-harness");
+        assert_eq!(resolve_program(&bare.to_string_lossy()), Some(script));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `.cmd` 必须经 `cmd.exe /C` 拉起，且注入的 env 要真的进到子进程里。
+    ///
+    /// 这条同时锁两件事：`CreateProcess` 不能直接执行批处理；`envs` 不清空父环境
+    /// 也能覆盖同名变量。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn spawn_runs_batch_files_and_injects_env() {
+        let dir = std::env::temp_dir().join(format!("tomatodesk-spawn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let script = dir.join("probe-harness.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\n>&2 echo VAR=%TOMATODESK_TEST_VAR%\r\nping -n 10 127.0.0.1 >nul\r\n",
+        )
+        .expect("写脚本");
+
+        let env = vec![(
+            "TOMATODESK_TEST_VAR".to_owned(),
+            "expected-value".to_owned(),
+        )];
+        let spawned = spawn(&script.to_string_lossy(), &[], &dir.join("sandbox"), &env)
+            .await
+            .expect("批处理能被拉起");
+
+        let mut seen = false;
+        for _ in 0..40 {
+            if spawned
+                .process
+                .stderr_tail()
+                .iter()
+                .any(|line| line.contains("expected-value"))
+            {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        spawned.process.kill();
+        assert!(
+            seen,
+            "env 没传进子进程；stderr={:?}",
+            spawned.process.stderr_tail()
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

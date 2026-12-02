@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 pub use client::AcpClient;
 pub use error::{AcpError, AcpResult};
-pub use process::{AcpProcess, SpawnedAgent, spawn};
+pub use process::{AcpProcess, SpawnedAgent, resolve_program, spawn};
 pub use protocol::{
     AgentInfo, InitializeResult, NewSessionResult, PlanEntryWire, PromptResult, SessionUpdate,
     SessionUpdateParams,

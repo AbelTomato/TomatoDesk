@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use crate::{
     commands::error::{CommandError, CommandResult},
-    domain::agent::DataScopes,
+    domain::agent::{
+        DataScopes, HarnessKind, McpInjection, ProbeStatus, Provider, ProviderEndpoint,
+        ProviderEnv, ProviderKind,
+    },
     domain::{
         CaptureCursor, CaptureKind, CapturePageQuery, CaptureSort, EmailTls, InboxAction,
         InboxMessageCursor, InboxPageQuery, InboxRuleAction, InboxRuleFilter, InboxRuleForm,
@@ -970,6 +973,113 @@ impl CreateAgentConversationInput {
             optional_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
             optional_text("model", self.model, MAX_MODEL_LENGTH)?,
         ))
+    }
+}
+
+/// 描述符上限。都是防止「一次粘贴把库撑爆」的量级，不是业务约束。
+const MAX_PROVIDER_LABEL_LENGTH: usize = 64;
+const MAX_PROVIDER_COMMAND_LENGTH: usize = 1_024;
+const MAX_PROVIDER_ARGS: usize = 16;
+const MAX_PROVIDER_ENV: usize = 32;
+const MAX_ENV_VALUE_LENGTH: usize = 4_096;
+
+/// 保存 harness 描述符。`id` 留空即新建。
+///
+/// 不收 `cwd` / `kind` / `readonly` / 探测结果：这几项由后端归位
+/// （见 `AgentRuntime::save_provider`），前端传了也不该生效。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveAgentProviderInput {
+    #[serde(default)]
+    pub id: String,
+    /// snake_case 的 harness 名。这里收字符串而不是枚举，为了把非法值报成
+    /// 「不认识的 harness」，而不是笼统的 `input is invalid`。
+    pub harness: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<ProviderEnv>,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl SaveAgentProviderInput {
+    pub(super) fn into_provider(self) -> CommandResult<Provider> {
+        let harness = match self.harness.trim() {
+            "tomato_agent" => HarnessKind::TomatoAgent,
+            "codex" => HarnessKind::Codex,
+            "custom" => HarnessKind::Custom,
+            "opencode" => {
+                return Err(CommandError::validation(
+                    "opencode 适配推迟到 v1.1，当前不支持",
+                ));
+            }
+            other => {
+                return Err(CommandError::validation(format!(
+                    "不认识的 harness：{other}"
+                )));
+            }
+        };
+        if self.args.len() > MAX_PROVIDER_ARGS {
+            return Err(CommandError::validation(format!(
+                "args 最多 {MAX_PROVIDER_ARGS} 项"
+            )));
+        }
+        if self.env.len() > MAX_PROVIDER_ENV {
+            return Err(CommandError::validation(format!(
+                "env 最多 {MAX_PROVIDER_ENV} 项"
+            )));
+        }
+        for item in &self.env {
+            if item.value.chars().count() > MAX_ENV_VALUE_LENGTH {
+                return Err(CommandError::validation(format!(
+                    "{} 的值超过 {MAX_ENV_VALUE_LENGTH} 个字符",
+                    item.name
+                )));
+            }
+        }
+        Ok(Provider {
+            id: self.id,
+            kind: ProviderKind::Acp,
+            harness,
+            label: required_text("label", self.label, MAX_PROVIDER_LABEL_LENGTH)?,
+            command: required_text("command", self.command, MAX_PROVIDER_COMMAND_LENGTH)?,
+            args: self
+                .args
+                .into_iter()
+                .map(|arg| arg.trim().to_owned())
+                .filter(|arg| !arg.is_empty())
+                .collect(),
+            // 后端按 id 派生，传入值不作数。
+            cwd: String::new(),
+            env: self.env,
+            endpoint: ProviderEndpoint::Chat,
+            mcp_injection: McpInjection::Acp,
+            readonly: true,
+            enabled: self.enabled,
+            probe_status: ProbeStatus::Unknown,
+            last_error: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentProviderIdInput {
+    pub id: String,
+}
+
+impl AgentProviderIdInput {
+    pub(super) fn validate(self) -> CommandResult<String> {
+        required_text("id", self.id, MAX_PROVIDER_ID_LENGTH)
     }
 }
 

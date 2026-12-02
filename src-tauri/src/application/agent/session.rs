@@ -19,22 +19,29 @@ use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
     domain::agent::{
-        AgentEvent, Conversation, ConversationSummary, DataScopes, McpInjection, Message,
-        MessagePartKind, MessageRole, MessageStatus, NewConversation, NewMessage, PlanEntry,
-        ProbeStatus, Provider, ProviderEndpoint, ProviderKind,
+        AgentEvent, Conversation, ConversationSummary, DataScopes, HarnessKind, McpInjection,
+        Message, MessagePartKind, MessageRole, MessageStatus, NewConversation, NewMessage,
+        PlanEntry, ProbeStatus, Provider, ProviderEndpoint, ProviderEnv, ProviderKind,
     },
     infrastructure::{
-        agent::acp::{
-            self, AcpClient, AcpError, AcpProcess, CANCEL_GRACE, SessionUpdate, SessionUpdateParams,
+        agent::{
+            acp::{
+                self, AcpClient, AcpError, AcpProcess, CANCEL_GRACE, SessionUpdate,
+                SessionUpdateParams,
+            },
+            drivers::{self, DriverError, LaunchContext},
         },
         db::{Database, DbError},
     },
 };
 
-use super::stream::StreamHub;
+use super::{gateway::GatewayRuntime, stream::StreamHub};
 
-/// M1 的默认 harness 标识。M2 会换成真实描述符，这个 id 只影响历史会话的归属。
+/// M1 的假 harness 标识。只在 `--features fixtures` 下写入，历史会话仍可能指向它。
 pub const DEFAULT_PROVIDER_ID: &str = "fake";
+
+/// 内置 harness 的固定 id。播种与「默认 harness」都按它认人。
+pub const BUILTIN_PROVIDER_ID: &str = "tomato-agent";
 
 /// 消息窗口：长会话只渲染最近 80 条，向上滚动再按需加载。
 pub const MESSAGE_WINDOW: u32 = 80;
@@ -82,6 +89,8 @@ enum Stalled {
 pub enum AgentError {
     Database(DbError),
     Acp(AcpError),
+    /// 驱动层组装失败：网关没就绪、缺模型、这个 harness 还没接。
+    Driver(DriverError),
     NotFound(&'static str),
     /// 入参问题：空消息、harness 被禁用等，用户能自己修。
     Invalid(String),
@@ -92,6 +101,7 @@ impl AgentError {
         match self {
             Self::Database(_) => "database_error",
             Self::Acp(error) => error.code(),
+            Self::Driver(error) => error.code(),
             Self::NotFound(_) => "not_found",
             Self::Invalid(_) => "invalid_request",
         }
@@ -103,6 +113,7 @@ impl fmt::Display for AgentError {
         match self {
             Self::Database(error) => write!(formatter, "数据库操作失败：{error}"),
             Self::Acp(error) => write!(formatter, "{error}"),
+            Self::Driver(error) => write!(formatter, "{error}"),
             Self::NotFound(entity) => write!(formatter, "{entity} 不存在"),
             Self::Invalid(message) => write!(formatter, "{message}"),
         }
@@ -120,6 +131,12 @@ impl From<DbError> for AgentError {
 impl From<AcpError> for AgentError {
     fn from(error: AcpError) -> Self {
         Self::Acp(error)
+    }
+}
+
+impl From<DriverError> for AgentError {
+    fn from(error: DriverError) -> Self {
+        Self::Driver(error)
     }
 }
 
@@ -163,6 +180,9 @@ pub struct AgentRuntime {
     sandbox_root: PathBuf,
     /// 数据面要读的数据库文件。`None` 表示不注入 MCP（集成测试与旧路径）。
     mcp_database: Option<PathBuf>,
+    /// 网关运行时。驱动层靠它拿端口、令牌与模型列表；不注入时只有
+    /// `custom` harness 起得来——TomatoAgent 会在组装阶段报「网关未就绪」。
+    gateway: Option<Arc<GatewayRuntime>>,
     turn_timeouts: TurnTimeouts,
     client_version: &'static str,
 }
@@ -175,9 +195,16 @@ impl AgentRuntime {
             sessions: Mutex::new(HashMap::new()),
             sandbox_root,
             mcp_database: None,
+            gateway: None,
             turn_timeouts: TurnTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION"),
         }
+    }
+
+    /// 接上网关：`TOMATODESK_LLM_*` 三个必填从它取。
+    pub fn with_gateway(mut self, gateway: Arc<GatewayRuntime>) -> Self {
+        self.gateway = Some(gateway);
+        self
     }
 
     /// 覆盖静默预算。集成测试用毫秒级的值跑「卡住」的两条路径，不必真等 45 秒。
@@ -200,10 +227,65 @@ impl AgentRuntime {
         Ok(self.database.agent_messages().interrupt_streaming()?)
     }
 
-    /// 写入 M1 的默认 harness 描述符。
+    /// 启动时补齐内置描述符，再（仅开发构建）写入假 agent。
     ///
+    /// 分两步而不是一个 upsert：内置描述符只补不覆盖，假 agent 每次刷新命令路径。
+    pub fn bootstrap_providers(&self) -> Result<(), AgentError> {
+        self.ensure_builtin_provider()?;
+        #[cfg(any(test, feature = "fixtures"))]
+        self.seed_default_provider()?;
+        Ok(())
+    }
+
+    /// 写入内置的 `tomato-agent` 描述符，**只在缺失时写**。
+    ///
+    /// 不覆盖的理由：用户可能把命令改成了自定义路径、或者临时禁用了它，升级不该
+    /// 把配置冲掉。找不到可执行文件时照样写，但 `enabled=false` + `Missing`——
+    /// 静默不写会让用户以为「这个功能不存在」，而不是「只是没装」。
+    pub fn ensure_builtin_provider(&self) -> Result<bool, AgentError> {
+        let found = drivers::resolve_harness_binary("tomato-agent");
+        let command = found
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "tomato-agent".to_owned());
+        let provider = Provider {
+            id: BUILTIN_PROVIDER_ID.to_owned(),
+            kind: ProviderKind::Acp,
+            harness: HarnessKind::TomatoAgent,
+            label: "TomatoAgent".to_owned(),
+            command,
+            args: vec!["acp".to_owned()],
+            cwd: self
+                .sandbox_for(BUILTIN_PROVIDER_ID)
+                .to_string_lossy()
+                .into_owned(),
+            env: vec![ProviderEnv::new("TOMATODESK_LOG_LEVEL", "info")],
+            endpoint: ProviderEndpoint::Chat,
+            mcp_injection: McpInjection::Acp,
+            readonly: true,
+            enabled: found.is_some(),
+            probe_status: match found {
+                Some(_) => ProbeStatus::Unknown,
+                None => ProbeStatus::Missing,
+            },
+            last_error: found.is_none().then(|| {
+                "未找到 tomato-agent 可执行文件：未随包安装，或在设置里指定路径".to_owned()
+            }),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        Ok(self
+            .database
+            .agent_providers()
+            .insert_if_absent(&provider)?)
+    }
+
+    /// 写入 M1 的假 harness 描述符。
+    ///
+    /// 只在 `test` / `fixtures` 下存在：发布构建不该有任何一条指向假 agent 的描述符。
     /// 每次启动都 upsert：调试构建的可执行文件位置会变，命令要跟着刷新；
     /// 探测结果不受影响（upsert 不碰 `probe_status`）。
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn seed_default_provider(&self) -> Result<(), AgentError> {
         let command = acp::resolve_fixture_agent()
             .map(|path| path.to_string_lossy().into_owned())
@@ -211,6 +293,7 @@ impl AgentRuntime {
         let provider = Provider {
             id: DEFAULT_PROVIDER_ID.to_owned(),
             kind: ProviderKind::Acp,
+            harness: HarnessKind::Custom,
             label: "假 Agent（M1）".to_owned(),
             command,
             args: Vec::new(),
@@ -218,6 +301,7 @@ impl AgentRuntime {
                 .sandbox_for(DEFAULT_PROVIDER_ID)
                 .to_string_lossy()
                 .into_owned(),
+            env: Vec::new(),
             endpoint: ProviderEndpoint::Chat,
             mcp_injection: McpInjection::Acp,
             readonly: true,
@@ -238,6 +322,74 @@ impl AgentRuntime {
     /// 设置页用的 harness 列表：不拉起进程，只读描述符。
     pub fn providers(&self) -> Result<Vec<Provider>, AgentError> {
         Ok(self.database.agent_providers().list()?)
+    }
+
+    /// 新建或更新描述符。
+    ///
+    /// 几件事在写库之前被**强制**归位，不信前端传什么：
+    /// - `cwd` 恒为 `agent-sandbox/<id>`：描述符一旦能把 cwd 指到仓库，
+    ///   「harness 在空沙箱里跑」这个前提就没了。
+    /// - `kind` 恒为 `acp`：`cli_stdout` 在 v1.0.0 没有实现，允许写进去只会造出一个
+    ///   永远起不来的描述符。
+    /// - `probe_status` / `last_error` 沿用库里的值：探测是独立动作，保存表单不该
+    ///   顺手把「上次探测失败」抹成「未知」。
+    pub fn save_provider(&self, mut provider: Provider) -> Result<Provider, AgentError> {
+        provider.id = provider.id.trim().to_owned();
+        if provider.id.is_empty() {
+            provider.id = uuid::Uuid::new_v4().to_string();
+        }
+        provider.label = provider.label.trim().to_owned();
+        if provider.label.is_empty() {
+            provider.label = provider.id.clone();
+        }
+        provider.command = provider.command.trim().to_owned();
+        provider.args = provider
+            .args
+            .into_iter()
+            .map(|arg| arg.trim().to_owned())
+            .filter(|arg| !arg.is_empty())
+            .collect();
+        provider.env = provider
+            .env
+            .into_iter()
+            .map(|item| ProviderEnv::new(item.name.trim().to_owned(), item.value))
+            .filter(|item| !item.name.is_empty())
+            .collect();
+        provider.kind = ProviderKind::Acp;
+        provider.readonly = true;
+        provider.cwd = self
+            .sandbox_for(&provider.id)
+            .to_string_lossy()
+            .into_owned();
+        provider.validate().map_err(AgentError::Invalid)?;
+
+        let existing = self.database.agent_providers().get(&provider.id)?;
+        provider.probe_status = existing
+            .as_ref()
+            .map(|item| item.probe_status)
+            .unwrap_or(ProbeStatus::Unknown);
+        provider.last_error = existing.and_then(|item| item.last_error);
+        self.database.agent_providers().upsert(&provider)?;
+        self.database
+            .agent_providers()
+            .get(&provider.id)?
+            .ok_or(AgentError::NotFound("agent provider"))
+    }
+
+    /// 删描述符。被会话引用时拒绝：删掉会让历史会话打不开，用户只能看到一片空白。
+    /// 想停用它请用 `enabled=false`。
+    pub fn delete_provider(&self, id: &str) -> Result<bool, AgentError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(AgentError::Invalid("描述符 id 不能为空".into()));
+        }
+        let referenced = self.database.agent_providers().conversation_count(id)?;
+        if referenced > 0 {
+            return Err(AgentError::Invalid(format!(
+                "还有 {referenced} 条会话在用这个 harness：请改为禁用，不能删除"
+            )));
+        }
+        Ok(self.database.agent_providers().delete(id)?)
     }
 
     /// 数据域开关：MCP 子进程每次 `tools/list` / `tools/call` 都会重新读一次。
@@ -284,9 +436,14 @@ impl AgentRuntime {
         }
 
         let providers = self.database.agent_providers().list()?;
-        pick_default_provider(&providers)
-            .cloned()
-            .ok_or(AgentError::NotFound("agent provider"))
+        pick_default_provider(&providers).cloned().ok_or_else(|| {
+            // 「一个都没启用」和「一条描述符都没有」给同一句：用户要做的事都是
+            // 去设置页把某个 harness 打开或指定路径。
+            AgentError::Invalid(
+                "没有可用的 harness：请到设置页启用一个，或指定 tomato-agent 的可执行文件路径"
+                    .into(),
+            )
+        })
     }
 
     pub fn messages(&self, conversation_id: &str, limit: u32) -> Result<Vec<Message>, AgentError> {
@@ -403,6 +560,22 @@ impl AgentRuntime {
         Ok(self.database.agent_providers().list()?)
     }
 
+    /// 组装启动上下文。探测与会话共用这一条路径，不允许各自拼一套 env。
+    async fn launch_context(
+        &self,
+        provider: &Provider,
+        model: Option<&str>,
+    ) -> Result<LaunchContext, DriverError> {
+        let endpoint = match &self.gateway {
+            Some(gateway) => Some(gateway.endpoint().await),
+            None => None,
+        };
+        drivers::plan(provider, model, endpoint.as_ref())
+    }
+
+    /// 探测单条描述符。文案分三类，直接决定用户下一步动作：
+    /// 「没装」（可以重装/指路径）、「网关没起来」（去设置页）、
+    /// 「起不来」（看配置，原样带出 harness 的话）。
     async fn probe_one(&self, provider: &Provider) -> (ProbeStatus, Option<String>) {
         if !executable_exists(&provider.command) {
             return (
@@ -410,18 +583,31 @@ impl AgentRuntime {
                 Some(format!("未找到可执行文件：{}", provider.command)),
             );
         }
-        let sandbox = self.sandbox_for(&provider.id);
-        match acp::spawn(&provider.command, &provider.args, &sandbox).await {
+        // 会话模型留空：探测只验证「能起来、能握手」，不该因为某个会话选了模型
+        // 就用那个模型名去探——模型名对 harness 是否启动没有影响。
+        let context = match self.launch_context(provider, None).await {
+            Ok(context) => context,
+            // 组装阶段就失败：不起进程，直接给出原因。
+            Err(error) => return (ProbeStatus::Failed, Some(error.to_string())),
+        };
+        if acp::resolve_program(&context.command).is_none() {
+            return (
+                ProbeStatus::Missing,
+                Some(format!("未找到可执行文件：{}", context.command)),
+            );
+        }
+        match acp::spawn(&context.command, &context.args, &context.cwd, &context.env).await {
             Ok(spawned) => {
                 let client = spawned.process.client();
                 let result = acp::initialize(&client, self.client_version).await;
+                let stderr = spawned.process.stderr_tail();
                 spawned.process.kill();
                 match result {
                     Ok(_) => (ProbeStatus::Ok, None),
-                    Err(error) => (ProbeStatus::Failed, Some(error.to_string())),
+                    Err(error) => (ProbeStatus::Failed, Some(with_stderr(&error, &stderr))),
                 }
             }
-            Err(error) => (ProbeStatus::Failed, Some(error.to_string())),
+            Err(error) => (ProbeStatus::Failed, Some(with_stderr(&error, &[]))),
         }
     }
 
@@ -499,8 +685,11 @@ impl AgentRuntime {
             ));
         }
 
-        let sandbox = self.sandbox_for(&provider.id);
-        let spawned = acp::spawn(&provider.command, &provider.args, &sandbox).await?;
+        let context = self
+            .launch_context(&provider, Some(conversation.model.as_str()))
+            .await?;
+        let sandbox = context.cwd.clone();
+        let spawned = acp::spawn(&context.command, &context.args, &sandbox, &context.env).await?;
         let client = spawned.process.client();
 
         let info = match acp::initialize(&client, self.client_version).await {
@@ -977,14 +1166,44 @@ fn clip(text: &str, max_chars: usize) -> String {
     clipped
 }
 
-/// 没指定 harness 时的挑选顺序：探测通过的优先，其次任意启用的。
-/// 「优先探测通过」不是锦上添花：描述符里可能躺着装了一半的 harness，
+/// 没指定 harness 时的挑选顺序：探测通过优先，其次按 harness 优先级，最后按 id 稳定排序。
+///
+/// 「探测通过优先」不是锦上添花：描述符里可能躺着装了一半的 harness，
 /// 随手挑中它，新建的会话第一条消息就失败，而用户只是点了「新对话」。
+///
+/// 「harness 优先级」解决另一个坑：库里可能同时有 `fake`（fixtures 或历史升级）
+/// 和 `tomato-agent`，两者都 `ok` 时按 id 排序会挑到 `fake`——界面上表现为
+/// 「能聊天但一个工具都没有」。
 fn pick_default_provider(providers: &[Provider]) -> Option<&Provider> {
     providers
         .iter()
-        .find(|provider| provider.enabled && provider.probe_status == ProbeStatus::Ok)
-        .or_else(|| providers.iter().find(|provider| provider.enabled))
+        .filter(|provider| provider.enabled)
+        .min_by_key(|provider| {
+            (
+                u8::from(provider.probe_status != ProbeStatus::Ok),
+                provider.harness.priority(),
+                provider.id.as_str(),
+            )
+        })
+}
+
+/// 拼错误说明：原话 + harness 的最后几行 stderr。
+///
+/// TomatoAgent 缺配置时是「退出码 2 + `missing config: <变量>`」写在 stderr 上的，
+/// 只给「进程已退出（code 2）」用户无从下手。
+fn with_stderr(error: &AcpError, tail: &[String]) -> String {
+    const TAIL_LINES: usize = 5;
+    let message = error.to_string();
+    let kept = tail
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    if kept.is_empty() {
+        return message;
+    }
+    let start = kept.len().saturating_sub(TAIL_LINES);
+    format!("{message}\n{}", kept[start..].join("\n"))
 }
 
 /// 等下一个分片，等到就重置预算。与 `session/prompt` 赛跑，谁先结束谁说了算。
@@ -1050,32 +1269,12 @@ fn mcp_server_entry(executable: &Path, database: &Path) -> Value {
     })
 }
 
-/// 命令是否可能被找到：绝对路径看文件，裸命令名扫 PATH。
+/// 命令是否可能被找到。真正的可用性靠 spawn + 握手验证。
 ///
-/// 这里只做「能不能找到」的粗判，真正的可用性靠 spawn + 握手验证。
+/// 与 spawn 共用同一个解析器：两处各写一套会出现「探测说没装、会话却起来了」
+/// 或者反过来的鬼故事。
 fn executable_exists(command: &str) -> bool {
-    let path = Path::new(command);
-    if path.is_absolute() || command.contains('/') || command.contains('\\') {
-        return path.exists();
-    }
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&paths).any(|directory| {
-        if directory.join(command).exists() {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            ["exe", "cmd", "bat"]
-                .iter()
-                .any(|extension| directory.join(format!("{command}.{extension}")).exists())
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
-    })
+    acp::resolve_program(command).is_some()
 }
 
 #[cfg(test)]
@@ -1119,10 +1318,12 @@ mod tests {
         Provider {
             id: id.to_owned(),
             kind: ProviderKind::Acp,
+            harness: HarnessKind::Custom,
             label: id.to_owned(),
             command: "harness".to_owned(),
             args: Vec::new(),
             cwd: String::new(),
+            env: Vec::new(),
             endpoint: ProviderEndpoint::Chat,
             mcp_injection: McpInjection::Acp,
             readonly: true,
@@ -1161,6 +1362,21 @@ mod tests {
         let none_enabled = [provider("off", false, ProbeStatus::Ok)];
         assert!(pick_default_provider(&none_enabled).is_none());
         assert!(pick_default_provider(&[]).is_none());
+    }
+
+    /// 两者都 `ok` 时按 harness 优先级挑：纯 id 排序会挑到 `fake`，
+    /// 表现为「能聊天但一个工具都没有」。
+    #[test]
+    fn default_provider_prefers_tomato_agent_over_fixtures() {
+        let mut fake = provider("fake", true, ProbeStatus::Ok);
+        fake.harness = HarnessKind::Custom;
+        let mut tomato = provider("tomato-agent", true, ProbeStatus::Ok);
+        tomato.harness = HarnessKind::TomatoAgent;
+        let providers = [fake, tomato];
+        assert_eq!(
+            pick_default_provider(&providers).map(|p| p.id.as_str()),
+            Some("tomato-agent")
+        );
     }
 
     #[test]

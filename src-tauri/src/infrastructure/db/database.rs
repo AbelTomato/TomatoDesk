@@ -102,6 +102,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../../migrations/0013_app_settings.sql"),
         message: None,
     },
+    Migration {
+        version: 14,
+        name: "agent_provider_launch",
+        sql: include_str!("../../../migrations/0014_agent_provider_launch.sql"),
+        message: None,
+    },
 ];
 
 /// 本次启动执行了迁移时留下的痕迹，供前端提示。

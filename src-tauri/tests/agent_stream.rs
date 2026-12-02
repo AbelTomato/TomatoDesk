@@ -17,8 +17,8 @@ use tomatodesk_lib::{
         AgentRuntime, EventSink, StreamHub, TurnTimeouts, context::SNAPSHOT_VERSION,
     },
     domain::agent::{
-        AgentEvent, McpInjection, MessagePartKind, MessageStatus, ProbeStatus, Provider,
-        ProviderEndpoint, ProviderKind, StreamBatch,
+        AgentEvent, HarnessKind, McpInjection, MessagePartKind, MessageStatus, ProbeStatus,
+        Provider, ProviderEndpoint, ProviderKind, StreamBatch,
     },
     infrastructure::db::Database,
 };
@@ -85,6 +85,7 @@ impl Harness {
         let provider = Provider {
             id: PROVIDER_ID.to_owned(),
             kind: ProviderKind::Acp,
+            harness: HarnessKind::Custom,
             label: "假 Agent".to_owned(),
             command: FAKE_AGENT.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
@@ -93,6 +94,7 @@ impl Harness {
                 .join(format!("tomatodesk-agent-test-{}", uuid::Uuid::new_v4()))
                 .to_string_lossy()
                 .into_owned(),
+            env: Vec::new(),
             endpoint: ProviderEndpoint::Chat,
             mcp_injection: McpInjection::Acp,
             readonly: true,

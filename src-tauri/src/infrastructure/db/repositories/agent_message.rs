@@ -270,7 +270,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::agent::{
-            McpInjection, NewConversation, ProbeStatus, Provider, ProviderEndpoint, ProviderKind,
+            HarnessKind, McpInjection, NewConversation, ProbeStatus, Provider, ProviderEndpoint,
+            ProviderKind,
         },
         infrastructure::db::Database,
     };
@@ -279,10 +280,12 @@ mod tests {
         let provider = Provider {
             id: "fake".into(),
             kind: ProviderKind::Acp,
+            harness: HarnessKind::Custom,
             label: "假 Agent".into(),
             command: "fake-acp-agent".into(),
             args: vec![],
             cwd: "C:/tmp/sandbox".into(),
+            env: Vec::new(),
             endpoint: ProviderEndpoint::Chat,
             mcp_injection: McpInjection::Acp,
             readonly: true,

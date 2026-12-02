@@ -126,6 +126,8 @@ pub fn run() {
             commands::cancel_agent_turn,
             commands::probe_agent_providers,
             commands::list_agent_providers,
+            commands::save_agent_provider,
+            commands::delete_agent_provider,
             commands::get_agent_data_scopes,
             commands::save_agent_data_scopes,
             commands::get_agent_router_status,
@@ -141,6 +143,16 @@ pub fn run() {
             let database = infrastructure::db::Database::open(&database_path)?;
             app.manage(database.clone());
 
+            // 网关先建：Agent 的驱动层组装 `TOMATODESK_LLM_*` 时要拿它的端口与模型列表。
+            // 顺序反过来会出现「启动瞬间探测失败」，因为那时网关还没被 manage。
+            let app_data = app.path().app_data_dir()?;
+            let config_path = app_data.join("router").join("router.toml");
+            let gateway = Arc::new(application::agent::GatewayRuntime::new(
+                router_port(),
+                config_path.clone(),
+                infrastructure::secrets::get_router_token().ok().flatten(),
+            ));
+
             // Agent 运行时：合帧任务在后台跑，会话表随应用生命周期存在。
             // 启动时先补描述符，再把上次残留的 streaming 收成 interrupted——
             // 不做这一步，界面上会留一条永远转圈的消息。
@@ -150,9 +162,10 @@ pub fn run() {
             let agent = Arc::new(
                 application::agent::AgentRuntime::new(database.clone(), hub, sandbox_root)
                     // 数据面：`session/new` 带 `tomatodesk --mcp-stdio`，只读连接同一个库。
-                    .with_mcp_database(database_path),
+                    .with_mcp_database(database_path)
+                    .with_gateway(Arc::clone(&gateway)),
             );
-            if let Err(error) = agent.seed_default_provider() {
+            if let Err(error) = agent.bootstrap_providers() {
                 eprintln!("agent: 写入默认 harness 描述符失败：{error}");
             }
             if let Err(error) = agent.recover_interrupted() {
@@ -160,15 +173,6 @@ pub fn run() {
             }
             app.manage(agent);
 
-            // 网关：优先 8787（写死在 Codex Desktop 的配置里），开发时用环境变量改到
-            // 18787，免得碰到 Desktop 正在用的实例。配置真源是 app_data 下的 router.toml。
-            let app_data = app.path().app_data_dir()?;
-            let config_path = app_data.join("router").join("router.toml");
-            let gateway = Arc::new(application::agent::GatewayRuntime::new(
-                router_port(),
-                config_path.clone(),
-                infrastructure::secrets::get_router_token().ok().flatten(),
-            ));
             // 配置表单与网关共用同一份文件：真源只有 `router.toml` 一个。
             app.manage(Arc::new(application::agent::RouterConfigService::new(
                 config_path,

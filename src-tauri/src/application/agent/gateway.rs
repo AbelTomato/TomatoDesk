@@ -19,8 +19,12 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::infrastructure::{
-    agent::router::{
-        self, ManagedRouter, ProviderHealth, RouterConfig, RouterMode, RouterStatus, SpawnFailure,
+    agent::{
+        endpoint::GatewayEndpoint,
+        router::{
+            self, ManagedRouter, ProviderHealth, RouterConfig, RouterMode, RouterStatus,
+            SpawnFailure,
+        },
     },
     secrets,
 };
@@ -231,6 +235,24 @@ impl GatewayRuntime {
                 true
             }
             None => false,
+        }
+    }
+
+    /// 给驱动层用的入口快照：端口、是否就绪、本地令牌、模型列表。
+    ///
+    /// 端口取**当前**端口而不是 `preferred_port`：端口被别的进程占着时网关会退到
+    /// 随机端口，拿首选端口拼 `BASE_URL` 会指向一个没人监听的地址，表现为
+    /// 「模型没响应」，实际只是地址错了。
+    pub async fn endpoint(&self) -> GatewayEndpoint {
+        let state = self.state.lock().await;
+        let token = self.token.as_deref();
+        let status = router::probe(state.port, token).await;
+        GatewayEndpoint {
+            port: status.port,
+            ready: status.is_usable(),
+            detail: status.detail.clone(),
+            token: self.token.clone(),
+            models: status.models.clone(),
         }
     }
 

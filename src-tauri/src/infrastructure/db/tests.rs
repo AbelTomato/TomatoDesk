@@ -100,7 +100,7 @@ fn migrations_are_idempotent_and_captures_support_crud() {
             )
         })
         .unwrap();
-    assert_eq!(migration_count, 13);
+    assert_eq!(migration_count, 14);
     let captures = db.captures();
     let created = captures
         .create(capture("First title", "first body"))
@@ -1888,7 +1888,7 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(13),
+        Some(14),
         "opening a v5 database lands on the latest version"
     );
     assert_eq!(database.tasks().counts().unwrap().all, 0);
@@ -2009,7 +2009,7 @@ fn opening_a_v12_database_adds_app_settings() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(13),
+        Some(14),
         "opening a v12 database lands on the latest version"
     );
     // 新表空着就是默认全开，不需要预置一行。
@@ -2713,4 +2713,159 @@ fn rule_preview_splits_recent_matches_from_pending_ones() {
         (0, 0)
     );
     assert!(pending.triaged_at.is_none());
+}
+
+/// 老用户的库停在 v13：打开时补上 0014，旧描述符降级成 `custom`、`env` 为空，
+/// 命令与探测结果保持原样——升级不该把「上次探测失败」洗成「未知」。
+#[test]
+fn opening_a_v13_database_adds_provider_launch_columns() {
+    let temp_dir = std::env::temp_dir().join(format!("tomatodesk-v13-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let database_path = temp_dir.join("tomatodesk.sqlite3");
+
+    {
+        let connection = rusqlite::Connection::open(&database_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 );",
+            )
+            .unwrap();
+        let legacy = [
+            (
+                1,
+                "initial_schema",
+                include_str!("../../../migrations/0001_initial.sql"),
+            ),
+            (
+                2,
+                "item_body",
+                include_str!("../../../migrations/0002_item_body.sql"),
+            ),
+            (
+                3,
+                "repo_workspace",
+                include_str!("../../../migrations/0003_repo_workspace.sql"),
+            ),
+            (
+                4,
+                "thread_comments",
+                include_str!("../../../migrations/0004_thread_comments.sql"),
+            ),
+            (
+                5,
+                "capture_module",
+                include_str!("../../../migrations/0005_capture_module.sql"),
+            ),
+            (
+                6,
+                "tasks",
+                include_str!("../../../migrations/0006_tasks.sql"),
+            ),
+            (
+                7,
+                "inbox_module",
+                include_str!("../../../migrations/0007_inbox_module.sql"),
+            ),
+            (
+                8,
+                "inbox_read_back",
+                include_str!("../../../migrations/0008_inbox_read_back.sql"),
+            ),
+            (
+                9,
+                "inbox_v06",
+                include_str!("../../../migrations/0009_inbox_v06.sql"),
+            ),
+            (
+                10,
+                "capture_label_source",
+                include_str!("../../../migrations/0010_capture_label_source.sql"),
+            ),
+            (
+                11,
+                "capture_tags_index",
+                include_str!("../../../migrations/0011_capture_tags_index.sql"),
+            ),
+            (
+                12,
+                "agent",
+                include_str!("../../../migrations/0012_agent.sql"),
+            ),
+            (
+                13,
+                "app_settings",
+                include_str!("../../../migrations/0013_app_settings.sql"),
+            ),
+        ];
+        for (version, name, sql) in legacy {
+            connection.execute_batch(sql).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations(version, name) VALUES (?1, ?2)",
+                    (version, name),
+                )
+                .unwrap();
+        }
+        // v13 的形状：没有 harness / env_json 两列。
+        connection
+            .execute(
+                "INSERT INTO agent_providers(
+                     id, kind, label, command, args_json, cwd, endpoint, mcp_injection,
+                     readonly, enabled, probe_status, last_error)
+                 VALUES ('fake', 'acp', '假 Agent', 'fake-acp-agent.exe', '[]',
+                         'C:/tmp/sandbox', 'chat', 'acp', 1, 1, 'failed', '上一次探测失败')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let database = Database::open(&database_path).unwrap();
+    assert_eq!(
+        database.migrated_to(),
+        Some(14),
+        "opening a v13 database lands on the latest version"
+    );
+    let provider = database
+        .agent_providers()
+        .get("fake")
+        .unwrap()
+        .expect("旧描述符还在");
+    // 旧库没有 harness 概念：降级成 custom，行为与接真实 harness 之前一致。
+    assert_eq!(provider.harness, crate::domain::agent::HarnessKind::Custom);
+    assert!(provider.env.is_empty());
+    assert_eq!(provider.command, "fake-acp-agent.exe");
+    // 探测结果不会被迁移抹掉。
+    assert_eq!(
+        provider.probe_status,
+        crate::domain::agent::ProbeStatus::Failed
+    );
+    assert_eq!(provider.last_error.as_deref(), Some("上一次探测失败"));
+    drop(database);
+
+    // 新列可写可读：保存一个带 env 的描述符，重新打开后仍在。
+    let database = Database::open(&database_path).unwrap();
+    let mut provider = database.agent_providers().get("fake").unwrap().unwrap();
+    provider.harness = crate::domain::agent::HarnessKind::TomatoAgent;
+    provider.env = vec![crate::domain::agent::ProviderEnv::new(
+        "TOMATODESK_LOG_LEVEL",
+        "debug",
+    )];
+    database.agent_providers().upsert(&provider).unwrap();
+    drop(database);
+
+    let reopened = Database::open(&database_path).unwrap();
+    assert_eq!(reopened.migrated_to(), None, "nothing left to migrate");
+    let stored = reopened.agent_providers().get("fake").unwrap().unwrap();
+    assert_eq!(
+        stored.harness,
+        crate::domain::agent::HarnessKind::TomatoAgent
+    );
+    assert_eq!(stored.env.len(), 1);
+    assert_eq!(stored.env[0].name, "TOMATODESK_LOG_LEVEL");
+    drop(reopened);
+    std::fs::remove_dir_all(temp_dir).unwrap();
 }

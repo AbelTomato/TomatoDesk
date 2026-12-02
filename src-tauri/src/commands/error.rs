@@ -95,6 +95,9 @@ impl From<AgentError> for CommandError {
             AgentError::NotFound(entity) => Self::not_found(entity),
             AgentError::Invalid(message) => Self::validation(message),
             AgentError::Acp(error) => Self::internal(error.to_string()),
+            // 驱动层的三类失败（网关没起、缺模型、harness 还没接）都是用户能看懂
+            // 且能自己处理的情况，按入参问题透出原话，不包成「内部错误」。
+            AgentError::Driver(error) => Self::validation(error.to_string()),
         }
     }
 }
