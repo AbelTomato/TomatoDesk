@@ -261,6 +261,12 @@ pub async fn spawn(command: &str, args: &[String], cwd: &Path, env: &[(String, S
 
 ## 进度记录
 
+- 2026-12-02 20:56：**首句必挂的 `-32602` 修掉：`mcpServers[].env` 形状错。**
+  - 现象：对话页发第一句就变成「协议错误：Invalid params（-32602）」+「后端返回了无法解析的内容」。
+  - 根因：Desk 把 `env` 当对象发（`{"TOMATODESK_DB_PATH": ...}`），ACP v1 schema 是 `EnvVariable[]`（`[{name, value}]`）。对端 pydantic 校验失败 → `session/new` 直接 -32602，会话从未建立。用真实 `tomato-agent.exe acp` 双向复现：对象形态 -32602、数组形态返回 `sessionId`。
+  - 修复：`mcp_server_entry` 改发数组；`JsonRpcError` 保留 `data`（业务 code 或首条 schema 错误的 `loc` + `msg`）；错误文案补阶段名；新增 `request_rejected` 归类，避免 -32602 被当成上游/数据面故障；前端补标签。
+  - 覆盖缺口：`tests/agent_stream.rs` 与 `m45_real_agent.rs` 都不校验 `mcpServers` 形状（前者用 fake harness，后者刻意不注入 MCP），所以只有真实 harness 能暴露它。单测锁定 `env` 必须是数组。
+
 - 2026-12-02 18:09：**GUI 阻断解除，改在系统终端验收。**
   - 用户在 WorkBuddy 之外的终端启动，窗口与对话页正常（顶栏 `网关 0.2.0 · 1 模型 · 端口 65194`、harness `TOMATOAGENT`）。
   - 根因：外部工具向子进程注入 `tsbx.dll`，被代码完整性拦在 `msedgewebview2.exe`，渲染进程起不来 → `build()` 等 controller 永久阻塞。与产品代码、WebView2 运行时无关；反证是同一运行时下 `SearchHost` 重启后仍能正常拉起 renderer。
