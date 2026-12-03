@@ -454,6 +454,13 @@ function AgentSection() {
             {gateway.status.detail ?? "—"}
           </span>
         ) : null}
+        {/* 对话页只保留「需要用户动手」的提示；端口退化只影响 Codex Desktop 共用，
+            放在这里说清楚就够了。 */}
+        {gateway?.desktopNeedsConfig ? (
+          <span className="min-w-0 break-all text-warning">
+            非 8787 端口：Codex Desktop 需改配置才能共用这个实例
+          </span>
+        ) : null}
         <span className="min-w-0 break-all">{path}</span>
       </div>
 

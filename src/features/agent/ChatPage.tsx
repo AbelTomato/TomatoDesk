@@ -1,15 +1,24 @@
 /**
  * 对话页：左会话列表（窄屏折叠）+ 右消息流 + 输入框。
  *
- * 这一屏是第七个导航视图，不占右侧常驻面板——后者要改 `main` 的 flex 契约，
- * 留到 v1.1。
+ * 顶栏只回答两个问题：**用哪个 Agent、用哪个模型**。网关的版本、端口、模型数
+ * 是运维信息，正常时不占位置——只在需要用户动手时（未启动、需升级、需令牌、
+ * 端口被占、上游熔断）才出一条提示。
+ *
+ * 两个选择器都只影响「下一次新建」：会话归属在创建时就写进库，改这里不该偷偷
+ * 改已有会话。ACP 会话是长进程，换 Agent 或模型必须重建 session，那是 v1.1 的事。
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, Row, Select } from "../../components/ui";
-import { ensureAgentGateway, getAgentRouterStatus, type AgentGatewayReport } from "../../lib/api";
+import {
+  ensureAgentGateway,
+  getAgentRouterConfig,
+  getAgentRouterStatus,
+  type AgentGatewayReport,
+} from "../../lib/api";
 import { formatRelative } from "../../lib/format";
 import {
   agentStore,
@@ -20,7 +29,7 @@ import {
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
-import { describeProviders, describeRouter } from "./routerStatus";
+import { describeProviders, describeRouter, modelsFromConfig } from "./routerStatus";
 import { useAgentState } from "./useAgentStore";
 import { useAgentStream } from "./useAgentStream";
 
@@ -33,6 +42,8 @@ function ChatPage() {
   const [probing, setProbing] = useState(false);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [startingGateway, setStartingGateway] = useState(false);
+  // 网关离线时的模型兜底：配置里明明有模型，下拉不该是空的。
+  const [configModels, setConfigModels] = useState<string[]>([]);
   // 只影响「下一次新建」：已有会话的归属在创建时就定了，改这里不该偷偷改它们。
   const [choice, setChoice] = useState<NewConversationChoice>({ providerId: null, model: null });
 
@@ -57,6 +68,22 @@ function ChatPage() {
   }, []);
 
   /**
+   * 直接读 `router.toml` 的模型键。网关没起来时 `/v1/models` 拿不到，
+   * 但配置里的模型名一直都在——这是「离线也能选模型」的唯一来源。
+   */
+  useEffect(() => {
+    let alive = true;
+    void getAgentRouterConfig()
+      .then((view) => {
+        if (alive) setConfigModels(modelsFromConfig(view.config));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [gateway]);
+
+  /**
    * 用户点「启动网关」：托管模式下由 Desk 拉起 Router。
    * 失败不弹错——后端已经把原因写进 `detail`，再只读探测一次就能拿到最新结论。
    */
@@ -77,18 +104,20 @@ function ChatPage() {
     (conversation) => conversation.id === state.activeId,
   );
 
-  const providerLabel = useMemo(() => {
-    const provider = state.providers.find((item) => item.probeStatus === "ok");
-    if (provider) return provider.label;
-    return "无可用后端";
-  }, [state.providers]);
-
-  /** 可选 harness：只列启用的，禁用项选了也建不出会话。 */
+  /** 可选 Agent：只列启用的。禁用项选了也建不出会话。 */
   const providerOptions = useMemo(
     () => state.providers.filter((provider) => provider.enabled),
     [state.providers],
   );
-  const modelOptions = useMemo(() => gateway?.status.models ?? [], [gateway]);
+
+  /**
+   * 可选模型：网关在线时用 `/v1/models`（Router 自己的结论，含路由别名），
+   * 离线时回落到配置里的模型键。两者都空才是真的没配。
+   */
+  const modelOptions = useMemo(() => {
+    const live = gateway?.status.mode === "ready" ? gateway.status.models : [];
+    return live.length > 0 ? live : configModels;
+  }, [gateway, configModels]);
 
   const createConversation = useCallback(() => {
     void agentStore.createConversation(choice);
@@ -119,45 +148,43 @@ function ChatPage() {
             {providers.label}
           </Badge>
         ) : null}
-        {/* 只有一个后端时不做选择：下拉里只有一项，等于给用户添一次点击。 */}
-        {providerOptions.length > 1 ? (
-          <Select
-            aria-label="新会话使用的 harness"
-            title="新会话使用的 harness"
-            className="max-w-36"
-            value={choice.providerId ?? ""}
-            onChange={(event) =>
-              setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
-            }
-          >
-            <option value="">自动选择后端</option>
-            {providerOptions.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.label}
-              </option>
-            ))}
-          </Select>
-        ) : (
-          <Badge tone="outline">{providerLabel}</Badge>
-        )}
-        {modelOptions.length > 0 ? (
-          <Select
-            aria-label="新会话使用的模型"
-            title="新会话使用的模型（来自网关 /v1/models）"
-            className="max-w-40"
-            value={choice.model ?? ""}
-            onChange={(event) =>
-              setChoice((prev) => ({ ...prev, model: event.target.value || null }))
-            }
-          >
-            <option value="">默认模型</option>
-            {modelOptions.map((model) => (
-              <option key={model} value={model}>
-                {model}
-              </option>
-            ))}
-          </Select>
-        ) : null}
+        {/* Agent 始终可选：只有一项时也显示，用户要能看见「我现在用的是哪个」。 */}
+        <Select
+          aria-label="新会话使用的 Agent"
+          title="新会话使用的 Agent（只影响新建会话）"
+          className="max-w-36"
+          value={choice.providerId ?? ""}
+          disabled={providerOptions.length === 0}
+          onChange={(event) =>
+            setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
+          }
+        >
+          <option value="">
+            {providerOptions.length === 0 ? "无可用 Agent" : "自动选择 Agent"}
+          </option>
+          {providerOptions.map((provider) => (
+            <option key={provider.id} value={provider.id}>
+              {provider.label}
+            </option>
+          ))}
+        </Select>
+        <Select
+          aria-label="新会话使用的模型"
+          title="新会话使用的模型（只影响新建会话）"
+          className="max-w-40"
+          value={choice.model ?? ""}
+          disabled={modelOptions.length === 0}
+          onChange={(event) =>
+            setChoice((prev) => ({ ...prev, model: event.target.value || null }))
+          }
+        >
+          <option value="">{modelOptions.length === 0 ? "未配置模型" : "默认模型"}</option>
+          {modelOptions.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </Select>
         <Button size="sm" variant="ghost" onClick={createConversation}>
           新对话
         </Button>
@@ -166,7 +193,6 @@ function ChatPage() {
   }, [
     gateway,
     startingGateway,
-    providerLabel,
     providerOptions,
     modelOptions,
     choice,

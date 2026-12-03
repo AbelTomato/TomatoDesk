@@ -44,7 +44,7 @@ const HARNESS_OPTIONS: { value: AgentHarness; text: string; hint: string }[] = [
   {
     value: "codex",
     text: "Codex · codex-acp",
-    hint: "适配在 M5 落地：现在能存，探测会报「尚未支持」。",
+    hint: "用你已装的 npx 拉起 codex-acp；网关地址与密钥写进按会话隔离的 CODEX_HOME，不碰 ~/.codex。",
   },
   {
     value: "custom",

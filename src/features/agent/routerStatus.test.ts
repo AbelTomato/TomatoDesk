@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { AgentGatewayReport, AgentProviderHealth, AgentRouterStatus } from "../../lib/api";
-import { describeProviders, describeRouter } from "./routerStatus";
+import type {
+  AgentGatewayReport,
+  AgentProviderHealth,
+  AgentRouterStatus,
+  RouterConfig,
+} from "../../lib/api";
+import { describeProviders, describeRouter, modelsFromConfig } from "./routerStatus";
 
 function status(overrides: Partial<AgentRouterStatus> = {}): AgentRouterStatus {
   return {
@@ -38,31 +43,41 @@ function report(overrides: Partial<AgentGatewayReport> = {}): AgentGatewayReport
   };
 }
 
+function config(overrides: Partial<RouterConfig> = {}): RouterConfig {
+  return {
+    server: { listen: "127.0.0.1:8787" },
+    providers: [],
+    routes: [],
+    ...overrides,
+  };
+}
+
 describe("describeRouter", () => {
-  it("就绪时显示版本与模型数", () => {
-    const badge = describeRouter(report({ status: status({ models: ["a", "b", "c"] }) }));
-    expect(badge.label).toBe("网关 0.2.0 · 3 模型");
-    expect(badge.tone).toBe("outline");
-    expect(badge.action).toBeNull();
+  it("就绪时什么都不显示：版本、模型数、端口不该占对话页的位置", () => {
+    expect(describeRouter(report({ status: status({ models: ["a", "b", "c"] }) }))).toBeNull();
   });
 
-  it("就绪但没有模型时只显示版本", () => {
-    expect(describeRouter(report()).label).toBe("网关 0.2.0");
-  });
-
-  it("附着在别人的实例上时标明外部", () => {
-    const badge = describeRouter(report({ source: "attached" }));
-    expect(badge.label).toBe("外部 · 网关 0.2.0");
+  it("退到随机端口也不在对话页提示：那只影响 Codex Desktop 共用", () => {
+    expect(
+      describeRouter(report({ status: status({ port: 18787 }), desktopNeedsConfig: true })),
+    ).toBeNull();
   });
 
   it("没人监听时提示启动，并给出启动动作", () => {
     const badge = describeRouter(
       report({ status: status({ mode: "absent", version: null, detail: null }), source: "none" }),
     );
-    expect(badge.label).toBe("网关未启动");
-    expect(badge.tone).toBe("warning");
-    expect(badge.hint).toContain("127.0.0.1:8787");
-    expect(badge.action).toBe("start");
+    expect(badge?.label).toBe("网关未启动");
+    expect(badge?.tone).toBe("warning");
+    expect(badge?.hint).toContain("127.0.0.1:8787");
+    expect(badge?.action).toBe("start");
+  });
+
+  it("附着在别人的实例上但端口空着时不给启动按钮", () => {
+    const badge = describeRouter(
+      report({ status: status({ mode: "absent", detail: null }), source: "attached" }),
+    );
+    expect(badge?.action).toBeNull();
   });
 
   it("版本过老与未启动是两件事", () => {
@@ -72,31 +87,22 @@ describe("describeRouter", () => {
         source: "attached",
       }),
     );
-    expect(badge.label).toBe("网关需升级");
-    expect(badge.hint).toBe("features 不含 chat");
+    expect(badge?.label).toBe("网关需升级");
+    expect(badge?.hint).toBe("features 不含 chat");
     // 版本过老时不该给「启动」按钮：再起一个也是旧版本。
-    expect(badge.action).toBeNull();
+    expect(badge?.action).toBeNull();
   });
 
   it("需要令牌时给出填令牌的提示", () => {
-    expect(describeRouter(report({ status: status({ mode: "token_required" }) })).label).toBe(
+    expect(describeRouter(report({ status: status({ mode: "token_required" }) }))?.label).toBe(
       "网关需令牌",
     );
   });
 
   it("端口被别的进程占用时用危险色", () => {
     const badge = describeRouter(report({ status: status({ mode: "foreign" }) }));
-    expect(badge.label).toBe("端口被占用");
-    expect(badge.tone).toBe("destructive");
-  });
-
-  it("退到随机端口时提示 Desktop 需改配置", () => {
-    const badge = describeRouter(
-      report({ status: status({ port: 18787 }), desktopNeedsConfig: true }),
-    );
-    // 只写进悬停等于没写：端口号必须摆在标签上才看得见。
-    expect(badge.label).toContain("端口 18787");
-    expect(badge.hint).toContain("Codex Desktop 需改配置");
+    expect(badge?.label).toBe("端口被占用");
+    expect(badge?.tone).toBe("destructive");
   });
 });
 
@@ -130,5 +136,37 @@ describe("describeProviders", () => {
     const badge = describeProviders(report({ providers: [provider({ breaker: "half_open" })] }));
     expect(badge?.label).toBe("1 后端恢复中");
     expect(badge?.tone).toBe("warning");
+  });
+});
+
+describe("modelsFromConfig", () => {
+  it("合并显式路由与 provider 的模型映射", () => {
+    const models = modelsFromConfig(
+      config({
+        providers: [
+          {
+            id: "relay",
+            base_url: "https://relay.example.com/v1",
+            wire_api: "chat",
+            models: { "gpt-6-luna": "gpt-6-luna", "deepseek-v4.1-flash": "deepseek-chat" },
+            max_concurrency: 4,
+            max_queue: 0,
+            queue_timeout_ms: 800,
+            cooldown_ms: 30000,
+            failure_threshold: 3,
+          },
+        ],
+        routes: [{ model: "claude-opus-5-5", chain: ["relay"] }],
+      }),
+    );
+    expect(models).toEqual(["claude-opus-5-5", "deepseek-v4.1-flash", "gpt-6-luna"]);
+  });
+
+  it("通配路由不算模型名", () => {
+    expect(modelsFromConfig(config({ routes: [{ model: "*", chain: ["relay"] }] }))).toEqual([]);
+  });
+
+  it("空配置返回空数组而不是抛错", () => {
+    expect(modelsFromConfig(config())).toEqual([]);
   });
 });

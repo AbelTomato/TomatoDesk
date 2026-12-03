@@ -1,15 +1,15 @@
 /**
  * 网关状态 → 界面文案。
  *
- * 五种结论必须分开说，不能合并成「不可用」：用户要据此决定是去启动网关、
- * 升级网关、填令牌，还是去查端口被谁占了。这四种动作完全不同。
+ * 一条原则：**正常态不占位置**。对话页的顶栏只回答两件事——用哪个 Agent、
+ * 用哪个模型。网关的版本、端口、模型数、实例归属都是运维信息，只在出问题时
+ * 才值得占用那一行；平时它们应该待在设置页。
  *
- * 另外两个维度不能漏：
- * - **实例归属**：附着在别人的实例上时要说清「外部」，否则用户会以为 Desk 管着它。
- * - **端口是否退化**：退到随机端口意味着 Codex Desktop 连不上，得单独提示。
+ * 异常态必须分开说，不能合并成「不可用」：用户要据此决定是去启动网关、
+ * 升级网关、填令牌，还是去查端口被谁占了。这四种动作完全不同。
  */
 
-import type { AgentGatewayReport } from "../../lib/api";
+import type { AgentGatewayReport, RouterConfig } from "../../lib/api";
 
 export interface GatewayBadge {
   label: string;
@@ -20,28 +20,20 @@ export interface GatewayBadge {
   action: "start" | null;
 }
 
-export function describeRouter(report: AgentGatewayReport): GatewayBadge {
-  const { status, source, desktopNeedsConfig } = report;
+/**
+ * 只有需要用户动手时才返回徽标；网关正常运行时返回 `null`。
+ *
+ * 退到随机端口（`desktopNeedsConfig`）也归到「不需要在对话页提示」：Desk 自己的
+ * 请求照样能通，受影响的只是 Codex Desktop 共用——那条提示归设置页。
+ */
+export function describeRouter(report: AgentGatewayReport): GatewayBadge | null {
+  const { status, source } = report;
   const address = `127.0.0.1:${status.port}`;
-  const base = status.detail ?? address;
-  const hint = desktopNeedsConfig
-    ? `${base}（非 8787 端口，Codex Desktop 需改配置才能共用）`
-    : base;
-  const external = source === "attached" ? "外部 · " : "";
+  const hint = status.detail ?? address;
 
   switch (status.mode) {
-    case "ready": {
-      const version = status.version ? ` ${status.version}` : "";
-      const models = status.models.length > 0 ? ` · ${status.models.length} 模型` : "";
-      // 退到随机端口是「能用但别人连不上」，只写在悬停里没人会看到，所以摆进标签。
-      const port = desktopNeedsConfig ? ` · 端口 ${status.port}` : "";
-      return {
-        label: `${external}网关${version}${models}${port}`,
-        tone: "outline",
-        hint,
-        action: null,
-      };
-    }
+    case "ready":
+      return null;
     case "absent":
       return {
         label: "网关未启动",
@@ -92,4 +84,25 @@ export function describeProviders(report: AgentGatewayReport): ProviderBadge | n
     tone: open > 0 ? "destructive" : "warning",
     hint,
   };
+}
+
+/**
+ * 从 `router.toml` 收集模型名，作为网关离线时的兜底。
+ *
+ * 与 Router 的 `/v1/models` 同一套来源：显式路由的 `model` 加上每个 provider
+ * 的 `models` 键。网关没起来时下拉不该是空的——配置里明明有模型可选。
+ */
+export function modelsFromConfig(config: RouterConfig): string[] {
+  const models = new Set<string>();
+  for (const route of config.routes ?? []) {
+    const model = route.model?.trim();
+    if (model && model !== "*") models.add(model);
+  }
+  for (const provider of config.providers ?? []) {
+    for (const model of Object.keys(provider.models ?? {})) {
+      const name = model.trim();
+      if (name) models.add(name);
+    }
+  }
+  return [...models].sort((left, right) => left.localeCompare(right));
 }
