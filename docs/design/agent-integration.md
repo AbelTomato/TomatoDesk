@@ -192,12 +192,12 @@ Router 对 harness 只暴露两个入口，都是 OpenAI 兼容：
 
 ### 4.2 三个 harness 的差异
 
-| 项       | Codex                                                  | OpenCode                          | TomatoAgent            |
-| -------- | ------------------------------------------------------ | --------------------------------- | ---------------------- |
-| 依赖     | `node` + `npx`                                         | `opencode`                        | 自带（Python 打包）    |
-| 入口     | `/v1/responses`                                        | `/v1/chat/completions`            | `/v1/chat/completions` |
-| 配置注入 | `CODEX_HOME` 指向会话目录                              | `OPENCODE_CONFIG` 指向生成文件    | 环境变量，无文件       |
-| 只读手段 | `sandbox_mode="read-only"` + `approval_policy="never"` | `policies` 显式 deny 编辑与 shell | 无自带工具，天然只读   |
+| 项       | Codex                                                        | OpenCode                          | TomatoAgent            |
+| -------- | ------------------------------------------------------------ | --------------------------------- | ---------------------- |
+| 依赖     | `node` + `npx`                                               | `opencode`                        | 自带（Python 打包）    |
+| 入口     | `/v1/responses`                                              | `/v1/chat/completions`            | `/v1/chat/completions` |
+| 配置注入 | `CODEX_HOME` 指向会话目录                                    | `OPENCODE_CONFIG` 指向生成文件    | 环境变量，无文件       |
+| 只读手段 | `sandbox_mode="read-only"` + `approval_policy="never"`       | `policies` 显式 deny 编辑与 shell | 无自带工具，天然只读   |
 | 特有坑   | `model_providers` 只认用户级配置（已实测 `CODEX_HOME` 生效） | `OPENCODE_CONFIG` 可能是整体替换  | 需自行实现 ACP         |
 
 > Codex 一行的三条关键假设已在 2026-12-03 的 S5 spike 实测确认：`mcpServers` 透传有效、`CODEX_HOME` 被尊重、请求确实是 `POST /v1/responses`。结论与能力位见文末「已验证」小节。

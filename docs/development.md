@@ -80,12 +80,12 @@ cargo test --features fixtures --test router_gateway
 
 启动上下文由 `infrastructure/agent/drivers/` 组装，**这是全仓唯一按 harness 分支的地方**。`application` 层不出现 `match harness`，否则「换 harness 不改上层」这个前提就破了。TomatoAgent 的四个变量：
 
-| 变量 | 取值 |
-| --- | --- |
+| 变量                      | 取值                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------ |
 | `TOMATODESK_LLM_BASE_URL` | `http://127.0.0.1:<当前端口>/v1`，端口取网关**当前**端口（可能已退到随机端口） |
-| `TOMATODESK_LLM_API_KEY` | Credential Manager 的 `router-token`；缺失时用占位 `tomatodesk-local` |
-| `TOMATODESK_LLM_MODEL` | 会话选的模型 → 否则 `/v1/models` 的第一个 |
-| `TOMATODESK_LLM_WIRE_API` | 恒为 `chat`，不进库 |
+| `TOMATODESK_LLM_API_KEY`  | Credential Manager 的 `router-token`；缺失时用占位 `tomatodesk-local`          |
+| `TOMATODESK_LLM_MODEL`    | 会话选的模型 → 否则 `/v1/models` 的第一个                                      |
+| `TOMATODESK_LLM_WIRE_API` | 恒为 `chat`，不进库                                                            |
 
 网关不 Ready 时**不 spawn**，直接报「网关未就绪」——起一个必然 401 的进程只会让用户以为「模型没响应」。
 
