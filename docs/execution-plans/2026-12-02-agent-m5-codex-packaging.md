@@ -139,7 +139,9 @@ requires_openai_auth = false
 
 ### M5.1 Codex 接入
 
-1. [ ] **S5 spike**：`npx.cmd -y @zed-industries/codex-acp` 起得来；记录 `initialize` 返回的能力位；`session/new` 带 `mcpServers` 后让 Agent 列工具，判断是否透传；对比 `CODEX_HOME` 指向临时目录与默认目录时是否读同一份配置。结论回写 `agent-integration.md` §4.2 与 §8 的「待验证」两行。
+1. [x] **S5 spike**：`npx.cmd -y @zed-industries/codex-acp` 起得来；记录 `initialize` 返回的能力位；`session/new` 带 `mcpServers` 后让 Agent 列工具，判断是否透传；对比 `CODEX_HOME` 指向临时目录与默认目录时是否读同一份配置。结论回写 `agent-integration.md` §4.2 与 §8 的「待验证」两行。
+    - 2026-12-03 结论：能起来（首次约 49s，含 npx 下载）；`mcpServers` **透传有效**（探针 MCP server 被真实拉起），保持 `mcp_injection: "acp"`；`CODEX_HOME` **被尊重**（临时目录生成了 sqlite / installation_id / memories，`~/.codex` 未写入）；`session/prompt` 只发一个 `POST /v1/responses`，`Authorization: Bearer tomatodesk-local`，`model` 取自 `config.toml`。
+    - 两条新发现：① 能力位里**没有** `sessionCapabilities.systemPrompt`，现有「不发 systemPrompt」的分支正确；② `session/new` 返回 `models.availableModels`，混着 Codex 内置的 `gpt-5.5/*`，将来做会话内切模型时要过滤。详见 `agent-integration.md` 的「已验证」小节。
 2. [x] `drivers/codex.rs`：`config.toml` 投影 + `CODEX_HOME` 目录生成 + 两个 env；`wire_api="responses"`；model 回退顺序与 TomatoAgent 一致。
     - 2026-12-03：`plan()` 增加 `session_dir` 入参（探测传 `probe`，会话传会话 id），配置按会话隔离；`session.rs` 在 spawn 前真正落盘 `LaunchContext.files`（此前只生成不写，Codex 会退回读 `~/.codex`）。
 3. [x] 内置 `codex` 描述符（`ensure_builtin_provider` 里加第二条），设置页可启用/探测。

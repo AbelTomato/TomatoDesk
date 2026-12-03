@@ -198,7 +198,9 @@ Router 对 harness 只暴露两个入口，都是 OpenAI 兼容：
 | 入口     | `/v1/responses`                                        | `/v1/chat/completions`            | `/v1/chat/completions` |
 | 配置注入 | `CODEX_HOME` 指向会话目录                              | `OPENCODE_CONFIG` 指向生成文件    | 环境变量，无文件       |
 | 只读手段 | `sandbox_mode="read-only"` + `approval_policy="never"` | `policies` 显式 deny 编辑与 shell | 无自带工具，天然只读   |
-| 特有坑   | `model_providers` 只认用户级配置                       | `OPENCODE_CONFIG` 可能是整体替换  | 需自行实现 ACP         |
+| 特有坑   | `model_providers` 只认用户级配置（已实测 `CODEX_HOME` 生效） | `OPENCODE_CONFIG` 可能是整体替换  | 需自行实现 ACP         |
+
+> Codex 一行的三条关键假设已在 2026-12-03 的 S5 spike 实测确认：`mcpServers` 透传有效、`CODEX_HOME` 被尊重、请求确实是 `POST /v1/responses`。结论与能力位见文末「已验证」小节。
 
 ### 4.3 只读的四道闸
 
@@ -519,10 +521,21 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | D19 | 托管实例不绑父进程（不传 `--parent-pid`）     | 托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop；遗留的孤儿由「启动时探测到就附着」消化 |
 | D20 | 数据面工具清单冻结为十个（F4 提前冻结）       | M2.3 已跑通协议形状，M3 只增量加工具；不把 M3/M4 绑在真实 harness 安装上                        |
 
-### 待验证（P0/P1 期间用 spike 定）
+### 已验证（2026-12-03 S5 spike）
 
-1. `codex-acp` 是否把 `session/new` 的 `mcpServers` 透传给 Codex——不透传就切 `mcp_injection: "config"`。
-2. `codex-acp` 是否尊重 `CODEX_HOME`——不尊重就会和 Codex Desktop 抢 `~/.codex`。
+实测环境：`@zed-industries/codex-acp` 0.16.0（`npx -y` 拉起），agent 自报 `codex-acp` 0.15.0，Node 22.22 / npx 10.9，Windows。
+
+1. **`mcpServers` 透传有效** → 保持 `mcp_injection: "acp"`。`session/new` 带一个会写文件的探针 MCP server，探针被真实拉起（进程 pid 有记录）。注意 `agentCapabilities.mcpCapabilities` 是 `{http:true, sse:false, acp:false}`：`acp:false` 只表示「没有 ACP 原生 mcp 通道」，它会自己把 `mcpServers` 转成 Codex 侧的配置，效果等价。**不要**因为看到 `acp:false` 就切到 `config` 注入，那会变成两边都配、工具重复。
+2. **`CODEX_HOME` 被尊重** → 指向临时目录时，该目录下生成了 `goals_*.sqlite` / `logs_*.sqlite` / `state_*.sqlite` / `installation_id` / `memories` / `skills` / `tmp`，`~/.codex` 未被写入。可以放心按会话隔离。
+3. **请求面确认**：`session/prompt` 只发出一个请求，`POST /v1/responses`，`Authorization: Bearer <TOMATODESK_LLM_KEY>`，body 的 `model` 等于 `config.toml` 里的 `model`。即 Codex 确实走 Router 的 responses 面，与 TomatoAgent 共用同一个模型池。
+4. **能力位**（`initialize` 返回）：`loadSession: true`、`promptCapabilities: {image:true, audio:false, embeddedContext:true}`、`sessionCapabilities: {list, close}`、`auth: {logout}`。**没有 `sessionCapabilities.systemPrompt`**，所以 Desk 不发 `systemPrompt`，快照走首条 prompt——现有 `supports_system_prompt()` 分支的判断是对的。
+5. **`session/new` 会返回 `models`**：`{currentModelId, availableModels}`。`currentModelId` 取自 `config.toml` 的 `model`；`availableModels` 里混着 Codex 内置清单（`gpt-5.5/low`、`gpt-5.5/medium` 等）。v1.0.0 不在会话内切模型，所以不影响；将来要做模型切换时必须过滤掉这些内置项，否则用户会选到 Router 不认识的模型名。
+6. **只读沙箱生效**：会话期间 `cwd` 保持为空目录。
+
+首次 `initialize` 实测约 49 秒（含 `npx` 下载包）。已安装后应显著更快，但「第一次用 Codex 会卡一会儿」要写进引导文案。
+
+### 待验证（P1 期间用 spike 定）
+
 3. `OPENCODE_CONFIG` 是替换还是合并——若是替换，生成文件必须自包含。
 4. `opencode acp` 会不会连用户级共享后台服务——会的话会话会与 TUI 混在一起。
 
