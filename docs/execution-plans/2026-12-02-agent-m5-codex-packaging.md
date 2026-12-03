@@ -27,7 +27,7 @@
 | `bundle.resources` | `tauri.conf.json` 没有这一段，安装包里没有 Router 与 TomatoAgent |
 | 构建产物来源 | Release workflow 只 checkout 本仓，没有跨仓产物，直接打 tag 会产出「缺依赖」的安装包 |
 | Codex | 未接入；`npx` 在 Windows 只有 `npx.cmd`，`acp::spawn` 的 `resolve_program`（M4 落地）是前提 |
-| 会话目录 | `CODEX_HOME` 需要按会话生成，目前没有任何目录清理逻辑 |
+| 会话目录 | `CODEX_HOME` 按会话生成；删会话与启动时各清一次（`prune_sandbox`） |
 | 全局开关 | `agent.enabled` 只在注释里出现，未实现 |
 | 版本 | 0.9.3 |
 
@@ -86,7 +86,7 @@ requires_openai_auth = false
 ```
 
 - env：`CODEX_HOME=<上面目录>`、`TOMATODESK_LLM_KEY=<router token 或占位>`。
-- 目录生命周期：会话删除时连同目录删除；启动时扫一遍 `codex-home/` 下没有被 `agent_conversations` 引用的目录并清理（进程退出时删不掉的情况很常见，不能只靠删除动作）。
+- 目录生命周期：会话删除时连同目录删除；启动时扫一遍沙箱，把 `agent_conversations` 里没有引用的会话目录清掉（进程退出时删不掉的情况很常见，不能只靠删除动作）。实现见 `session.rs` 的 `delete_conversation` 与 `prune_sandbox`。
 - 不写 `~/.codex`，也不读它：Codex Desktop 正在用，碰一下就是两个产品互相覆盖配置。
 
 ### D-M5-3 两个产物走 `bundle.resources`，路径以实测为准
@@ -146,7 +146,11 @@ requires_openai_auth = false
     - 2026-12-03：`plan()` 增加 `session_dir` 入参（探测传 `probe`，会话传会话 id），配置按会话隔离；`session.rs` 在 spawn 前真正落盘 `LaunchContext.files`（此前只生成不写，Codex 会退回读 `~/.codex`）。
 3. [x] 内置 `codex` 描述符（`ensure_builtin_provider` 里加第二条），设置页可启用/探测。
     - 2026-12-03：`command` 由 `resolve_program("npx")` 解析（Windows 命中 `npx.cmd`），`enabled` 随 npx 是否存在；`args` 留空让 driver 用默认 `-y @zed-industries/codex-acp`。与计划里「`enabled=false`」的差异：下拉里要能看见 Codex，禁用会让它凭空消失；探测失败会在设置页显示原因。
-4. [ ] 会话目录清理：删会话时删 `codex-home/<conversation>`；启动时扫孤儿（超过 7 天且无会话引用）。
+4. [x] 会话目录清理：删会话时删 `codex-home/<conversation>`；启动时扫孤儿。
+    - 2026-12-03：删会话走 `AgentRuntime::delete_conversation`（先杀进程、再删库、最后删目录，顺序反了 Windows 上会撞句柄占用）；启动时 `prune_sandbox` 按库里的引用清孤儿。
+    - 与计划的差异：判定条件用「库里有引用」而不是「超过 7 天且无引用」。引用关系是强判断，留 7 天只会让垃圾多躺一周；描述符被删时连它的 `probe` 一起清（那里的 sqlite 同样是垃圾）。
+    - 安全边界：一级目录只用 `remove_dir`（空才删），不递归；目录名过 `safe_component`，`..` / 分隔符 / 盘符一律拒绝；符号链接不跟随，只删链接本身。
+    - 新增 `delete_agent_conversation` 命令与左栏删除入口（确认弹层），删当前会话后自动切到下一条。
 5. [ ] 若 spike 判定不透传 `mcpServers`：`mcp_injection=config` 分支写进 `config.toml`，并加「不要两边都配」的用例（配置注入时 `session/new` 不重复带 `mcpServers`）。
 6. [ ] 切换矩阵手工验收：TomatoAgent / Codex 各跑一轮提问、一次取消、一次关网关。
 
