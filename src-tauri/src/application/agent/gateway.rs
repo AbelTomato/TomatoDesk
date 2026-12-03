@@ -212,16 +212,49 @@ impl GatewayRuntime {
     /// 没有可用实例时返回 `None`：先改配置、再点「启动网关」也是正常顺序，
     /// 不该把它当成保存失败。重载失败只作为提示带回——文件已经落盘了。
     pub async fn reload(&self) -> Option<String> {
-        let state = self.state.lock().await;
+        // 只在取端口时持锁：重载失败可能升级成重启，重启要重新拿锁。
+        let port = {
+            let state = self.state.lock().await;
+            state.port
+        };
         let token = self.token.as_deref();
-        let status = router::probe(state.port, token).await;
+        let status = router::probe(port, token).await;
         if !status.is_usable() {
             return None;
         }
-        Some(match router::admin_reload(state.port, token).await {
-            Ok(()) => "网关已重新加载配置".into(),
-            Err(error) => format!("配置已保存，但网关重载失败：{error}"),
-        })
+        match router::admin_reload(port, token).await {
+            Ok(()) => Some("网关已重新加载配置".into()),
+            Err(error) => Some(self.restart_after_reload_failure(error).await),
+        }
+    }
+
+    /// `/admin/reload` 失败时，自己拉起的实例必须重建。
+    ///
+    /// 上游密钥只在 spawn 时通过环境变量注入，`/admin/reload` 拿不到新变量：
+    /// 新增 provider、改 `api_key_env`、第一次填密钥之后，Router 的
+    /// `Runtime::build` 会直接以「变量缺失」拒绝重载。这时候只提示「重载失败」，
+    /// 界面看着像保存成功，流量却还打在旧 runtime 上——用户看到的是「上游 502」，
+    /// 而中转站一条请求都没有。所以托管路径必须重启，附着路径只能提示。
+    async fn restart_after_reload_failure(&self, error: String) -> String {
+        let managed = {
+            let mut state = self.state.lock().await;
+            state
+                .managed
+                .as_mut()
+                .is_some_and(ManagedRouter::is_running)
+        };
+        if !managed {
+            return format!("配置已保存，但网关重载失败：{error}");
+        }
+        self.stop().await;
+        let report = self.ensure().await;
+        match report.source {
+            GatewaySource::Managed => format!("网关已重启以应用新配置（重载失败原因：{error}）"),
+            _ => match report.status.detail {
+                Some(detail) => format!("配置已保存，但网关重启失败：{detail}"),
+                None => format!("配置已保存，但网关重启失败（重载失败原因：{error}）"),
+            },
+        }
     }
 
     /// 显式停止自己拉起的实例。用户手动起的实例不受影响。

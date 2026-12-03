@@ -242,9 +242,26 @@ pub async fn admin_reload(port: u16, token: Option<&str>) -> Result<(), String> 
         .await
         .map_err(|error| format!("请求 /admin/reload 失败：{error}"))?;
     if response.status().is_success() {
-        Ok(())
+        return Ok(());
+    }
+    let status = response.status();
+    // Router 把真正的拒绝理由写在 `error.message` 里，比如
+    // `provider \`probe\`: TOMATO_UPSTREAM_PROBE is missing`。只报状态码会让
+    // 「密钥没注入」看起来像「服务器抽风」，排查方向直接跑偏。
+    let body = response.text().await.unwrap_or_default();
+    Err(match reload_detail(&body) {
+        Some(detail) => format!("/admin/reload 返回 {status}：{detail}"),
+        None => format!("/admin/reload 返回 {status}"),
+    })
+}
+
+fn reload_detail(body: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(body).ok()?;
+    let message = parsed.get("error")?.get("message")?.as_str()?.trim();
+    if message.is_empty() {
+        None
     } else {
-        Err(format!("/admin/reload 返回 {}", response.status()))
+        Some(message.to_owned())
     }
 }
 
@@ -386,6 +403,24 @@ mod tests {
     #[test]
     fn missing_models_field_is_empty() {
         assert!(read_models(&json!({"object": "list"})).is_empty());
+    }
+
+    /// 真实案例：换了上游、第一次填密钥后保存，`/admin/reload` 返回 400，
+    /// 真实原因是 `TOMATO_UPSTREAM_PROBE is missing`。只报「返回 400」时
+    /// 用户只能猜，而这条原文直接指向「变量没注入，要重启进程」。
+    #[test]
+    fn reload_detail_reads_the_gateway_error_message() {
+        let body = r#"{"error":{"code":"invalid_request","message":"provider `probe`: TOMATO_UPSTREAM_PROBE is missing","type":"gateway_error"}}"#;
+        assert_eq!(
+            reload_detail(body),
+            Some("provider `probe`: TOMATO_UPSTREAM_PROBE is missing".to_owned())
+        );
+    }
+
+    #[test]
+    fn reload_detail_tolerates_non_json_bodies() {
+        assert_eq!(reload_detail("<html>400</html>"), None);
+        assert_eq!(reload_detail(r#"{"error":{"message":"  "}}"#), None);
     }
 
     /// 「没人监听」与「有人但不说话」必须是两种结论：前者让用户去启动网关，
