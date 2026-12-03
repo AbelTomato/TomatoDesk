@@ -43,6 +43,9 @@ pub const DEFAULT_PROVIDER_ID: &str = "fake";
 /// 内置 harness 的固定 id。播种与「默认 harness」都按它认人。
 pub const BUILTIN_PROVIDER_ID: &str = "tomato-agent";
 
+/// Codex 的固定 id：v1.0.0 的第二个内置渠道。
+pub const CODEX_PROVIDER_ID: &str = "codex";
+
 /// 消息窗口：长会话只渲染最近 80 条，向上滚动再按需加载。
 pub const MESSAGE_WINDOW: u32 = 80;
 
@@ -244,12 +247,21 @@ impl AgentRuntime {
         Ok(())
     }
 
-    /// 写入内置的 `tomato-agent` 描述符，**只在缺失时写**。
+    /// 写入内置描述符，**只在缺失时写**。
     ///
     /// 不覆盖的理由：用户可能把命令改成了自定义路径、或者临时禁用了它，升级不该
     /// 把配置冲掉。找不到可执行文件时照样写，但 `enabled=false` + `Missing`——
     /// 静默不写会让用户以为「这个功能不存在」，而不是「只是没装」。
+    ///
+    /// v1.0.0 只有两条内置渠道：TomatoAgent（随包分发）与 Codex（走用户装的 npx）。
+    /// OpenCode 推迟到 v1.1，这里不播种——旧库里已有的描述符仍然能读。
     pub fn ensure_builtin_provider(&self) -> Result<bool, AgentError> {
+        let tomato = self.ensure_tomato_agent_provider()?;
+        let codex = self.ensure_codex_provider()?;
+        Ok(tomato || codex)
+    }
+
+    fn ensure_tomato_agent_provider(&self) -> Result<bool, AgentError> {
         let found = drivers::resolve_harness_binary("tomato-agent");
         let command = found
             .as_ref()
@@ -278,6 +290,51 @@ impl AgentRuntime {
             last_error: found.is_none().then(|| {
                 "未找到 tomato-agent 可执行文件：未随包安装，或在设置里指定路径".to_owned()
             }),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        Ok(self
+            .database
+            .agent_providers()
+            .insert_if_absent(&provider)?)
+    }
+
+    /// Codex 走用户自己装的 `npx`：Desk 不打包它，只负责把配置投影到会话目录。
+    ///
+    /// `args` 留空是故意的——空参数让 driver 用默认的 `-y @zed-industries/codex-acp`，
+    /// 用户想钉版本时再在设置页填。
+    fn ensure_codex_provider(&self) -> Result<bool, AgentError> {
+        // `npx` 在 Windows 上只有 `npx.cmd`，交给 `resolve_program` 补扩展名。
+        // 找不到也照样写描述符：设置页要能看到「有 Codex，只是缺 npx」。
+        let found = acp::resolve_program("npx");
+        let command = found
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "npx".to_owned());
+        let provider = Provider {
+            id: CODEX_PROVIDER_ID.to_owned(),
+            kind: ProviderKind::Acp,
+            harness: HarnessKind::Codex,
+            label: "Codex".to_owned(),
+            command,
+            args: Vec::new(),
+            cwd: self
+                .sandbox_for(CODEX_PROVIDER_ID)
+                .to_string_lossy()
+                .into_owned(),
+            env: Vec::new(),
+            // Codex 只认 Responses 入口；Router 内部会把 chat/messages 上游翻译过来。
+            endpoint: ProviderEndpoint::Responses,
+            mcp_injection: McpInjection::Acp,
+            readonly: true,
+            enabled: found.is_some(),
+            probe_status: match found {
+                Some(_) => ProbeStatus::Unknown,
+                None => ProbeStatus::Missing,
+            },
+            last_error: found
+                .is_none()
+                .then(|| "未找到 npx：Codex 需要 Node.js（含 npm），装好后重启 Desk".to_owned()),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -568,16 +625,37 @@ impl AgentRuntime {
     }
 
     /// 组装启动上下文。探测与会话共用这一条路径，不允许各自拼一套 env。
+    ///
+    /// `session_dir` 必须区分会话：Codex 的 `CODEX_HOME` 建在它下面，
+    /// 两个会话共用一个目录就会互相覆盖 `config.toml` 里的 `model`。
     async fn launch_context(
         &self,
         provider: &Provider,
         model: Option<&str>,
+        session_dir: &Path,
     ) -> Result<LaunchContext, DriverError> {
         let endpoint = match &self.gateway {
             Some(gateway) => Some(gateway.endpoint().await),
             None => None,
         };
-        drivers::plan(provider, model, endpoint.as_ref())
+        drivers::plan(provider, model, endpoint.as_ref(), Some(session_dir))
+    }
+
+    /// 把 driver 生成的配置文件落盘，**必须在 spawn 之前**。
+    ///
+    /// 文件不存在时 Codex 会退回读 `~/.codex/config.toml`——那正是 Codex Desktop
+    /// 正在用的配置，读错等于把 Desk 的会话接到用户的官方 API 上。
+    fn write_config_files(&self, context: &LaunchContext) -> Result<(), AgentError> {
+        for file in &context.files {
+            if let Some(parent) = file.path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| AgentError::Invalid(format!("创建配置目录失败：{error}")))?;
+            }
+            std::fs::write(&file.path, &file.contents).map_err(|error| {
+                AgentError::Invalid(format!("写入 {} 失败：{error}", file.path.display()))
+            })?;
+        }
+        Ok(())
     }
 
     /// 探测单条描述符。文案分三类，直接决定用户下一步动作：
@@ -592,11 +670,16 @@ impl AgentRuntime {
         }
         // 会话模型留空：探测只验证「能起来、能握手」，不该因为某个会话选了模型
         // 就用那个模型名去探——模型名对 harness 是否启动没有影响。
-        let context = match self.launch_context(provider, None).await {
+        // 目录用固定的 `probe`：探测不建会话，不该在库里留下一个会话 id 的目录。
+        let session_dir = self.sandbox_for(&provider.id).join("probe");
+        let context = match self.launch_context(provider, None, &session_dir).await {
             Ok(context) => context,
             // 组装阶段就失败：不起进程，直接给出原因。
             Err(error) => return (ProbeStatus::Failed, Some(error.to_string())),
         };
+        if let Err(error) = self.write_config_files(&context) {
+            return (ProbeStatus::Failed, Some(error.to_string()));
+        }
         if acp::resolve_program(&context.command).is_none() {
             return (
                 ProbeStatus::Missing,
@@ -692,9 +775,13 @@ impl AgentRuntime {
             ));
         }
 
+        let session_dir = self.sandbox_for(&provider.id).join(conversation_id);
         let context = self
-            .launch_context(&provider, Some(conversation.model.as_str()))
+            .launch_context(&provider, Some(conversation.model.as_str()), &session_dir)
             .await?;
+        // 配置文件先落盘再起进程：Codex 只在启动时读 `config.toml`，
+        // 晚一步写进去，这一轮就会用上一份配置（或用户 `~/.codex` 的那份）。
+        self.write_config_files(&context)?;
         let sandbox = context.cwd.clone();
         let spawned = acp::spawn(&context.command, &context.args, &sandbox, &context.env).await?;
         let client = spawned.process.client();

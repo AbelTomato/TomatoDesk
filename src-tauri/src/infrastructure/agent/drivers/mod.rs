@@ -80,17 +80,22 @@ impl fmt::Display for DriverError {
 impl std::error::Error for DriverError {}
 
 /// 按 harness 分派。`model` 是会话选定的模型，留空时由 driver 自己回退。
+///
+/// `session_dir` 是这次启动专属的目录（`agent-sandbox/<provider>/<conversation>`，
+/// 探测时是 `probe`）。只有需要写配置文件的 harness 用它：Codex 的 `CODEX_HOME`
+/// 必须按会话隔离，否则同一份 `config.toml` 会被不同模型的会话互相覆盖。
 pub fn plan(
     provider: &Provider,
     model: Option<&str>,
     gateway: Option<&GatewayEndpoint>,
+    session_dir: Option<&Path>,
 ) -> Result<LaunchContext, DriverError> {
     provider.validate().map_err(DriverError::Invalid)?;
     match provider.harness {
         HarnessKind::TomatoAgent => tomato_agent::plan(provider, model, gateway),
-        HarnessKind::Codex => codex::plan(provider, model, gateway),
+        HarnessKind::Codex => codex::plan(provider, model, gateway, session_dir),
         HarnessKind::Opencode => Err(DriverError::Unsupported(
-            "OpenCode 适配推迟到 v1.1：默认 harness 与外部适配器两条路已由 TomatoAgent 与 Codex 覆盖"
+            "OpenCode 推迟到 v1.1：v1.0.0 只发 Codex 与 TomatoAgent，两条渠道共用 Router 的模型池"
                 .into(),
         )),
         // 任意 ACP harness：只透传描述符里的 env，不做投影——
@@ -219,7 +224,7 @@ mod tests {
 
     #[test]
     fn custom_passes_env_through() {
-        let context = plan(&provider(HarnessKind::Custom), None, None).expect("能组装");
+        let context = plan(&provider(HarnessKind::Custom), None, None, None).expect("能组装");
         assert_eq!(context.args, Vec::<String>::new());
         assert_eq!(
             context.env,
@@ -234,14 +239,14 @@ mod tests {
         let mut provider = provider(HarnessKind::Custom);
         provider.env = vec![ProviderEnv::new("RELAY_API_KEY", "sk-x")];
         assert!(matches!(
-            plan(&provider, None, None),
+            plan(&provider, None, None, None),
             Err(DriverError::Invalid(_))
         ));
     }
 
     #[test]
     fn opencode_is_deferred() {
-        let error = plan(&provider(HarnessKind::Opencode), None, None).unwrap_err();
+        let error = plan(&provider(HarnessKind::Opencode), None, None, None).unwrap_err();
         assert_eq!(error.code(), "unsupported_harness");
     }
 
