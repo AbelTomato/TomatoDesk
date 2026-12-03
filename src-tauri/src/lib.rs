@@ -124,6 +124,7 @@ pub fn run() {
             commands::get_agent_messages,
             commands::send_agent_message,
             commands::cancel_agent_turn,
+            commands::delete_agent_conversation,
             commands::probe_agent_providers,
             commands::list_agent_providers,
             commands::save_agent_provider,
@@ -170,6 +171,16 @@ pub fn run() {
             }
             if let Err(error) = agent.recover_interrupted() {
                 eprintln!("agent: 修复中断消息失败：{error}");
+            }
+            // 沙箱里可能留着上次没删掉的会话目录（Codex 的 `codex-home` 里带 sqlite）。
+            // 启动时还没有运行中的 harness 进程，是唯一能安全整目录删除的时机。
+            match agent.prune_sandbox() {
+                Ok(report) if !report.is_empty() => eprintln!(
+                    "agent: 清理沙箱 {} 个会话目录、{} 个空描述符目录",
+                    report.session_dirs, report.provider_dirs
+                ),
+                Ok(_) => {}
+                Err(error) => eprintln!("agent: 清理沙箱失败：{error}"),
             }
             app.manage(agent);
 

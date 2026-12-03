@@ -67,6 +67,19 @@ impl AgentConversationRepository {
         })
     }
 
+    /// 所有会话的 `(id, provider_id)`，不分页。
+    ///
+    /// 沙箱清理拿它当白名单：`list` 只取最近若干条，用它判断会把老会话的目录
+    /// 当成孤儿删掉——那正是最不该删的一批。
+    pub fn all_refs(&self) -> DbResult<Vec<(String, String)>> {
+        self.database.with_connection(|connection| {
+            let mut statement =
+                connection.prepare("SELECT id, provider_id FROM agent_conversations")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+    }
+
     /// 握手成功后回填 harness 侧的会话 id，只用于排查与日志。
     pub fn set_session_id(&self, id: &str, session_id: Option<&str>) -> DbResult<()> {
         self.database.with_connection(|connection| {

@@ -66,6 +66,18 @@ pub(super) async fn cancel_agent_turn_in(
     runtime.cancel(&conversation_id).await.map_err(Into::into)
 }
 
+/// 删会话：停进程、删消息、删沙箱目录。不可撤销，界面上必须先确认。
+pub(super) async fn delete_agent_conversation_in(
+    runtime: &AgentRuntime,
+    input: AgentConversationInput,
+) -> CommandResult<()> {
+    let conversation_id = input.validate()?;
+    runtime
+        .delete_conversation(&conversation_id)
+        .await
+        .map_err(Into::into)
+}
+
 pub(super) async fn probe_agent_providers_in(
     runtime: &AgentRuntime,
 ) -> CommandResult<Vec<Provider>> {
@@ -148,6 +160,15 @@ pub async fn cancel_agent_turn(
 ) -> CommandResult<()> {
     let runtime = Arc::clone(runtime.inner());
     cancel_agent_turn_in(&runtime, parse_input(input)?).await
+}
+
+#[tauri::command]
+pub async fn delete_agent_conversation(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<()> {
+    let runtime = Arc::clone(runtime.inner());
+    delete_agent_conversation_in(&runtime, parse_input(input)?).await
 }
 
 #[tauri::command]

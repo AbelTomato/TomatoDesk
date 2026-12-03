@@ -4,7 +4,7 @@
 //! 落到库里、把崩溃与取消收敛成三种终态。M2 换 harness 时这里不应该改。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -197,6 +197,24 @@ pub struct AgentRuntime {
     client_version: &'static str,
 }
 
+/// 沙箱清理的统计。日志与测试都靠它回答「到底删了什么」，不必靠猜。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxPrune {
+    /// 删掉的 `<provider>/<conversation>` 目录数（含过期的 `probe`）。
+    pub session_dirs: usize,
+    /// 删掉的空 provider 目录数。
+    pub provider_dirs: usize,
+}
+
+impl SandboxPrune {
+    pub fn is_empty(&self) -> bool {
+        self.session_dirs == 0 && self.provider_dirs == 0
+    }
+}
+
+/// 探测专用目录名。它与会话 id 同层，清理时必须单独放行。
+const PROBE_DIR_NAME: &str = "probe";
+
 impl AgentRuntime {
     pub fn new(database: Database, hub: StreamHub, sandbox_root: PathBuf) -> Self {
         Self {
@@ -235,6 +253,69 @@ impl AgentRuntime {
     /// 启动时把残留的 `streaming` 改成 `interrupted`。
     pub fn recover_interrupted(&self) -> Result<usize, AgentError> {
         Ok(self.database.agent_messages().interrupt_streaming()?)
+    }
+
+    /// 按库里的清单清掉沙箱里的孤儿目录。
+    ///
+    /// 布局是 `agent-sandbox/<provider>/<conversation>`，探测目录是
+    /// `agent-sandbox/<provider>/probe`。会话被删、描述符被删、或库被重置后，
+    /// 目录不会自己消失——Codex 的 `codex-home` 里带 sqlite，不清理会一直涨。
+    ///
+    /// **只在启动时调用**：那时没有运行中的 harness 进程，删目录不会撞上句柄占用。
+    /// 运行期删会话走 `delete_conversation`，它自己会收掉目录。
+    pub fn prune_sandbox(&self) -> Result<SandboxPrune, AgentError> {
+        let mut report = SandboxPrune::default();
+        if !self.sandbox_root.is_dir() {
+            return Ok(report);
+        }
+
+        let known_providers = self
+            .database
+            .agent_providers()
+            .list()?
+            .into_iter()
+            .map(|provider| provider.id)
+            .collect::<HashSet<_>>();
+        let known_conversations = self
+            .database
+            .agent_conversations()
+            .all_refs()?
+            .into_iter()
+            // 反转成 `(provider_id, conversation_id)`：下面按目录层级查，顺序反了
+            // 会把活会话当成孤儿删掉。
+            .map(|(id, provider_id)| (provider_id, id))
+            .collect::<HashSet<_>>();
+
+        for provider_dir in subdirectories(&self.sandbox_root) {
+            let Some(provider_id) = file_name_of(&provider_dir) else {
+                continue;
+            };
+            let provider_known = known_providers.contains(&provider_id);
+
+            for session_dir in subdirectories(&provider_dir) {
+                let Some(name) = file_name_of(&session_dir) else {
+                    continue;
+                };
+                // 探测目录只对还存在的描述符有意义；会话目录按 (provider, id) 认。
+                // 描述符被删时连 `probe` 一起清，否则每删一个 harness 就留一份 sqlite。
+                let keep = provider_known
+                    && (name == PROBE_DIR_NAME
+                        || known_conversations.contains(&(provider_id.clone(), name)));
+                if keep {
+                    continue;
+                }
+                if remove_dir_if_present(&session_dir) {
+                    report.session_dirs += 1;
+                }
+            }
+
+            // 一级目录只用 `remove_dir`：里面还有东西就留着，绝不递归删描述符目录。
+            if !provider_known && std::fs::remove_dir(&provider_dir).is_ok() {
+                report.provider_dirs += 1;
+            }
+        }
+
+        Ok(report)
     }
 
     /// 启动时补齐内置描述符，再（仅开发构建）写入假 agent。
@@ -453,7 +534,41 @@ impl AgentRuntime {
                 "还有 {referenced} 条会话在用这个 harness：请改为禁用，不能删除"
             )));
         }
-        Ok(self.database.agent_providers().delete(id)?)
+        let deleted = self.database.agent_providers().delete(id)?;
+        if deleted {
+            // 已经没有会话引用它，沙箱目录就是纯垃圾。Codex 的 `codex-home` 里带
+            // sqlite，留着会一直涨。
+            if let Some(name) = safe_component(id) {
+                remove_dir_if_present(&self.sandbox_for(name));
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// 删会话：停进程、删消息（外键级联）、删会话目录。
+    ///
+    /// 顺序不能反：先杀进程再删目录，否则 Windows 上 harness 握着的 sqlite 会让
+    /// 删除失败，而且它可能还在往里写。
+    pub async fn delete_conversation(&self, conversation_id: &str) -> Result<(), AgentError> {
+        let conversation = self
+            .database
+            .agent_conversations()
+            .get(conversation_id)?
+            .ok_or(AgentError::NotFound("agent conversation"))?;
+
+        if let Some(session) = self.sessions.lock().await.remove(conversation_id) {
+            session.process.kill();
+        }
+
+        self.database
+            .agent_conversations()
+            .delete(conversation_id)?;
+
+        // 删不掉不算失败：库记录已经没了，这个目录下次启动会被当成孤儿清掉。
+        if let Some(dir) = self.session_dir_of(&conversation.provider_id, conversation_id) {
+            remove_dir_if_present(&dir);
+        }
+        Ok(())
     }
 
     /// 数据域开关：MCP 子进程每次 `tools/list` / `tools/call` 都会重新读一次。
@@ -671,7 +786,7 @@ impl AgentRuntime {
         // 会话模型留空：探测只验证「能起来、能握手」，不该因为某个会话选了模型
         // 就用那个模型名去探——模型名对 harness 是否启动没有影响。
         // 目录用固定的 `probe`：探测不建会话，不该在库里留下一个会话 id 的目录。
-        let session_dir = self.sandbox_for(&provider.id).join("probe");
+        let session_dir = self.sandbox_for(&provider.id).join(PROBE_DIR_NAME);
         let context = match self.launch_context(provider, None, &session_dir).await {
             Ok(context) => context,
             // 组装阶段就失败：不起进程，直接给出原因。
@@ -728,6 +843,14 @@ impl AgentRuntime {
 
     fn sandbox_for(&self, provider_id: &str) -> PathBuf {
         self.sandbox_root.join(provider_id)
+    }
+
+    /// 会话专属目录。任何一段不合法（`..`、含分隔符）就返回 `None`，
+    /// 调用方据此跳过删除——宁可留一个目录，也不能删到沙箱外面。
+    fn session_dir_of(&self, provider_id: &str, conversation_id: &str) -> Option<PathBuf> {
+        let provider = safe_component(provider_id)?;
+        let conversation = safe_component(conversation_id)?;
+        Some(self.sandbox_for(provider).join(conversation))
     }
 
     /// `session/new` 的 `mcpServers`。stdio 单一路径（规范 §6.1 / D18）。
@@ -1387,6 +1510,52 @@ fn executable_exists(command: &str) -> bool {
     acp::resolve_program(command).is_some()
 }
 
+/// 目录名只接受单层片段。
+///
+/// `provider_id` 是用户可自定义的，`..` 或 `a/b` 拼进 `sandbox_root` 会跳到沙箱
+/// 外面——所有按库里的 id 删目录的入口都必须先过这一关。
+fn safe_component(name: &str) -> Option<&str> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    if name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    Some(name)
+}
+
+/// 删目录，不存在或删不掉都不算错。
+///
+/// 符号链接只删链接本身：删链接的目标从来不是调用方的意图。失败留给下次启动的
+/// 孤儿清理——那里不会撞上「进程还握着 sqlite」这种时序问题。
+fn remove_dir_if_present(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => std::fs::remove_file(path).is_ok(),
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path).is_ok(),
+        _ => false,
+    }
+}
+
+/// 一层子目录。读不到就是空：清理不该因为权限或路径问题中断。
+fn subdirectories(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        // `file_type` 不跟随符号链接：链接不是目录，也就不会进清理名单。
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn file_name_of(path: &Path) -> Option<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1602,5 +1771,139 @@ mod tests {
         let with_prefix = replay_prompt(&[user("上一句")], "现在这句");
         assert!(with_prefix.contains("上一句"));
         assert!(with_prefix.ends_with("[当前消息]\n现在这句"));
+    }
+
+    /// 清理用的临时沙箱：每个用例一个独立目录，失败时也不会互相踩。
+    struct Sandbox {
+        root: PathBuf,
+    }
+
+    impl Sandbox {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("tomatodesk-sandbox-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("agent-sandbox")).unwrap();
+            Self { root }
+        }
+
+        fn sandbox_root(&self) -> PathBuf {
+            self.root.join("agent-sandbox")
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// 清理只关心目录，事件没人收。
+    struct SilentSink;
+
+    impl crate::application::agent::stream::EventSink for SilentSink {
+        fn emit(&self, _batch: &crate::domain::agent::StreamBatch) {}
+    }
+
+    fn runtime_for(sandbox: &Sandbox) -> AgentRuntime {
+        let database = Database::open(sandbox.root.join("tomatodesk.sqlite3")).expect("能建库");
+        let hub = StreamHub::start_in_current_runtime(Arc::new(SilentSink));
+        AgentRuntime::new(database, hub, sandbox.sandbox_root())
+    }
+
+    fn seed_conversation(runtime: &AgentRuntime, provider_id: &str) -> Conversation {
+        runtime
+            .database
+            .agent_providers()
+            .insert_if_absent(&provider(provider_id, true, ProbeStatus::Ok))
+            .unwrap();
+        runtime
+            .database
+            .agent_conversations()
+            .create(NewConversation {
+                provider_id: provider_id.to_owned(),
+                model: "m1".to_owned(),
+                title: "会话".to_owned(),
+            })
+            .unwrap()
+    }
+
+    /// 孤儿清理只认库里的清单：活会话与 `probe` 留着，其余一律收掉。
+    #[tokio::test]
+    async fn prune_keeps_live_dirs_and_drops_orphans() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        let conversation = seed_conversation(&runtime, "codex");
+
+        let root = sandbox.sandbox_root();
+        for dir in [
+            format!("codex/{}", conversation.id),
+            "codex/probe".to_owned(),
+            "codex/orphan".to_owned(),
+            "ghost".to_owned(),
+            // 描述符没了，探测目录也是垃圾：Codex 的 probe 里同样有 sqlite。
+            "ghost/probe".to_owned(),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+
+        let report = runtime.prune_sandbox().expect("能清理");
+        assert_eq!(report.session_dirs, 2, "codex/orphan 与 ghost/probe");
+        assert_eq!(report.provider_dirs, 1, "ghost 清空后整目录收掉");
+        assert!(root.join("codex").join(&conversation.id).is_dir());
+        assert!(root.join("codex/probe").is_dir());
+        assert!(!root.join("codex/orphan").exists());
+        assert!(!root.join("ghost").exists());
+    }
+
+    /// 删会话必须连目录一起收：Codex 的 `codex-home` 里是 sqlite，留着会一直涨。
+    #[tokio::test]
+    async fn delete_conversation_removes_row_and_sandbox_dir() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        let conversation = seed_conversation(&runtime, "codex");
+
+        let dir = sandbox.sandbox_root().join("codex").join(&conversation.id);
+        std::fs::create_dir_all(dir.join("codex-home")).unwrap();
+
+        runtime
+            .delete_conversation(&conversation.id)
+            .await
+            .expect("能删");
+
+        assert!(
+            runtime
+                .database
+                .agent_conversations()
+                .get(&conversation.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_missing_conversation_is_an_error() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        let error = runtime.delete_conversation("nope").await.unwrap_err();
+        assert!(matches!(error, AgentError::NotFound(_)));
+    }
+
+    /// 没有沙箱目录时清理是 no-op：首次启动不该因为「目录还不存在」报错。
+    #[tokio::test]
+    async fn prune_is_a_noop_without_a_sandbox() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        std::fs::remove_dir_all(sandbox.sandbox_root()).unwrap();
+        assert!(runtime.prune_sandbox().expect("能清理").is_empty());
+    }
+
+    /// 目录名来自库，而描述符 id 是用户可自定义的：`..` 必须被挡住。
+    #[test]
+    fn sandbox_names_reject_traversal() {
+        assert_eq!(safe_component(" codex "), Some("codex"));
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "C:", "../etc"] {
+            assert_eq!(safe_component(bad), None, "{bad}");
+        }
     }
 }

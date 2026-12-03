@@ -13,5 +13,5 @@ pub mod stream;
 
 pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource};
 pub use router_config::{RouterConfigService, RouterConfigView, SaveOutcome};
-pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, TurnTimeouts};
+pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, SandboxPrune, TurnTimeouts};
 pub use stream::{EventSink, StreamHub, TauriSink};
