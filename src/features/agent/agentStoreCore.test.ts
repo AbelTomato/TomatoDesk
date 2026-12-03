@@ -61,6 +61,7 @@ function gateway(overrides: Partial<AgentGateway> = {}): AgentGateway {
     messages: async () => [message()],
     send: async () => message(),
     cancel: async () => {},
+    deleteConversation: async () => {},
     probe: async () => [provider("ok")],
     ...overrides,
   };
@@ -202,5 +203,35 @@ describe("agentStore", () => {
   it("hasUsableProvider 只认探测通过的描述符", () => {
     expect(hasUsableProvider([provider("ok")])).toBe(true);
     expect(hasUsableProvider([provider("missing"), provider("failed")])).toBe(false);
+  });
+
+  it("删除当前会话后自动选下一条", async () => {
+    const second: AgentConversationSummary = { ...conversation, id: "c2", title: "第二条" };
+    const listConversations = vi
+      .fn<AgentGateway["listConversations"]>()
+      .mockResolvedValueOnce([conversation, second])
+      .mockResolvedValueOnce([second]);
+    const remove = vi.fn(async () => {});
+    const store = createAgentStore(gateway({ listConversations, deleteConversation: remove }));
+
+    await store.bootstrap();
+    await store.deleteConversation("c1");
+
+    expect(remove).toHaveBeenCalledWith("c1");
+    // 先断开再选：中途不能拿已经删掉的 id 去取消息。
+    expect(store.getSnapshot().activeId).toBe("c2");
+    expect(store.getSnapshot().conversations.map((item) => item.id)).toEqual(["c2"]);
+  });
+
+  it("删除非当前会话不动当前选择", async () => {
+    const second: AgentConversationSummary = { ...conversation, id: "c2", title: "第二条" };
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [conversation, second] }),
+    );
+    await store.selectConversation("c2");
+
+    await store.deleteConversation("c1");
+
+    expect(store.getSnapshot().activeId).toBe("c2");
   });
 });

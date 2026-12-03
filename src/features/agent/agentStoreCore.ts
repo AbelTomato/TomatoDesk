@@ -35,6 +35,7 @@ export interface AgentGateway {
   messages(conversationId: string, limit: number): Promise<AgentMessage[]>;
   send(conversationId: string, text: string): Promise<AgentMessage>;
   cancel(conversationId: string): Promise<void>;
+  deleteConversation(conversationId: string): Promise<void>;
   probe(): Promise<AgentProvider[]>;
 }
 
@@ -76,6 +77,8 @@ export interface AgentStore {
   loadOlder(): Promise<void>;
   send(text: string): Promise<void>;
   cancel(): Promise<void>;
+  /** 删会话：消息与沙箱目录一起收掉，不可撤销。 */
+  deleteConversation(id: string): Promise<void>;
   retry(messageId: string): Promise<void>;
   applyBatch(batch: AgentStreamBatch): void;
 }
@@ -181,12 +184,14 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
     }
   }
 
-  async function refreshConversations(): Promise<void> {
+  async function refreshConversations(): Promise<AgentConversationSummary[]> {
     try {
       const conversations = await gateway.listConversations();
       setState({ conversations });
+      return conversations;
     } catch {
       // 列表刷新失败不影响当前对话，保留旧列表。
+      return state.conversations;
     }
   }
 
@@ -315,6 +320,21 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
           streamingId: null,
           error: error instanceof Error ? error.message : "取消失败",
         });
+      }
+    },
+
+    async deleteConversation(id) {
+      try {
+        await gateway.deleteConversation(id);
+        // 列表以服务端为准：删掉的不是当前会话时，排位也可能变。
+        const conversations = await refreshConversations();
+        if (state.activeId !== id) return;
+        // 先断开再选中：否则会拿一个已经删掉的 id 去 loadMessages。
+        setState({ activeId: null, messages: [], streamingId: null });
+        const next = conversations[0]?.id;
+        if (next) await store.selectConversation(next);
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "删除会话失败" });
       }
     },
 

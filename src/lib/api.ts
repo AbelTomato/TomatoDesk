@@ -1230,6 +1230,11 @@ export function cancelAgentTurn(conversationId: string): Promise<void> {
   return call("cancel_agent_turn", { input: { conversationId } });
 }
 
+/** 删会话：停进程、删消息、删沙箱目录。不可撤销。 */
+export function deleteAgentConversation(conversationId: string): Promise<void> {
+  return call("delete_agent_conversation", { input: { conversationId } });
+}
+
 /** 探测 harness：能起进程并握手成功才算 `ok`。 */
 export function probeAgentProviders(): Promise<AgentProvider[]> {
   return call("probe_agent_providers");

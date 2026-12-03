@@ -7,6 +7,7 @@
 import {
   cancelAgentTurn,
   createAgentConversation,
+  deleteAgentConversation,
   getAgentMessages,
   listAgentConversations,
   probeAgentProviders,
@@ -20,6 +21,7 @@ const gateway: AgentGateway = {
   messages: (conversationId, limit) => getAgentMessages(conversationId, limit),
   send: (conversationId, text) => sendAgentMessage(conversationId, text),
   cancel: (conversationId) => cancelAgentTurn(conversationId),
+  deleteConversation: (conversationId) => deleteAgentConversation(conversationId),
   probe: () => probeAgentProviders(),
 };
 

@@ -10,7 +10,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Trash2 } from "lucide-react";
 
+import { useConfirm } from "../../app/confirm";
 import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, Row, Select } from "../../components/ui";
 import {
@@ -39,6 +41,7 @@ let bootstrapped = false;
 function ChatPage() {
   useAgentStream();
   const state = useAgentState();
+  const confirm = useConfirm();
   const [probing, setProbing] = useState(false);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [startingGateway, setStartingGateway] = useState(false);
@@ -122,6 +125,24 @@ function ChatPage() {
   const createConversation = useCallback(() => {
     void agentStore.createConversation(choice);
   }, [choice]);
+
+  /**
+   * 删除会话。消息与沙箱目录一起收掉，不可撤销，所以先问一句。
+   * 正在生成的会话也能删：后端会先杀进程再删库。
+   */
+  const removeConversation = useCallback(
+    async (id: string, title: string) => {
+      const confirmed = await confirm({
+        title: "删除这个会话？",
+        description: `「${title}」的消息记录会被一起删除，无法恢复。`,
+        confirmLabel: "删除",
+        cancelLabel: "保留",
+        tone: "destructive",
+      });
+      if (confirmed) await agentStore.deleteConversation(id);
+    },
+    [confirm],
+  );
 
   const actions = useMemo(() => {
     const badge = gateway ? describeRouter(gateway) : null;
@@ -226,18 +247,29 @@ function ChatPage() {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {state.conversations.map((conversation) => (
-            <Row
-              key={conversation.id}
-              active={conversation.id === state.activeId}
-              onClick={() => void agentStore.selectConversation(conversation.id)}
-              trailing={
-                <span className="font-mono text-xs text-muted-foreground">
-                  {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
-                </span>
-              }
-            >
-              {conversation.title}
-            </Row>
+            <div key={conversation.id} className="group/item relative">
+              <Row
+                active={conversation.id === state.activeId}
+                onClick={() => void agentStore.selectConversation(conversation.id)}
+                trailing={
+                  // 悬停时让位给删除按钮：时间挪走比压在按钮下面干净。
+                  <span className="font-mono text-xs text-muted-foreground transition-opacity group-hover/item:opacity-0">
+                    {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
+                  </span>
+                }
+              >
+                {conversation.title}
+              </Row>
+              <button
+                type="button"
+                aria-label={`删除会话：${conversation.title}`}
+                title="删除会话"
+                className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none"
+                onClick={() => void removeConversation(conversation.id, conversation.title)}
+              >
+                <Trash2 size={14} strokeWidth={1.75} aria-hidden />
+              </button>
+            </div>
           ))}
           {state.conversations.length === 0 && !state.loading ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">还没有会话。</p>
