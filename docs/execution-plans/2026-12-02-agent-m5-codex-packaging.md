@@ -1,8 +1,8 @@
 # 实施计划：M5 · Codex 接入 + 打包 + 发布 v1.0.0
 
-- 状态：进行中（M5.2 本地半程完成：stage 脚本、`bundle.resources`、两次完整打包实测；CI 半程与 Codex 未开工）
+- 状态：进行中（M5.2 本地半程完成：stage 脚本、`bundle.resources`、两次完整打包实测；Codex driver 已落地待真机验收；CI 半程未开工）
 - 创建日期：2026-12-02
-- 最后更新：2026-12-02 16:31
+- 最后更新：2026-12-03 13:20
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M5 展开）
 - 前置：M4 已完成（TomatoAgent 为默认 harness，探测 `ok`，端到端跑通）；Router 0.2.0 可托管/附着
 - 规范依据：`agent-integration.md` §4.2–§4.4、§11、§12；`agent-acp-contract.md` §9
@@ -43,7 +43,8 @@
 
 ### 不包含
 
-- OpenCode 接入（推迟 v1.1，见 M4 计划的「不包含」）。
+- OpenCode 接入（推迟 v1.1，理由见 D-M5-6）。
+- 已有会话内切换 Agent / 模型（ACP 会话是长进程，切换要重建 session 并重放历史；v1.0.0 只对新建生效）。
 - 代码签名证书采购（只做扫描与记录；若必须签名，单开一个计划）。
 - 自动更新之外的分发渠道（winget / scoop）。
 - 写操作、工具审批 UI、能力票据。
@@ -127,13 +128,22 @@ requires_openai_auth = false
 - onedir 文件数数百：安装与首启变慢，且未签名时误报概率高于单文件。
 - 误报处理顺序：先多引擎扫描定位 → 能靠签名解决就补签名 → 不能则记录并接受，**不改打包方式**（改回单文件会把启动时间推高，且 `_internal/` 是 PyInstaller 的既定形状）。
 
+### D-M5-6 v1.0.0 只发 Codex 与 TomatoAgent，OpenCode 推迟 v1.1
+
+- 理由：Codex 与 TomatoAgent 都经 Desk 托管的 Router 出网，模型池只有一份真源。OpenCode 有两套模型体系——它自带的模型，以及用户用 ccswitch 切到中转站的那套——硬接进来会让「模型下拉」出现两个真源，选错时表现为「有模型但打不通」。
+- 技术依据：Router 的 `/v1/chat/completions` 与 `/v1/responses` 在 `gateway::execute` 前已统一，客户端调哪个入口与 provider 的 `wire_api` 无关，所以两个 harness 共用一份 `/v1/models` 即可，**模型列表不按 Agent 拆分**。
+- 约束（写进发布说明）：`wire_api = chat` / `messages` 的 provider 只发出流式事件，非流式请求必须落在 `wire_api = responses` 的上游（`gateway.rs:138-155`）。Codex 与 TomatoAgent 都是流式，v1.0.0 不受影响。
+- 兼容：`HarnessKind::Opencode` 保留在枚举里（旧库可读），设置页的 harness 选项不列它，播种也不写。
+
 ## 实施步骤
 
 ### M5.1 Codex 接入
 
 1. [ ] **S5 spike**：`npx.cmd -y @zed-industries/codex-acp` 起得来；记录 `initialize` 返回的能力位；`session/new` 带 `mcpServers` 后让 Agent 列工具，判断是否透传；对比 `CODEX_HOME` 指向临时目录与默认目录时是否读同一份配置。结论回写 `agent-integration.md` §4.2 与 §8 的「待验证」两行。
-2. [ ] `drivers/codex.rs`：`config.toml` 投影 + `CODEX_HOME` 目录生成 + 两个 env；`wire_api="responses"`；model 回退顺序与 TomatoAgent 一致。
-3. [ ] 内置 `codex` 描述符（`ensure_builtin_provider` 里加第二条，`enabled=false`），设置页可启用/探测。
+2. [x] `drivers/codex.rs`：`config.toml` 投影 + `CODEX_HOME` 目录生成 + 两个 env；`wire_api="responses"`；model 回退顺序与 TomatoAgent 一致。
+    - 2026-12-03：`plan()` 增加 `session_dir` 入参（探测传 `probe`，会话传会话 id），配置按会话隔离；`session.rs` 在 spawn 前真正落盘 `LaunchContext.files`（此前只生成不写，Codex 会退回读 `~/.codex`）。
+3. [x] 内置 `codex` 描述符（`ensure_builtin_provider` 里加第二条），设置页可启用/探测。
+    - 2026-12-03：`command` 由 `resolve_program("npx")` 解析（Windows 命中 `npx.cmd`），`enabled` 随 npx 是否存在；`args` 留空让 driver 用默认 `-y @zed-industries/codex-acp`。与计划里「`enabled=false`」的差异：下拉里要能看见 Codex，禁用会让它凭空消失；探测失败会在设置页显示原因。
 4. [ ] 会话目录清理：删会话时删 `codex-home/<conversation>`；启动时扫孤儿（超过 7 天且无会话引用）。
 5. [ ] 若 spike 判定不透传 `mcpServers`：`mcp_injection=config` 分支写进 `config.toml`，并加「不要两边都配」的用例（配置注入时 `session/new` 不重复带 `mcpServers`）。
 6. [ ] 切换矩阵手工验收：TomatoAgent / Codex 各跑一轮提问、一次取消、一次关网关。
@@ -154,7 +164,8 @@ requires_openai_auth = false
 
 14. [ ] 首字延迟测量：`initialize` + `session/new` + 首个 `agent_message_chunk` 三段耗时，三个 harness 各 5 次中位；记录到 `docs/development.md`。
 15. [ ] 五类错误文案（规范 §12）：harness 未装 / 网关未启动 / 上游不可达 / 超时 / 已取消。与 M4 的错误码映射合并成一张表，放在 `ProviderBanner` + 消息态里。
-16. [ ] 三种引导态：无 harness、网关未配、上游未配。对话页给出「下一步去哪」的按钮，不在空态里放一段说明书。
+16. [x] 三种引导态：无 harness、网关未配、上游未配。对话页给出「下一步去哪」的按钮，不在空态里放一段说明书。
+    - 2026-12-03：对话页顶栏收敛为「Agent 下拉 + 模型下拉 + 新对话」，网关徽标只在需要动手时出现（未启动 / 需升级 / 需令牌 / 端口被占 / 上游熔断）；版本、端口、模型数、`desktopNeedsConfig` 全部收进设置页。模型下拉在网关离线时回落到 `router.toml` 的模型键。两个选择器都标注「只影响新建会话」（D-A：模型切换只对新建生效，空闲会话改模型留到 v1.1）。
 
 ### M5.4 发布
 
