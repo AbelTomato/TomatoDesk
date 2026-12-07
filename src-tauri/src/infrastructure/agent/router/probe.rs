@@ -17,6 +17,9 @@ use serde_json::Value;
 pub const DEFAULT_PORT: u16 = 8787;
 /// 探测预算。本机回环，500ms 已经足够；超时就当「有进程但不响应」，不拖住启动。
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// 超时后的第二次预算。要盖住「慢拒绝」：本机实测连空端口要 **2.05 秒**才回 RST，
+/// 500ms 预算必然先到期，把「没人监听」误判成「有进程不响应」。
+const SLOW_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,33 +120,68 @@ pub(crate) fn read_models(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 连不上时怎么判：超时 = 端口上有人但不说话；其余（连接被拒等）= 没人监听。
+/// 连不上时怎么判：**被拒绝 = 没人监听**（与耗时无关）；超时才是「有人但不说话」。
 ///
 /// 抽成纯函数是为了能测：`reqwest::Error` 造不出来，而这两种情况的界面动作
 /// 完全不同——「去启动网关」和「去看是谁占了端口」不能混成一句「不可用」。
-pub(crate) fn classify_connect_failure(is_timeout: bool) -> (RouterMode, &'static str) {
-    if is_timeout {
-        (RouterMode::Foreign, "端口有进程但不响应 /healthz")
-    } else {
+pub(crate) fn classify_connect_failure(
+    refused: bool,
+    is_timeout: bool,
+) -> (RouterMode, &'static str) {
+    if refused || !is_timeout {
         (RouterMode::Absent, "没有服务在监听")
+    } else {
+        (RouterMode::Foreign, "端口有进程但不响应 /healthz")
     }
+}
+
+/// 错误链里有没有 `ConnectionRefused`。
+///
+/// reqwest 把 io 错误包了两三层（hyper → connect error → io），只看最外层拿不到
+/// kind。被拒绝是「端口没人监听」的确定信号，比耗时可靠——本机上它要两秒才回来。
+fn refused_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(item) = current {
+        if let Some(io) = item.downcast_ref::<std::io::Error>() {
+            return io.kind() == std::io::ErrorKind::ConnectionRefused;
+        }
+        current = item.source();
+    }
+    false
 }
 
 /// 探测某个端口上的网关。任何网络错误都被收敛成 `RouterStatus`，不往上抛——
 /// 调用方（启动探测、状态页刷新）永远需要一句能显示的话，而不是 `Result`。
+///
+/// **超时不是结论**：本机实测「连没人监听的端口」要 2.05 秒才回 RST（监听中的端口
+/// 只要 2ms），500ms 预算必然先到期。直接按超时判 `Foreign`，就会把「没人监听」说成
+/// 「有进程但不响应」，启动时还会因此退到随机端口——8787 上于是永远起不来网关。
+/// 所以超时后用更长的预算再探一次，按真实结果分类。
 pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
+    let (fast, timed_out) = probe_once(port, token, PROBE_TIMEOUT).await;
+    if !timed_out {
+        return fast;
+    }
+    probe_once(port, token, SLOW_PROBE_TIMEOUT).await.0
+}
+
+/// 一次探测。第二个返回值表示「是否超时」：超时只说明预算内没有结论，不是判定。
+async fn probe_once(port: u16, token: Option<&str>, budget: Duration) -> (RouterStatus, bool) {
     // `no_proxy()` 是必须的：reqwest 默认读 `HTTP_PROXY`，企业代理环境（或本机的
     // 抓包/加速工具）会把发往 127.0.0.1 的请求也丢给代理，结果是「网关明明活着，
     // 探测却超时」。本机回环永远不该走代理。
     let client = match reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
+        .timeout(budget)
         .no_proxy()
         .build()
     {
         Ok(client) => client,
         Err(error) => {
-            return RouterStatus::new(RouterMode::Absent, port)
-                .with_detail(format!("无法创建探测客户端：{error}"));
+            return (
+                RouterStatus::new(RouterMode::Absent, port)
+                    .with_detail(format!("无法创建探测客户端：{error}")),
+                false,
+            );
         }
     };
     let base = format!("http://127.0.0.1:{port}");
@@ -152,26 +190,39 @@ pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
         Ok(response) if response.status().is_success() => match response.json::<Value>().await {
             Ok(body) => body,
             Err(error) => {
-                return RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
-                    "端口 {port} 有服务，但 /healthz 不是合法 JSON：{error}"
-                ));
+                return (
+                    RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
+                        "端口 {port} 有服务，但 /healthz 不是合法 JSON：{error}"
+                    )),
+                    false,
+                );
             }
         },
         Ok(response) => {
-            return RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
-                "端口 {port} 有服务，但 /healthz 返回 {}",
-                response.status()
-            ));
+            return (
+                RouterStatus::new(RouterMode::Foreign, port).with_detail(format!(
+                    "端口 {port} 有服务，但 /healthz 返回 {}",
+                    response.status()
+                )),
+                false,
+            );
         }
         Err(error) => {
-            let (mode, detail) = classify_connect_failure(error.is_timeout());
-            return RouterStatus::new(mode, port).with_detail(format!("端口 {port} {detail}"));
+            let timed_out = error.is_timeout();
+            let (mode, detail) = classify_connect_failure(refused_in_chain(&error), timed_out);
+            return (
+                RouterStatus::new(mode, port).with_detail(format!("端口 {port} {detail}")),
+                timed_out,
+            );
         }
     };
 
     let Some(health) = read_health(&health) else {
-        return RouterStatus::new(RouterMode::Foreign, port)
-            .with_detail(format!("端口 {port} 上的服务不是 Tomato Router"));
+        return (
+            RouterStatus::new(RouterMode::Foreign, port)
+                .with_detail(format!("端口 {port} 上的服务不是 Tomato Router")),
+            false,
+        );
     };
 
     let mut status = RouterStatus::new(RouterMode::Ready, port);
@@ -185,7 +236,7 @@ pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
             "网关版本过老：/healthz 的 features 不含 chat，只有 /v1/responses 可用。请升级 Tomato Router"
                 .into(),
         );
-        return status;
+        return (status, false);
     }
 
     let mut request = client.get(format!("{base}/v1/models"));
@@ -220,7 +271,7 @@ pub async fn probe(port: u16, token: Option<&str>) -> RouterStatus {
         }
     }
 
-    status
+    (status, false)
 }
 
 /// 让运行中的实例重新读配置。
@@ -426,10 +477,45 @@ mod tests {
     /// 「没人监听」与「有人但不说话」必须是两种结论：前者让用户去启动网关，
     /// 后者让用户去查端口被谁占了。合并成一句「不可用」等于让用户自己猜。
     #[test]
-    fn connect_failures_are_classified_by_timeout() {
-        let (mode, _) = classify_connect_failure(false);
+    fn connect_failures_are_classified_by_reason() {
+        let (mode, _) = classify_connect_failure(false, false);
         assert_eq!(mode, RouterMode::Absent);
-        let (mode, _) = classify_connect_failure(true);
+        let (mode, _) = classify_connect_failure(false, true);
         assert_eq!(mode, RouterMode::Foreign);
+    }
+
+    /// 被拒绝就是「没人监听」，跟它多晚才回来无关。
+    ///
+    /// 本机连空端口要 2.05 秒才回 RST，500ms 预算必然先到期；按超时判 `Foreign`
+    /// 会让启动时的网关永远退到随机端口（8787 上起不来），状态页还会说反话。
+    #[test]
+    fn refused_is_absent_even_when_it_arrives_late() {
+        let (mode, detail) = classify_connect_failure(true, false);
+        assert_eq!(mode, RouterMode::Absent);
+        assert!(detail.contains("没有服务"), "{detail}");
+        // 拒绝与超时同时成立（先超时、随后拿到拒绝）也按拒绝算。
+        let (mode, _) = classify_connect_failure(true, true);
+        assert_eq!(mode, RouterMode::Absent);
+    }
+
+    #[test]
+    fn refused_is_found_through_the_wrapper_chain() {
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "connect failed")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let refused = Wrapped(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+        assert!(refused_in_chain(&refused));
+        let timed_out = Wrapped(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert!(!refused_in_chain(&timed_out));
     }
 }
