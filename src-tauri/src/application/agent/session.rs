@@ -721,8 +721,12 @@ impl AgentRuntime {
             Ok(()) => Ok(()),
             Err(_) => {
                 // 对端不配合：关管道、杀进程，终态由 run_turn 收成「已停止」。
+                //
+                // 这里仍然返回 `Ok`：取消的目的（这一轮停下来）已经达到。把「对端
+                // 慢了」当成调用失败，界面会在用户按 Esc 时弹一个错误，而实际上
+                // 那一轮已经停了——用户看到的和发生的事正好相反。
                 session.process.kill();
-                Err(AgentError::Acp(AcpError::Timeout("session/cancel")))
+                Ok(())
             }
         }
     }
