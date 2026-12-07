@@ -150,18 +150,23 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- 
 ./scripts/stage-binaries.ps1
 ```
 
-源路径解析顺序：参数（`-RouterSource` / `-AgentSource`）→ 环境变量（`TOMATODESK_ROUTER_SRC` / `TOMATODESK_AGENT_SRC`）→ 兄弟仓库默认位置（`../TomatoRouter/target/release/tomato-router.exe`、`../TomatoAgent/backend/dist/tomato-agent`）。CI 里用环境变量指向 `vendor/` 下的 checkout。产物缺失时脚本直接失败，并提示先构建哪个仓库。
+源路径解析顺序：参数（`-RouterSource` / `-AgentSource`）→ 环境变量（`TOMATODESK_ROUTER_SRC` / `TOMATODESK_AGENT_SRC`）→ 兄弟仓库默认位置（`../TomatoRouter/target/release/tomato_router.exe`，找不到再试旧的 `tomato-router.exe`；`../TomatoAgent/backend/dist/tomato-agent`）。CI 里用环境变量指向 `vendor/` 下的 checkout。产物缺失时脚本直接失败，并提示先构建哪个仓库。
+
+Router 的 Cargo 包名在 2026-12-02 改成 `tomato_router`，构建产物随之变成 `tomato_router.exe`；安装包内的文件名仍固定为 `tomato-router.exe`（`resolve_binary`、`bundle.resources` 和 Codex 配置都按这个名字找），由 `stage-binaries.ps1` 在暂存时改名。
 
 暂存后会打印两边版本、体积与 Router 的 SHA-256，并写 `src-tauri/binaries/staged.json` 供打包后核对。
 
-构建两个产物本身：
+构建两个产物本身（与 workflow 用同一组命令，本地跑通即等价于 CI 的构建步骤）：
 
 ```powershell
-cd ../TomatoRouter && cargo build --release
+cd ../TomatoRouter && cargo build --release --locked
 cd ../TomatoAgent/backend
-uv sync --locked --group build
-.venv/Scripts/python.exe -m PyInstaller --clean --noconfirm tomato-agent.spec
+uv python install 3.12
+uv sync --locked --group build --python 3.12 --python-preference managed
+uv run --python-preference managed pyinstaller --clean --noconfirm tomato-agent.spec
 ```
+
+Agent 必须用 **64 位** Python 3.12 构建。机器上同时装了 `Python312-32` 时，`uv sync --python 3.12` 可能挑到 32 位解释器，`tiktoken` 就会去编译 `i686-pc-windows-msvc` 目标并因该 target 未安装而失败（报错落在 tiktoken 上，看着像 Rust 环境问题）。`uv python install 3.12` 装一份 managed 64 位并固定 `--python-preference managed` 可以避免。
 
 `resources` 的写法有一个坑：**目录必须用 `"dir/": "目标/"` 才会保留子目录结构**。写成 `"dir/**/*": "目标/"` 会把所有文件拍平到目标目录一层——onedir 的 `_internal/` 会被抹掉，同名文件还会互相覆盖（`cacert.pem`、`py.typed`、`LICENSE` 这类）。拍平后 `tomato-agent.exe version` 仍可能启动，但缺 `_internal` 里的运行时会话一跑工具就崩，且现象不像打包问题。判断方法很简单：打包后看 `tomato-agent/` 下是不是只有 `tomato-agent.exe` 和 `_internal/` 两项。
 
@@ -188,6 +193,19 @@ git push origin v0.1.0
 ```
 
 Release workflow 会再次运行检查，验证标签与应用版本一致，在 Windows runner 上构建 NSIS 安装包，并发布安装程序、SHA-256 校验文件、签名文件和 `latest.json`。Release 正文取自 `docs/releases/<标签>.md`。当前安装包未进行代码签名。
+
+### 跨仓构建（Router 与 TomatoAgent）
+
+安装包里的两个依赖由 workflow 在 runner 上从源码构建，不接受手工上传的产物（手工上传会让 `latest.json` 与实际打包内容脱钩）：
+
+1. `git clone --depth 1 --branch <ref>` 把两仓取到 `vendor/tomato-router` 与 `vendor/tomato-agent`，并把实际 commit 写入 `vendor/dependency-refs.txt` 便于事后复现。
+2. Router 用 `cargo build --release --locked`（产物是 `target/release/tomato_router.exe`，包名用下划线）；Agent 在 `backend/` 下用 `uv python install 3.12`、`uv sync --locked --group build --python 3.12 --python-preference managed` 加 `uv run --python-preference managed pyinstaller --clean --noconfirm tomato-agent.spec`。Agent 必须是 64 位 3.12 的 onedir 产物，缺 `_internal/` 会直接失败。
+3. `TOMATODESK_ROUTER_SRC` / `TOMATODESK_AGENT_SRC` 指向 vendor 产物，`build-installer.ps1` 内部调 `stage-binaries.ps1` 完成暂存。
+4. 打包后用 `staged.json` 交叉校验：两侧版本必须与 vendor 源码里声明的版本一致，Router 的 SHA-256 必须与暂存文件实测一致，Agent 文件数过少视为 onedir 不完整。
+
+ref 固定在工作流顶部的 `TOMATO_ROUTER_REF` / `TOMATO_AGENT_REF`（当前 `tomatodesk-v1.0.0`）。依赖升级流程：先在对应仓库提交、打同名 tag 并推送，再改这两个变量。不要写分支名——分支会让同一个 TomatoDesk 标签在重跑时打进不同的依赖代码。
+
+两仓都是公开仓库，runner 用匿名 HTTPS 克隆即可，不需要额外凭据；若转为私有，需要改用 deploy key 或 PAT 并存成 secret。
 
 ## 自动更新与签名
 
