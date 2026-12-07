@@ -8,31 +8,10 @@ import { Button, cn } from "../../components/ui";
 import { formatRelative } from "../../lib/format";
 import { agentStore } from "./agentStore";
 import type { AgentMessageView } from "./agentStore";
+import { failureLabel } from "./failureLabels";
 import MarkdownStream from "./MarkdownStream";
 import ToolTimeline from "./ToolTimeline";
 import { useAgentMessage } from "./useAgentStore";
-
-/** 失败分类 → 人话。区分「没装」「网关没起」「中途断」，动作不同。 */
-const errorLabels: Record<string, string> = {
-  spawn_failed: "无法启动后端",
-  handshake_failed: "后端握手失败，可能版本不兼容",
-  protocol_error: "后端返回了无法解析的内容",
-  request_rejected: "harness 拒绝了请求（参数不符合契约）",
-  timeout: "后端响应超时",
-  harness_exited: "后端进程中途退出",
-  harness_config_missing: "后端配置缺失",
-  llm_auth_failed: "渠道鉴权失败",
-  llm_unreachable: "渠道请求失败",
-  llm_rate_limited: "渠道限流",
-  mcp_startup_failed: "数据面启动失败",
-  interrupted_by_restart: "上次回复被中断（应用重启）",
-  cancelled: "已停止",
-};
-
-function errorText(message: AgentMessageView): string {
-  if (!message.errorCode) return "生成失败";
-  return errorLabels[message.errorCode] ?? message.errorCode;
-}
 
 function MessageFooter({ message }: { message: AgentMessageView }) {
   if (message.status === "streaming") {
@@ -48,7 +27,12 @@ function MessageFooter({ message }: { message: AgentMessageView }) {
   const retryable = message.status === "failed" || message.status === "interrupted";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>{message.status === "interrupted" ? "已停止" : errorText(message)}</span>
+      <span>
+        {message.status === "interrupted"
+          ? failureLabel("cancelled")
+          : failureLabel(message.errorCode)}
+      </span>
+
       {retryable ? (
         <Button size="sm" variant="ghost" onClick={() => void agentStore.retry(message.id)}>
           重试

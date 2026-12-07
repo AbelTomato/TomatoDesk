@@ -449,6 +449,21 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 
 发送时把 assistant 消息以 `streaming` 落库，正常结束改 `complete`；启动时把残留的 `streaming` 改成 `interrupted` 并标注「上次回复中断」。多一次写，换掉永远转圈的幽灵消息。
 
+### 9.6 失败文案对照表
+
+§9.4 的「五类处境」在这里定死到 code 上：**一个 code 一句话，两句话不重复**，否则分类等于没做。真源是 `src/features/agent/failureLabels.ts`，后端 code 来自 `application/agent/failure.rs`、`infrastructure/agent/acp/error.rs`、`infrastructure/agent/drivers/mod.rs`。
+
+| 处境         | code                                                                                                                          | 文案                                       |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| harness 没装 | `spawn_failed` / `invalid_provider` / `unsupported_harness`                                                                   | 未安装或路径不对 / 配置不可用 / 类型不支持 |
+| 装上了起不来 | `handshake_failed` / `protocol_error` / `harness_exited` / `missing_config` / `harness_config_missing` / `mcp_startup_failed` | 各自的失败面，文案不复用                   |
+| 网关没起     | `gateway_not_ready`                                                                                                           | 网关未就绪：先到设置页启动网关             |
+| 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达 / 鉴权 / 限流，动作不同             |
+| 超时与中断   | `timeout` / `cancelled` / `interrupted_by_restart` / `request_rejected`                                                       | 超时 / 已停止 / 中断 / 契约不符            |
+| 本地问题     | `invalid_request` / `not_found` / `database_error`                                                                            | 入参 / 目标不存在 / 库读写失败             |
+
+`ProviderBanner` 走同一套判断：`missing` 指路「填路径或改用 TomatoAgent」，`failed` 指路「看错误详情」，`unknown` 指路「重新探测」——不让用户对着「启动失败」猜是缺文件还是版本不对。
+
 ## 10. 分层与模块
 
 | 层                              | 新增                                                                                                |
