@@ -112,7 +112,22 @@ pub fn resolve_program(command: &str) -> Option<PathBuf> {
 }
 
 /// 原样命中优先，其次按 Windows 的可执行扩展名补全。
+///
+/// 例外是无扩展名的文件：Node 的 bin 目录里 `npx` 是给 sh 用的脚本，和 `npx.cmd`
+/// 并存。原样返回 `npx` 会让 `CreateProcess` 报 `os error 193`（不是有效的 Win32
+/// 应用程序），所以必须先补 `PATHEXT` 再退回原路径。
 fn with_extension(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if path.extension().is_none() {
+            for extension in ["exe", "cmd", "bat"] {
+                let candidate = path.with_extension(extension);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
     if path.is_file() {
         return Some(path.to_path_buf());
     }
@@ -562,6 +577,29 @@ mod tests {
         // 不写扩展名的裸路径也要命中。
         let bare = dir.join("probe-harness");
         assert_eq!(resolve_program(&bare.to_string_lossy()), Some(script));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 无扩展名的同名文件不能抢先命中。
+    ///
+    /// `D:\Software\Node.js\` 下 `npx`（sh 脚本）与 `npx.cmd` 并存，原样返回前者会让
+    /// harness 启动失败在 `os error 193`，而报错文案指向的是一个「存在」的文件。
+    #[cfg(windows)]
+    #[test]
+    fn resolve_skips_extensionless_files() {
+        let dir =
+            std::env::temp_dir().join(format!("tomatodesk-resolve-sh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let script = dir.join("probe-harness.cmd");
+        std::fs::write(&script, "@echo off\r\n").expect("写脚本");
+        let shell_script = dir.join("probe-harness");
+        std::fs::write(&shell_script, "#!/bin/sh\nexec node \"$0\"\n").expect("写脚本");
+
+        assert_eq!(
+            resolve_program(&shell_script.to_string_lossy()),
+            Some(script)
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

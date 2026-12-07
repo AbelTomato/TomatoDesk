@@ -66,7 +66,8 @@ fn endpoint() -> GatewayEndpoint {
 #[ignore = "需要真实 tomato-agent 产物，见文件头的手工运行命令"]
 async fn real_tomato_agent_handshakes_with_injected_env() {
     let provider = provider();
-    let context = drivers::plan(&provider, None, Some(&endpoint())).expect("能组装启动上下文");
+    let context =
+        drivers::plan(&provider, None, Some(&endpoint()), None).expect("能组装启动上下文");
 
     // 契约 §8 的三个必填必须都在，缺一个产物就退出码 2。
     for name in [
