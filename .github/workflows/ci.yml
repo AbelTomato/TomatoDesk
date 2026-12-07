@@ -48,6 +48,16 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --all -- --check
 
+      # tauri.conf.json lists the staged Router and Agent artifacts under
+      # bundle.resources, and the build script fails when those paths are absent.
+      # The artifacts are gitignored and only produced for a real bundle, so put
+      # empty placeholders in place for the compile-time steps below.
+      - name: Create placeholder bundle resources
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/binaries/tomato-agent" | Out-Null
+          New-Item -ItemType File -Force -Path "src-tauri/binaries/tomato-router.exe" | Out-Null
+
       - name: Test Rust
         working-directory: src-tauri
         run: cargo test --locked
