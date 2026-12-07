@@ -71,6 +71,7 @@ const PROBE_BADGES: Record<AgentProbeStatus, { tone: BadgeTone; text: string }> 
   unknown: { tone: "outline", text: "未探测" },
   ok: { tone: "success", text: "可用" },
   missing: { tone: "warning", text: "命令缺失" },
+  not_installed: { tone: "warning", text: "未下载" },
   failed: { tone: "destructive", text: "握手失败" },
 };
 

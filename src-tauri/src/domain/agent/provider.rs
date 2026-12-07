@@ -168,14 +168,17 @@ const SECRET_NAMES: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
 /// 一眼像密钥的值：长且无空白。长度上限放进判断里，正常路径不会命中。
 const SECRET_VALUE_MIN_CHARS: usize = 256;
 
-/// 探测结果。`Missing` 与 `Failed` 必须区分：前者是「没装」，后者是「装了但起不来」，
-/// 两者给用户的动作完全不同。
+/// 探测结果。三种「不可用」必须分开：`Missing` 是命令找不到、`NotInstalled` 是包还没
+/// 下载、`Failed` 是装了但起不来——给用户的动作完全不同（填路径 / 联网准备 / 查配置）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeStatus {
     Unknown,
     Ok,
+    /// 命令本身找不到：路径写错，或者机器上没装。
     Missing,
+    /// 命令在，但它要拉的东西还没下载（npx 首次运行）：联网准备一次即可。
+    NotInstalled,
     Failed,
 }
 
@@ -185,6 +188,7 @@ impl ProbeStatus {
             Self::Unknown => "unknown",
             Self::Ok => "ok",
             Self::Missing => "missing",
+            Self::NotInstalled => "not_installed",
             Self::Failed => "failed",
         }
     }
@@ -198,6 +202,7 @@ impl FromStr for ProbeStatus {
             "unknown" => Ok(Self::Unknown),
             "ok" => Ok(Self::Ok),
             "missing" => Ok(Self::Missing),
+            "not_installed" => Ok(Self::NotInstalled),
             "failed" => Ok(Self::Failed),
             _ => Err(format!("unknown probe status: {value}")),
         }

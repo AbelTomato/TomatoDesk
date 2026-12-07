@@ -499,4 +499,24 @@ mod tests {
         assert_eq!(provider.probe_status, ProbeStatus::Missing);
         assert_eq!(provider.last_error.as_deref(), Some("未找到可执行文件"));
     }
+
+    /// `not_installed` 是新加的一档：0015 之前 probe_status 的 CHECK 里没有它，
+    /// 落库会被约束拒掉，探测结果看起来「写成功、读出来还是旧的」。
+    #[test]
+    fn not_installed_round_trips_through_the_check_constraint() {
+        let database = Database::in_memory().expect("db");
+        seed_conversation(&database);
+        database
+            .agent_providers()
+            .set_probe("fake", ProbeStatus::NotInstalled, Some("还没下载"))
+            .expect("probe");
+
+        let provider = database
+            .agent_providers()
+            .get("fake")
+            .expect("get")
+            .expect("exists");
+        assert_eq!(provider.probe_status, ProbeStatus::NotInstalled);
+        assert_eq!(provider.last_error.as_deref(), Some("还没下载"));
+    }
 }

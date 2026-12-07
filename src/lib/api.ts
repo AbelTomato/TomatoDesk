@@ -1072,7 +1072,7 @@ export type AgentMessageRole = "user" | "assistant";
 /** `streaming` 只出现在生成过程中；重启后残留的会被后端改成 `interrupted`。 */
 export type AgentMessageStatus = "streaming" | "complete" | "interrupted" | "failed";
 export type AgentMessagePartKind = "text" | "reasoning" | "tool_call" | "tool_result" | "notice";
-export type AgentProbeStatus = "unknown" | "ok" | "missing" | "failed";
+export type AgentProbeStatus = "unknown" | "ok" | "missing" | "not_installed" | "failed";
 
 export interface AgentMessagePart {
   id: string;

@@ -108,6 +108,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../../migrations/0014_agent_provider_launch.sql"),
         message: None,
     },
+    Migration {
+        version: 15,
+        name: "probe_not_installed",
+        sql: include_str!("../../../migrations/0015_probe_not_installed.sql"),
+        message: None,
+    },
 ];
 
 /// 本次启动执行了迁移时留下的痕迹，供前端提示。

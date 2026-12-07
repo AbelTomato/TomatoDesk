@@ -100,7 +100,7 @@ fn migrations_are_idempotent_and_captures_support_crud() {
             )
         })
         .unwrap();
-    assert_eq!(migration_count, 14);
+    assert_eq!(migration_count, 15);
     let captures = db.captures();
     let created = captures
         .create(capture("First title", "first body"))
@@ -1888,7 +1888,7 @@ fn opening_a_v5_database_applies_the_task_and_inbox_migrations() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(14),
+        Some(15),
         "opening a v5 database lands on the latest version"
     );
     assert_eq!(database.tasks().counts().unwrap().all, 0);
@@ -2009,7 +2009,7 @@ fn opening_a_v12_database_adds_app_settings() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(14),
+        Some(15),
         "opening a v12 database lands on the latest version"
     );
     // 新表空着就是默认全开，不需要预置一行。
@@ -2826,7 +2826,7 @@ fn opening_a_v13_database_adds_provider_launch_columns() {
     let database = Database::open(&database_path).unwrap();
     assert_eq!(
         database.migrated_to(),
-        Some(14),
+        Some(15),
         "opening a v13 database lands on the latest version"
     );
     let provider = database

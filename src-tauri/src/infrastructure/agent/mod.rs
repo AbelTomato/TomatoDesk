@@ -4,4 +4,5 @@ pub mod acp;
 pub mod drivers;
 pub mod endpoint;
 pub mod mcp;
+pub mod provision;
 pub mod router;

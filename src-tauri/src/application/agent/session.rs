@@ -30,6 +30,7 @@ use crate::{
                 SessionUpdateParams,
             },
             drivers::{self, DriverError, LaunchContext},
+            provision,
         },
         db::{Database, DbError},
     },
@@ -805,6 +806,13 @@ impl AgentRuntime {
                 Some(format!("未找到可执行文件：{}", context.command)),
             );
         }
+        // 「装」与「起」是两件事：npx 首次会把适配器（约 170MB）下载进缓存，
+        // 这期间没有任何输出，10 秒预算只会在超时后报「没回话」——把「还没下载」
+        // 说成「起不来」，用户会去查配置和版本，方向完全错。下载判定只看缓存目录，
+        // 毫秒级，且不 spawn：探一次就杀进程，下载永远走不完。
+        if let Some(pending) = provision::pending_install(&context.command, &context.args) {
+            return (ProbeStatus::NotInstalled, Some(pending.message()));
+        }
         match acp::spawn(&context.command, &context.args, &context.cwd, &context.env).await {
             Ok(spawned) => {
                 let client = spawned.process.client();
@@ -916,17 +924,25 @@ impl AgentRuntime {
         let info = match acp::initialize(&client, self.client_version).await {
             Ok(info) => info,
             Err(error) => {
-                let failure = super::failure::classify(&error, &spawned.process.stderr_tail());
+                // 首次下载期间对端一个字都不吐，initialize 必然超时。这时按 stderr
+                // 归类只会得到「没在预算内回话」，把用户送去查版本；真相是包还没下完。
+                // 先看缓存目录，再决定这句话怎么说。
+                let pending = provision::pending_install(&context.command, &context.args);
+                let (status, code, message) = match pending {
+                    Some(pending) => (
+                        ProbeStatus::NotInstalled,
+                        "harness_not_installed",
+                        pending.message(),
+                    ),
+                    None => {
+                        let failure =
+                            super::failure::classify(&error, &spawned.process.stderr_tail());
+                        (ProbeStatus::Failed, failure.code, failure.message)
+                    }
+                };
                 spawned.process.kill();
-                self.record_probe_message(
-                    &provider.id,
-                    ProbeStatus::Failed,
-                    Some(&failure.message),
-                );
-                return Err(AgentError::Launch {
-                    code: failure.code,
-                    message: failure.message,
-                });
+                self.record_probe_message(&provider.id, status, Some(&message));
+                return Err(AgentError::Launch { code, message });
             }
         };
         // 快照走「能力位优先」：harness 声明了 sessionCapabilities.systemPrompt 就随
