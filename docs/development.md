@@ -207,6 +207,21 @@ ref 固定在工作流顶部的 `TOMATO_ROUTER_REF` / `TOMATO_AGENT_REF`（当�
 
 两仓都是公开仓库，runner 用匿名 HTTPS 克隆即可，不需要额外凭据；若转为私有，需要改用 deploy key 或 PAT 并存成 secret。
 
+### 演练 Release workflow（dry run）
+
+打 tag 之前先手动跑一次，不要拿正式发布当作第一次执行：
+
+```powershell
+gh workflow run release.yml --ref <分支或提交> -f dry_run=true
+gh run watch                       # 或到 Actions 页面看
+```
+
+dry run 跑完整的构建与全部校验（含 `Verify release files` 与 `Verify staged dependencies`），只跳过「Verify tag matches application version」和「Publish GitHub Release」；产物留在 runner 上，不影响 Releases。`dry_run` 默认就是 `true`，tag 触发的运行则完全忽略这个输入，不会被误关成空跑。
+
+一次全绿的标志：`checks` 与 `Build and publish Windows release` 两个 job 都通过，`Verify staged dependencies` 打印两仓版本、Agent 文件数与体积，最后一屏 `Report dry run` 列出所用的 `TomatoRouter` / `TomatoAgent` commit。
+
+`checks` job 会在编译前放两个空占位（`src-tauri/binaries/tomato-router.exe` 与 `tomato-agent/`），因为 `tauri.conf.json` 的 `bundle.resources` 要求这两个路径存在，而它们被 `.gitignore` 排除。因此某台机器上 `resolve_binary` 找到的可能是 0 字节占位——判定已改为「非空文件才算可用」，依赖 Router 的测试会跳过而不是报 `os error 193`。
+
 ## 自动更新与签名
 
 应用按后台常驻进程定位：启动 60 秒后检查一次更新，此后每 4 小时检查一次，节奏由 Rust 侧（`src-tauri/src/application/updater.rs`）发出 `update-check-due` 事件驱动，不依赖 WebView 定时器，主窗口隐藏时也会照常触发。发现新版本后：主窗口可见时显示右下角非阻塞卡片，隐藏时改发 Windows 系统通知，同时留一个右下角小胶囊；同一版本只提醒一次。下载与重启安装仍由用户确认，安装程序以 NSIS `passive` 模式运行，结束后自动重新启动应用。托盘菜单「检查更新」始终可用，是通知失败时的兜底。
