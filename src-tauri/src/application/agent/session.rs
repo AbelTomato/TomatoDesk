@@ -1212,7 +1212,7 @@ impl AgentRuntime {
 
         // 新进程的第一条 prompt 带上历史。只在真正发出去之前消费这个标记：
         // 握手失败时进程会重建，下一次发送还能拿到重放。
-        let mut prompt_text = if session.replay_pending.swap(false, Ordering::SeqCst) {
+        let prompt_text = if session.replay_pending.swap(false, Ordering::SeqCst) {
             replay_prompt(&history, &text)
         } else {
             text
@@ -1220,11 +1220,9 @@ impl AgentRuntime {
 
         // harness 不支持 `session/new.systemPrompt` 时，快照走首条 prompt。
         // 顺序是「快照 → 历史 → 当前问题」：先给背景，再给对话，最后给这一问。
-        if session.snapshot_pending.swap(false, Ordering::SeqCst)
-            && let Some(snapshot) = self.snapshot_text()
-        {
-            prompt_text = format!("{snapshot}\n\n{prompt_text}");
-        }
+        let prompt_text = prefix_pending_snapshot(prompt_text, &session.snapshot_pending, || {
+            self.snapshot_text()
+        });
 
         let mut progress = session.progress.subscribe();
         let prompt = acp::prompt(&session.client, &session.session_id, prompt_text);
@@ -1337,6 +1335,24 @@ fn replay_prompt(history: &[Message], current: &str) -> String {
     match replay_prefix(history) {
         Some(prefix) => format!("{prefix}\n\n[当前消息]\n{current}"),
         None => current.to_owned(),
+    }
+}
+
+/// 首条 prompt 前置工作站快照，之后不再带。
+///
+/// 标记**先消费再取快照**：取快照要查库，而「已经带过一次」是确定的，重复查库没有意义。
+/// 快照组装失败（`None`）也算消费过——每轮重试一次组装只会让每轮都慢一点。
+fn prefix_pending_snapshot(
+    prompt: String,
+    pending: &AtomicBool,
+    snapshot: impl FnOnce() -> Option<String>,
+) -> String {
+    if !pending.swap(false, Ordering::SeqCst) {
+        return prompt;
+    }
+    match snapshot() {
+        Some(snapshot) => format!("{snapshot}\n\n{prompt}"),
+        None => prompt,
     }
 }
 
@@ -1703,6 +1719,32 @@ mod tests {
         let user_at = prefix.find("用户：我最近收了什么").expect("用户那句");
         let assistant_at = prefix.find("助手：三条随记").expect("助手那句");
         assert!(user_at < assistant_at, "{prefix}");
+    }
+
+    /// 快照只随首条 prompt 走：第二轮再带一次，等于把工作站数据重复塞进上下文。
+    #[test]
+    fn snapshot_goes_out_only_with_the_first_prompt() {
+        let pending = AtomicBool::new(true);
+        let first = prefix_pending_snapshot("第一问".to_owned(), &pending, || {
+            Some("【工作站快照】".to_owned())
+        });
+        assert!(first.starts_with("【工作站快照】"), "{first}");
+        assert!(first.ends_with("第一问"), "{first}");
+        assert!(!pending.load(Ordering::SeqCst));
+
+        let second = prefix_pending_snapshot("第二问".to_owned(), &pending, || {
+            panic!("标记已消费，不该再取快照")
+        });
+        assert_eq!(second, "第二问");
+    }
+
+    /// 快照组装失败也算消费过：每轮重试组装只会让每轮都多查一次库。
+    #[test]
+    fn missing_snapshot_still_consumes_the_flag() {
+        let pending = AtomicBool::new(true);
+        let prompt = prefix_pending_snapshot("第一问".to_owned(), &pending, || None);
+        assert_eq!(prompt, "第一问");
+        assert!(!pending.load(Ordering::SeqCst));
     }
 
     /// 失败的助手消息没有可信内容；空正文（工具调用型回答）也不该占位。
