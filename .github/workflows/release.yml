@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify without checking the tag or publishing a release"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,6 +21,10 @@ permissions:
 env:
   TOMATO_ROUTER_REF: tomatodesk-v1.0.0
   TOMATO_AGENT_REF: tomatodesk-v1.0.0
+  # A manual run rehearses the whole pipeline: the same build and checks, minus
+  # the tag assertion (there is no tag) and the publish step. Tag runs are never
+  # dry runs, so a misplaced input cannot turn a release into a no-op.
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
 
 jobs:
   checks:
@@ -63,6 +73,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "NSIS verification failed." }
 
       - name: Verify tag matches application version
+        if: env.DRY_RUN != 'true'
         shell: pwsh
         run: |
           $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -238,6 +249,7 @@ jobs:
           }
 
       - name: Publish GitHub Release
+        if: env.DRY_RUN != 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           name: TomatoDesk ${{ github.ref_name }}
@@ -249,3 +261,11 @@ jobs:
           fail_on_unmatched_files: true
           files: artifacts/installers/*/*/*
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Report dry run
+        if: env.DRY_RUN == 'true'
+        shell: pwsh
+        run: |
+          Write-Host "Dry run passed: every build and verification step ran, nothing was published."
+          Write-Host "Dependencies used:"
+          Get-Content vendor/dependency-refs.txt | ForEach-Object { Write-Host "  $_" }
