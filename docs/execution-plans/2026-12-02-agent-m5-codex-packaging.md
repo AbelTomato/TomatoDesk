@@ -6,6 +6,7 @@
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M5 展开）
 - 前置：M4 已完成（TomatoAgent 为默认 harness，探测 `ok`，端到端跑通）；Router 0.2.0 可托管/附着
 - 规范依据：`agent-integration.md` §4.2–§4.4、§11、§12；`agent-acp-contract.md` §9
+- 收口执行清单：`docs/execution-plans/2026-12-05-v1.0.0-release-runbook.md`（本计划剩余条目按 T1–T14 排序执行）
 
 ## 目标
 
