@@ -26,6 +26,10 @@
 //! 一次性吐分片，首字与 `end_turn` 几乎同时到，「等出字再按 Esc」测到的是
 //! 「取消一个已经结束的轮次」。
 
+// 用到的 `StreamHub::start_in_current_runtime` 只在 `fixtures` 下编译，整个文件
+// 跟着 feature 门控：不带 feature 时编成空 crate，`cargo test` 与 clippy 仍然能过。
+#![cfg(feature = "fixtures")]
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

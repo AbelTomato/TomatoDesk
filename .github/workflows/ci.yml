@@ -62,6 +62,13 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # Feature-gated integration tests compile to nothing without the feature, so
+      # a plain `cargo test` would not catch a broken one. Build them without
+      # running: the runtime cases need a real harness and stay manual.
+      - name: Compile fixture-gated tests
+        working-directory: src-tauri
+        run: cargo test --locked --features fixtures --no-run
+
       - name: Check Rust
         working-directory: src-tauri
         run: cargo check --locked

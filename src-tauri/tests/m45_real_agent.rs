@@ -24,6 +24,10 @@
 //! `std::env::current_exe()`，在测试进程里那是测试二进制而不是 `tomatodesk.exe`。
 //! 数据面工具链路由 `tests/agent_stream.rs` 与手工验收覆盖。
 
+// 用到的 `StreamHub::start_in_current_runtime` 只在 `fixtures` 下编译，整个文件
+// 跟着 feature 门控：不带 feature 时编成空 crate，`cargo test` 与 clippy 仍然能过。
+#![cfg(feature = "fixtures")]
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
