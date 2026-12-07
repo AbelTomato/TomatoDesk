@@ -377,6 +377,8 @@ fn handle_frame(
 /// 边界写在这里，免得以后被当成「偷偷放宽了权限」：
 /// - 只批 `workstation_overview` / `search_workstation`（本仓库 MCP server 的全部工具），
 ///   以及 ACP 标为 `kind: "read"` 的调用。沙箱是空目录，读不到用户文件。
+/// - 工具名从标题或正文里认（两种 harness 形状不同，见 `named_tool`），
+///   但只认冻结清单里的名字：名字对不上就是拒绝。
 /// - 写类（`edit` / `delete` / `move` / `execute`）永远拒绝，不因为名字像就放行。
 /// - 只给 `allow_once`：允许一次比允许一辈子安全，下次调用 harness 还会再问。
 /// - 其余方法回 JSON-RPC `-32601`，让 harness 知道这条路走不通，而不是傻等。
@@ -440,16 +442,61 @@ fn option_kind(option: &Value) -> Option<&str> {
 }
 
 /// 只读判据。`kind` 是 ACP 的分类（`read` / `edit` / `execute` / `fetch` …），
-/// 但 MCP 工具调用常被标成 `other`，所以还要看标题里的工具名。
+/// 但 MCP 工具调用常被标成 `other`，所以还要从标题或正文里认出工具名。
 fn is_read_only(tool_call: &Value) -> bool {
+    if tool_call.get("kind").and_then(Value::as_str) == Some("read") {
+        return true;
+    }
+    named_tool(tool_call).is_some_and(|tool| READ_ONLY_TOOLS.contains(tool))
+}
+
+/// 从审批请求里取出「要跑的是哪个工具」。
+///
+/// 两种形状都得认：
+/// - TomatoAgent：`title` 直接就是工具名（`search_workstation`）。
+/// - Codex：`title` 固定是 `Approve MCP tool call`，工具名只出现在正文
+///   `Allow the tomatodesk MCP server to run tool "get_recent_activity"?` 里。
+///   只认标题的话，Codex 的每一次 MCP 调用都会被回 `cancelled`——表现为
+///   「Agent 说我要去查，然后 90 秒什么都不出来」。
+fn named_tool(tool_call: &Value) -> Option<&str> {
     let title = tool_call
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if READ_ONLY_TOOLS.iter().any(|tool| title.contains(*tool)) {
-        return true;
+    if let Some(tool) = READ_ONLY_TOOLS
+        .iter()
+        .copied()
+        .find(|tool| mentions(title, tool))
+    {
+        return Some(tool);
     }
-    tool_call.get("kind").and_then(Value::as_str) == Some("read")
+    let message = tool_call.pointer("/rawInput/request/message")?.as_str()?;
+    let (_, rest) = message.split_once("run tool \"")?;
+    let (name, _) = rest.split_once('"')?;
+    Some(name)
+}
+
+/// 工具名必须作为独立词出现：`search_workstation_v2` 不能因为前缀相同就放行。
+fn mentions(haystack: &str, tool: &str) -> bool {
+    let mut from = 0;
+    while let Some(offset) = haystack[from..].find(tool) {
+        let begin = from + offset;
+        let end = begin + tool.len();
+        let clean_before = haystack[..begin]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_word(c));
+        let clean_after = haystack[end..].chars().next().is_none_or(|c| !is_word(c));
+        if clean_before && clean_after {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 #[cfg(test)]
@@ -493,6 +540,65 @@ mod tests {
         assert_eq!(outcome["outcome"], "selected");
         // 只给一次性授权：允许一辈子比允许一次危险得多。
         assert_eq!(outcome["optionId"], "yes");
+    }
+
+    /// Codex 的 MCP 审批：标题固定是 `Approve MCP tool call`，工具名只在正文里。
+    ///
+    /// 只认标题的话这里会回 `cancelled`——Codex 的每一次数据面调用都失败，
+    /// 界面上表现为「Agent 说要去查，然后一直转到超时」。
+    #[test]
+    fn approves_codex_mcp_tool_calls() {
+        let params = permission(
+            json!({
+                "toolCallId": "c5",
+                "status": "pending",
+                "title": "Approve MCP tool call",
+                "kind": "other",
+                "rawInput": {
+                    "server_name": "tomatodesk",
+                    "request": {
+                        "mode": "form",
+                        "message": "Allow the tomatodesk MCP server to run tool \"get_recent_activity\"?"
+                    }
+                }
+            }),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(13), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        let outcome = outcome(&reply);
+        assert_eq!(outcome["outcome"], "selected");
+        assert_eq!(outcome["optionId"], "yes");
+    }
+
+    /// 正文里点名的工具不在冻结清单里，照样拒绝。
+    #[test]
+    fn rejects_codex_calls_for_unknown_tools() {
+        let params = permission(
+            json!({
+                "toolCallId": "c6",
+                "title": "Approve MCP tool call",
+                "kind": "other",
+                "rawInput": {
+                    "request": {
+                        "message": "Allow the tomatodesk MCP server to run tool \"delete_everything\"?"
+                    }
+                }
+            }),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(14), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        assert_eq!(outcome(&reply)["outcome"], "cancelled");
+    }
+
+    /// 工具名必须是独立词：`search_workstation_v2` 不能靠前缀混过去。
+    #[test]
+    fn tool_names_must_match_whole_words() {
+        let params = permission(
+            json!({"toolCallId": "c7", "title": "search_workstation_v2", "kind": "other"}),
+            allow_options(),
+        );
+        let reply = reply_to_agent_request(json!(15), METHOD_SESSION_REQUEST_PERMISSION, &params);
+        assert_eq!(outcome(&reply)["outcome"], "cancelled");
     }
 
     /// 写类调用永远拒绝，哪怕标题里带了工具名。
