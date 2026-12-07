@@ -87,6 +87,28 @@ export function describeProviders(report: AgentGatewayReport): ProviderBadge | n
 }
 
 /**
+ * 状态枚举 → 中文短标签。
+ *
+ * 设置页只显示徽章、不显示动作，所以单独给一份；对话页需要的是完整判断
+ * （含 `action`），走 `describeRouter`。两处共用同一套措辞，避免同一种状态
+ * 在一个页面叫「网关未启动」、在另一个页面露成 `ABSENT`。
+ */
+export function routerModeLabel(mode: AgentGatewayReport["status"]["mode"]): string {
+  switch (mode) {
+    case "ready":
+      return "就绪";
+    case "absent":
+      return "网关未启动";
+    case "too_old":
+      return "网关需升级";
+    case "token_required":
+      return "网关需令牌";
+    case "foreign":
+      return "端口被占用";
+  }
+}
+
+/**
  * 从 `router.toml` 收集模型名，作为网关离线时的兜底。
  *
  * 与 Router 的 `/v1/models` 同一套来源：显式路由的 `model` 加上每个 provider

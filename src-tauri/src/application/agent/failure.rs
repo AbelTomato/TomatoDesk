@@ -162,7 +162,8 @@ fn from_harness_code(code: &str) -> Option<Failure> {
             _ => Failure {
                 code: "llm_unreachable",
                 message: format!(
-                    "渠道请求失败：上游返回 HTTP {status}（网关 {code}），检查设置里的上游地址是否可用"
+                    "渠道请求失败：上游返回 HTTP {status}（网关 {code}），\
+                     检查设置里的上游地址与密钥——部分中转把鉴权失败包成 5xx"
                 ),
             },
         });

@@ -16,6 +16,7 @@ import {
   type RouterServerConfig,
   type RouterWireApi,
 } from "../../lib/api";
+import { routerModeLabel } from "../agent/routerStatus";
 import { Field } from "./Field";
 
 /**
@@ -442,11 +443,7 @@ function AgentSection() {
 
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge tone={gateway?.status.mode === "ready" ? "success" : "outline"}>
-          {gateway
-            ? gateway.status.mode === "ready"
-              ? `就绪 · ${gateway.status.port}`
-              : gateway.status.mode
-            : "未探测"}
+          {gateway ? `${routerModeLabel(gateway.status.mode)} · ${gateway.status.port}` : "未探测"}
         </Badge>
         {gateway ? (
           <span className="min-w-0 break-all">

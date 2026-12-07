@@ -30,7 +30,7 @@ const failureLabels: Record<string, string> = {
   // 网关
   gateway_not_ready: "网关未就绪：先到设置页启动网关",
   // 上游
-  llm_unreachable: "渠道请求失败：上游不可达",
+  llm_unreachable: "渠道请求失败：上游不可达或密钥被拒",
   llm_auth_failed: "渠道鉴权失败：检查密钥与额度",
   llm_rate_limited: "渠道限流：稍后重试",
   // 时间与中断

@@ -458,7 +458,7 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | harness 没装 | `spawn_failed` / `invalid_provider` / `unsupported_harness`                                                                   | 未安装或路径不对 / 配置不可用 / 类型不支持 |
 | 装上了起不来 | `handshake_failed` / `protocol_error` / `harness_exited` / `missing_config` / `harness_config_missing` / `mcp_startup_failed` | 各自的失败面，文案不复用                   |
 | 网关没起     | `gateway_not_ready`                                                                                                           | 网关未就绪：先到设置页启动网关             |
-| 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达 / 鉴权 / 限流，动作不同             |
+| 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达或密钥被拒 / 鉴权 / 限流，动作不同   |
 | 超时与中断   | `timeout` / `cancelled` / `interrupted_by_restart` / `request_rejected`                                                       | 超时 / 已停止 / 中断 / 契约不符            |
 | 本地问题     | `invalid_request` / `not_found` / `database_error`                                                                            | 入参 / 目标不存在 / 库读写失败             |
 

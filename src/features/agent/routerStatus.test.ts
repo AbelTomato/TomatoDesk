@@ -6,7 +6,12 @@ import type {
   AgentRouterStatus,
   RouterConfig,
 } from "../../lib/api";
-import { describeProviders, describeRouter, modelsFromConfig } from "./routerStatus";
+import {
+  describeProviders,
+  describeRouter,
+  modelsFromConfig,
+  routerModeLabel,
+} from "./routerStatus";
 
 function status(overrides: Partial<AgentRouterStatus> = {}): AgentRouterStatus {
   return {
@@ -103,6 +108,15 @@ describe("describeRouter", () => {
     const badge = describeRouter(report({ status: status({ mode: "foreign" }) }));
     expect(badge?.label).toBe("端口被占用");
     expect(badge?.tone).toBe("destructive");
+  });
+});
+
+describe("routerModeLabel", () => {
+  it("五种状态都有中文标签，设置页不露英文枚举", () => {
+    const modes = ["ready", "absent", "too_old", "token_required", "foreign"] as const;
+    const labels = modes.map((mode) => routerModeLabel(mode));
+    expect(labels).toEqual(["就绪", "网关未启动", "网关需升级", "网关需令牌", "端口被占用"]);
+    expect(labels.every((label) => /[\u4e00-\u9fa5]/.test(label))).toBe(true);
   });
 });
 
