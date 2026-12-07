@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# The installer bundles a Router binary and a PyInstaller build of TomatoAgent.
+# Both are built from source at release time, pinned to a tag in each repository
+# so re-running the same TomatoDesk tag always produces the same dependencies.
+# Bumping a dependency means tagging that repository and updating the ref here.
+env:
+  TOMATO_ROUTER_REF: tomatodesk-v1.0.0
+  TOMATO_AGENT_REF: tomatodesk-v1.0.0
+
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
@@ -66,12 +74,77 @@ jobs:
             throw "Tag $env:GITHUB_REF_NAME does not match application version v$tauriVersion."
           }
 
+      - name: Check out Router and Agent sources
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path vendor | Out-Null
+          $dependencies = @(
+            @{ Repo = "TomatoRouter"; Directory = "tomato-router"; Ref = $env:TOMATO_ROUTER_REF },
+            @{ Repo = "TomatoAgent"; Directory = "tomato-agent"; Ref = $env:TOMATO_AGENT_REF }
+          )
+          $refs = foreach ($dependency in $dependencies) {
+            $destination = Join-Path "vendor" $dependency.Directory
+            $url = "https://github.com/AbelTomato/$($dependency.Repo).git"
+            git clone --depth 1 --branch $dependency.Ref $url $destination
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to check out $($dependency.Repo) at $($dependency.Ref). Tag the repository at the shipping commit and update the ref in this workflow."
+            }
+            $commit = (git -C $destination rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to read the checked out commit of $($dependency.Repo)."
+            }
+            "$($dependency.Repo) $($dependency.Ref) $commit"
+          }
+          $refs | Set-Content -Path "vendor/dependency-refs.txt" -Encoding utf8
+          $refs | Write-Host
+
+      - name: Build Router
+        shell: pwsh
+        working-directory: vendor/tomato-router
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "Router build failed." }
+          # The Cargo package is tomato_router, so the binary carries the
+          # underscore. stage-binaries.ps1 renames it to tomato-router.exe on the
+          # way into the installer.
+          if (-not (Test-Path "target/release/tomato_router.exe")) {
+            throw "Router build did not produce target/release/tomato_router.exe."
+          }
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Pin both version and architecture: without the arch, a runner that
+          # also exposes a 32-bit interpreter lets tiktoken pick an i686 Rust
+          # target that is not installed, and the dependency build fails.
+          python-version: "3.12"
+          python-arch: x86_64
+
+      - name: Build Agent bundle
+        shell: pwsh
+        working-directory: vendor/tomato-agent/backend
+        run: |
+          uv python install 3.12
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.12 installation failed." }
+          uv sync --locked --group build --python 3.12 --python-preference managed
+          if ($LASTEXITCODE -ne 0) { throw "Agent dependency sync failed." }
+          uv run --python-preference managed pyinstaller --clean --noconfirm tomato-agent.spec
+          if ($LASTEXITCODE -ne 0) { throw "Agent bundle build failed." }
+          if (-not (Test-Path "dist/tomato-agent/tomato-agent.exe")) {
+            throw "Agent build did not produce dist/tomato-agent/tomato-agent.exe."
+          }
+          if (-not (Test-Path "dist/tomato-agent/_internal")) {
+            throw "Agent bundle is missing _internal; the onedir layout was flattened."
+          }
+
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Build installer and manifest
         shell: pwsh
         env:
+          TOMATODESK_ROUTER_SRC: ${{ github.workspace }}/vendor/tomato-router/target/release/tomato_router.exe
+          TOMATODESK_AGENT_SRC: ${{ github.workspace }}/vendor/tomato-agent/backend/dist/tomato-agent
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/build-installer.ps1
@@ -110,6 +183,42 @@ jobs:
           if ($platform.url -notlike "*$($installer.Name)") { throw "latest.json url does not point at the installer." }
           $installerSignature = (Get-Content $installerSignaturePath -Raw).Trim()
           if ($platform.signature -ne $installerSignature) { throw "latest.json signature does not match the generated signature file." }
+
+      - name: Verify staged dependencies
+        shell: pwsh
+        run: |
+          $stagedPath = "src-tauri/binaries/staged.json"
+          if (-not (Test-Path $stagedPath)) { throw "Staged dependency manifest was not written." }
+          $staged = Get-Content $stagedPath -Raw | ConvertFrom-Json
+
+          # Cross-check what stage-binaries copied against what the vendored
+          # sources declare: a stale vendor/ checkout or a wrong env path would
+          # otherwise ship an old Router or Agent without any visible failure.
+          $routerManifest = Get-Content "vendor/tomato-router/Cargo.toml" -Raw
+          $routerVersion = [regex]::Match($routerManifest, '(?m)^version = "([^"]+)"').Groups[1].Value
+          $agentManifest = Get-Content "vendor/tomato-agent/backend/pyproject.toml" -Raw
+          $agentVersion = [regex]::Match($agentManifest, '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ([string]::IsNullOrWhiteSpace($routerVersion) -or [string]::IsNullOrWhiteSpace($agentVersion)) {
+            throw "Unable to read dependency versions from the vendored sources."
+          }
+
+          if ($staged.router.version -notlike "*$routerVersion*") {
+            throw "Staged Router is '$($staged.router.version)' but vendor/tomato-router declares $routerVersion."
+          }
+          if ($staged.agent.version -ne $agentVersion) {
+            throw "Staged Agent is '$($staged.agent.version)' but vendor/tomato-agent declares $agentVersion."
+          }
+          if ($staged.agent.files -lt 50) {
+            throw "Staged Agent has only $($staged.agent.files) files; the onedir bundle is incomplete."
+          }
+
+          $stagedRouter = "src-tauri/binaries/tomato-router.exe"
+          $actualHash = (Get-FileHash -LiteralPath $stagedRouter -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $staged.router.sha256) {
+            throw "Staged Router SHA-256 does not match the hash recorded in staged.json."
+          }
+
+          Write-Host "Router $routerVersion, Agent $agentVersion ($($staged.agent.files) files, $($staged.agent.sizeMb) MB)"
 
       - name: Resolve release notes
         shell: pwsh

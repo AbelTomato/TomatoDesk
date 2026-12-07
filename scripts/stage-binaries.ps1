@@ -15,7 +15,7 @@ function Resolve-Source {
     param(
         [string]$Explicit,
         [string]$EnvironmentName,
-        [string]$Fallback,
+        [string[]]$Fallbacks,
         [string]$Label
     )
 
@@ -26,17 +26,25 @@ function Resolve-Source {
     if (-not [string]::IsNullOrWhiteSpace($fromEnvironment)) {
         return $fromEnvironment
     }
-    if (Test-Path -LiteralPath $Fallback) {
-        return $Fallback
+    foreach ($fallback in $Fallbacks) {
+        if (Test-Path -LiteralPath $fallback) {
+            return $fallback
+        }
     }
-    throw "$Label 产物不存在。先构建它，或用 -$Label 参数 / $EnvironmentName 指定路径。尝试过：$Fallback"
+    throw "$Label 产物不存在。先构建它，或用参数 / $EnvironmentName 指定路径。尝试过：$($Fallbacks -join '、')"
 }
 
 # 源路径解析顺序：显式参数 → 环境变量 → 兄弟仓库默认位置。
+# Router 的 Cargo 包名在 2026-12-02 改成 tomato_router，产物随之变成 tomato_router.exe；
+# 旧构建与已发布的安装包里仍是 tomato-router.exe，两个名字都要认，装到安装包里的
+# 目标名固定保持 tomato-router.exe（Desk 的 resolve_binary 与 Codex 配置都按它找）。
 $routerSourcePath = Resolve-Source -Explicit $RouterSource -EnvironmentName "TOMATODESK_ROUTER_SRC" `
-    -Fallback (Join-Path $repositoryRoot "..\TomatoRouter\target\release\tomato-router.exe") -Label "RouterSource"
+    -Fallbacks @(
+        (Join-Path $repositoryRoot "..\TomatoRouter\target\release\tomato_router.exe"),
+        (Join-Path $repositoryRoot "..\TomatoRouter\target\release\tomato-router.exe")
+    ) -Label "RouterSource"
 $agentSourcePath = Resolve-Source -Explicit $AgentSource -EnvironmentName "TOMATODESK_AGENT_SRC" `
-    -Fallback (Join-Path $repositoryRoot "..\TomatoAgent\backend\dist\tomato-agent") -Label "AgentSource"
+    -Fallbacks @((Join-Path $repositoryRoot "..\TomatoAgent\backend\dist\tomato-agent")) -Label "AgentSource"
 
 if (-not (Test-Path -LiteralPath $routerSourcePath -PathType Leaf)) {
     throw "Router 产物不是文件：$routerSourcePath"
