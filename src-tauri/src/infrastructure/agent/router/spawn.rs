@@ -100,10 +100,20 @@ impl ManagedRouter {
 ///
 /// 顺序：环境变量 → 主程序同级目录（打包后的 resources）→ PATH →
 /// 调试构建下的同级仓库产物（省掉每次开发都设环境变量）。
+/// 候选路径是否可用：必须是非空文件。
+///
+/// 干净检出上 CI 会放一个 0 字节的 `tomato-router.exe` 占位（tauri 的资源清单要求
+/// 路径存在），Tauri 还会把它拷进 `target/debug`。按「文件存在」判定会让测试
+/// 把占位当产物去执行，得到 `os error 193`。空文件永远不是能用的产物。
+fn usable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
 pub fn resolve_binary() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TOMATODESK_ROUTER_BIN") {
         let path = PathBuf::from(path);
-        if path.is_file() {
+        if usable(&path) {
             return Some(path);
         }
     }
@@ -116,19 +126,19 @@ pub fn resolve_binary() -> Option<PathBuf> {
         && let Some(directory) = exe.parent()
     {
         let candidate = directory.join(name);
-        if candidate.is_file() {
+        if usable(&candidate) {
             return Some(candidate);
         }
         // 打包后放在 resources 子目录里（规范 §11）。
         let candidate = directory.join("resources").join(name);
-        if candidate.is_file() {
+        if usable(&candidate) {
             return Some(candidate);
         }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for directory in std::env::split_paths(&paths) {
             let candidate = directory.join(name);
-            if candidate.is_file() {
+            if usable(&candidate) {
                 return Some(candidate);
             }
         }
@@ -138,9 +148,9 @@ pub fn resolve_binary() -> Option<PathBuf> {
         // 两个仓库在同一个父目录下；只在调试构建里做这个猜测，发布包不依赖它。
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
-            .map(|path| path.join("Tomato-Router/target/release").join(name));
+            .map(|path| path.join("TomatoRouter/target/release").join(name));
         if let Some(candidate) = workspace
-            && candidate.is_file()
+            && usable(&candidate)
         {
             return Some(candidate);
         }
@@ -158,7 +168,7 @@ pub async fn spawn(
     envs: &[(String, String)],
     parent_pid: Option<u32>,
 ) -> Result<ManagedRouter, SpawnFailure> {
-    if !bin.is_file() {
+    if !usable(bin) {
         return Err(SpawnFailure::BinaryMissing(bin.display().to_string()));
     }
 
@@ -298,6 +308,19 @@ mod tests {
         // 同步检查：这里只验错误分类，不真的 spawn。
         let path = Path::new("C:/definitely/not/here/tomato-router.exe");
         assert!(!path.is_file());
+    }
+
+    #[test]
+    fn empty_binary_is_not_usable() {
+        let root = std::env::temp_dir().join(format!("tomatodesk-usable-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建目录");
+        let placeholder = root.join("tomato-router.exe");
+        std::fs::write(&placeholder, b"").expect("写占位");
+        assert!(!usable(&placeholder), "0 字节占位不能当成可用产物");
+        std::fs::write(&placeholder, b"MZ").expect("写内容");
+        assert!(usable(&placeholder));
+        assert!(!usable(&root.join("missing.exe")), "不存在的路径不可用");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
