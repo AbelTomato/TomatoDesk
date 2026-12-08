@@ -101,6 +101,9 @@ impl From<AgentError> for CommandError {
             // 会话没建起来（缺配置、鉴权失败、数据面起不来）：文案已经是人话，
             // 用户照着改环境就能解决，不该显示成「内部错误」。
             AgentError::Launch { message, .. } => Self::validation(message),
+            // 总开关关着不是故障：按入参问题透出「去设置页打开」的原话，
+            // 让界面显示成一句可操作的提示，而不是红色内部错误。
+            AgentError::Disabled => Self::validation(error.to_string()),
         }
     }
 }

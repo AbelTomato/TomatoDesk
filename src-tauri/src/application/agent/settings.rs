@@ -1,9 +1,25 @@
 use crate::{
-    domain::agent::{DATA_SCOPES_KEY, DataScopes},
+    domain::agent::{
+        AGENT_ENABLED_KEY, DATA_SCOPES_KEY, DataScopes, enabled_from_setting, setting_value,
+    },
     infrastructure::db::Database,
 };
 
 use super::session::AgentError;
+
+/// 对话 Agent 的总开关。读失败按开启处理：开关读坏了不该把整个功能静默关掉。
+pub fn agent_enabled(database: &Database) -> Result<bool, AgentError> {
+    let raw = database.settings().get(AGENT_ENABLED_KEY)?;
+    Ok(enabled_from_setting(raw.as_deref()))
+}
+
+/// 落库并返回生效值。写失败必须让调用方看到——否则界面显示「已关闭」而实际还开着。
+pub fn save_agent_enabled(database: &Database, enabled: bool) -> Result<bool, AgentError> {
+    database
+        .settings()
+        .set(AGENT_ENABLED_KEY, setting_value(enabled))?;
+    Ok(enabled)
+}
 
 /// 读数据域开关。没有这一行就是默认全开，不写库。
 pub fn data_scopes(database: &Database) -> Result<DataScopes, AgentError> {
@@ -57,5 +73,28 @@ mod tests {
             data_scopes(&database).expect("读开关"),
             DataScopes::default()
         );
+    }
+
+    #[test]
+    fn agent_is_enabled_by_default_and_round_trips() {
+        let database = Database::in_memory().expect("内存库");
+        // 升级上来的库没有这一行：默认开着，不能把功能藏起来。
+        assert!(agent_enabled(&database).expect("读开关"));
+
+        assert!(!save_agent_enabled(&database, false).expect("保存"));
+        assert!(!agent_enabled(&database).expect("读开关"));
+
+        assert!(save_agent_enabled(&database, true).expect("保存"));
+        assert!(agent_enabled(&database).expect("读开关"));
+    }
+
+    #[test]
+    fn broken_agent_value_stays_enabled() {
+        let database = Database::in_memory().expect("内存库");
+        database
+            .settings()
+            .set(AGENT_ENABLED_KEY, "whatever")
+            .expect("写坏值");
+        assert!(agent_enabled(&database).expect("读开关"));
     }
 }

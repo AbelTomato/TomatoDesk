@@ -29,7 +29,7 @@
 | 构建产物来源 | Release workflow 只 checkout 本仓，没有跨仓产物，直接打 tag 会产出「缺依赖」的安装包 |
 | Codex | 未接入；`npx` 在 Windows 只有 `npx.cmd`，`acp::spawn` 的 `resolve_program`（M4 落地）是前提 |
 | 会话目录 | `CODEX_HOME` 按会话生成；删会话与启动时各清一次（`prune_sandbox`） |
-| 全局开关 | `agent.enabled` 只在注释里出现，未实现 |
+| 全局开关 | `agent.enabled` 已实现（T8，2026-12-08）：关闭后回到 v0.9.x 行为，新增表与 `router.toml` 保留 |
 | 版本 | 0.9.3 |
 
 ## 范围
@@ -177,7 +177,8 @@ requires_openai_auth = false
 
 ### M5.4 发布
 
-17. [ ] `agent.enabled` 全局开关：`app_settings` 键 + 设置页开关 + 启动短路（关闭时不播种描述符、不探测、对话页显示「已关闭」）。表与 Router 配置保留不删。
+17. [x] `agent.enabled` 全局开关：`app_settings` 键 + 设置页开关 + 启动短路（关闭时不播种描述符、不探测、对话页显示「已关闭」）。表与 Router 配置保留不删。
+    - 2026-12-08：落地为 `domain/agent/enabled.rs`（缺键按开启，只认显式 `false`/`0`/`off`/`no`）+ `AgentRuntime` 的内存标志。关闭时拦三处：启动跳过播种、`probe` 只读回不 spawn、新建与发送返回 `agent_disabled`；打开时顺手补描述符。设置页新增「对话 Agent」一节（切换即落库），对话页出横幅并禁用输入。隔离安装 + CDP 实测三态通过，详见 runbook T8 结果。
 18. [ ] 三条负向用例跨仓跑：杀 harness 进程 / 关 Router / 改错上游密钥。三条都要可读错误，且工作站其他功能正常。
 19. [ ] 版本 0.9.3 → 1.0.0：`package.json` 与 `src-tauri/tauri.conf.json` 同步。
 20. [ ] `docs/releases/v1.0.0.md`：新增能力、三个 harness 的取舍、体积变化、已知限制（无写操作、OpenCode 未接入、Codex 依赖 npx）。

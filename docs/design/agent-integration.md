@@ -463,6 +463,7 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达或密钥被拒 / 鉴权 / 限流，动作不同   |
 | 超时与中断   | `timeout` / `cancelled` / `interrupted_by_restart` / `request_rejected`                                                       | 超时 / 已停止 / 中断 / 契约不符            |
 | 本地问题     | `invalid_request` / `not_found` / `database_error`                                                                            | 入参 / 目标不存在 / 库读写失败             |
+| 功能被关闭   | `agent_disabled`                                                                                                              | 对话 Agent 已关闭：到设置页的「对话 Agent」重新打开 |
 
 `ProviderBanner` 走同一套判断：`missing` 指路「填路径或改用 TomatoAgent」，`failed` 指路「看错误详情」，`unknown` 指路「重新探测」——不让用户对着「启动失败」猜是缺文件还是版本不对。
 
@@ -489,7 +490,7 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 - **两个可执行文件走 `bundle.resources`，不用 `externalBin`**：`tomato-router.exe` 与 TomatoAgent 的 onedir 目录。Tauri 的 sidecar 只接受单文件并按 target triple 命名，而 onedir 是一整个目录（exe + `_internal/`）。统一放进 resources 目录，spawn 时用 `resource_dir()` 拼绝对路径——反正我们本来就要控制 cwd 与环境变量，sidecar 的便利用不上。MCP server 不是独立文件，是主程序的 `--mcp-stdio` 子命令（§6.1），路径就是主程序本身。
 - **首次使用**：录上游 provider（地址 / 密钥 / 模型映射）→ 分段测试（Router 存活、上游可用、模型存在）→ 探测 harness。任一步不通过不进聊天页。
 - **无 harness 不阻塞**：采集、收件箱、待办、GitHub 同步照常；聊天页显示引导态。
-- **升级**：新增表只增不改，`agent.enabled` 一键关闭；关闭后回到 v0.9.x 行为。
+- **升级**：新增表只增不改，`agent.enabled` 一键关闭；关闭后回到 v0.9.x 行为——启动不播种描述符、不探测，新建与发送返回 `agent_disabled`，历史会话与网关配置都保留（T8，2026-12-08 落地）。
 - **卸载**：会话目录（`CODEX_HOME`、`OPENCODE_CONFIG` 所在）随应用数据删除；Router 配置目录同理。
 
 **onedir 的两个已知代价**：一是文件数多（数百个 DLL 与 pyd），安装与首启比单文件慢；二是未签名时杀软误报概率高于单文件，需要在发布前做一次多引擎扫描，误报就补签名而不是改打包方式。

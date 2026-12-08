@@ -131,6 +131,8 @@ pub fn run() {
             commands::delete_agent_provider,
             commands::get_agent_data_scopes,
             commands::save_agent_data_scopes,
+            commands::get_agent_enabled,
+            commands::save_agent_enabled,
             commands::get_agent_router_status,
             commands::ensure_agent_gateway,
             commands::stop_agent_gateway,
@@ -166,8 +168,14 @@ pub fn run() {
                     .with_mcp_database(database_path)
                     .with_gateway(Arc::clone(&gateway)),
             );
-            if let Err(error) = agent.bootstrap_providers() {
-                eprintln!("agent: 写入默认 harness 描述符失败：{error}");
+            // 总开关关着时这一步是空操作：不播种描述符，也就不会有任何 harness
+            // 在启动时被拉起。历史会话与库里的描述符都留着，随时可以再打开。
+            if agent.is_enabled() {
+                if let Err(error) = agent.bootstrap_providers() {
+                    eprintln!("agent: 写入默认 harness 描述符失败：{error}");
+                }
+            } else {
+                eprintln!("agent: 总开关已关闭（agent.enabled=false），跳过描述符播种");
             }
             if let Err(error) = agent.recover_interrupted() {
                 eprintln!("agent: 修复中断消息失败：{error}");

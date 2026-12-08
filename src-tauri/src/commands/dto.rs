@@ -1268,3 +1268,11 @@ impl AgentDataScopesInput {
         }
     }
 }
+
+/// 总开关入参。只有一个布尔值，`deny_unknown_fields` 仍然保留：
+/// 传错键名时宁可报错，也不要静默当成「关掉」。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentEnabledInput {
+    pub enabled: bool,
+}

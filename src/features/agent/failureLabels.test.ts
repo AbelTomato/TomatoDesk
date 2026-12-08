@@ -31,6 +31,7 @@ const backendCodes = [
   "invalid_request",
   "not_found",
   "database_error",
+  "agent_disabled",
 ];
 
 describe("failureLabel", () => {

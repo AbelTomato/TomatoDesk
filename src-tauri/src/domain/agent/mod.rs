@@ -4,12 +4,14 @@
 //! 这也是 M1 的最终判据（M2 接 `opencode acp` 时前端与 domain/application 不动）。
 
 mod conversation;
+mod enabled;
 mod event;
 mod message;
 mod provider;
 mod scope;
 
 pub use conversation::{Conversation, ConversationSummary, NewConversation};
+pub use enabled::{AGENT_ENABLED_KEY, AgentToggle, enabled_from_setting, setting_value};
 pub use event::{AGENT_STREAM_EVENT, AgentEvent, PlanEntry, StreamBatch, StreamPart};
 pub use message::{Message, MessagePart, MessagePartKind, MessageRole, MessageStatus, NewMessage};
 pub use provider::{

@@ -12,9 +12,9 @@ use crate::{
 
 use super::{
     dto::{
-        AgentConversationInput, AgentDataScopesInput, AgentMessagesInput, AgentProviderIdInput,
-        CreateAgentConversationInput, RouterProviderKeyInput, SaveAgentProviderInput,
-        SaveRouterConfigInput, SendAgentMessageInput, parse_input,
+        AgentConversationInput, AgentDataScopesInput, AgentEnabledInput, AgentMessagesInput,
+        AgentProviderIdInput, CreateAgentConversationInput, RouterProviderKeyInput,
+        SaveAgentProviderInput, SaveRouterConfigInput, SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -120,6 +120,19 @@ pub(super) fn save_agent_data_scopes_in(
         .map_err(Into::into)
 }
 
+/// 总开关的当前值。界面启动时读一次，不探测、不起进程。
+pub(super) fn get_agent_enabled_in(runtime: &AgentRuntime) -> CommandResult<bool> {
+    Ok(runtime.is_enabled())
+}
+
+/// 保存总开关。打开时后端会顺手补齐内置描述符，界面不用再点一次「探测」。
+pub(super) fn save_agent_enabled_in(
+    runtime: &AgentRuntime,
+    input: AgentEnabledInput,
+) -> CommandResult<bool> {
+    runtime.set_enabled(input.enabled).map_err(Into::into)
+}
+
 #[tauri::command]
 pub fn list_agent_conversations(
     runtime: State<'_, Arc<AgentRuntime>>,
@@ -211,6 +224,19 @@ pub fn save_agent_data_scopes(
     input: Option<serde_json::Value>,
 ) -> CommandResult<DataScopes> {
     save_agent_data_scopes_in(&runtime, parse_input(input)?)
+}
+
+#[tauri::command]
+pub fn get_agent_enabled(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<bool> {
+    get_agent_enabled_in(&runtime)
+}
+
+#[tauri::command]
+pub fn save_agent_enabled(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<bool> {
+    save_agent_enabled_in(&runtime, parse_input(input)?)
 }
 
 /// 只读探测网关：不拉起进程、不改配置。

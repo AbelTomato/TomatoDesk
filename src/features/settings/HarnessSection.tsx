@@ -11,6 +11,7 @@ import {
 } from "../../components/ui";
 import {
   deleteAgentProvider,
+  getAgentEnabled,
   listAgentProviders,
   probeAgentProviders,
   saveAgentProvider,
@@ -178,6 +179,8 @@ function HarnessSection() {
   const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  /** 总开关关着时探测是空操作：这里提前把按钮禁掉，免得点了没反应像坏了。 */
+  const [agentEnabled, setAgentEnabled] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -190,6 +193,9 @@ function HarnessSection() {
 
   useEffect(() => {
     void load();
+    void getAgentEnabled()
+      .then(setAgentEnabled)
+      .catch(() => undefined);
   }, [load]);
 
   const ordered = useMemo(
@@ -476,9 +482,20 @@ function HarnessSection() {
             对话由这些 harness 执行。Desk 负责把它们需要的网关地址与密钥投影成环境变量，
             描述符里只存命令、参数与非密配置。改动只影响下一个新会话——已经在跑的进程不会重启。
           </p>
+          {agentEnabled ? null : (
+            <p className="mt-1 text-xs leading-5 text-warning">
+              对话 Agent 总开关已关闭：探测只会读回现有状态，不会起进程。
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button size="sm" variant="outline" disabled={probing} onClick={() => void reprobe()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={probing || !agentEnabled}
+            title={agentEnabled ? undefined : "总开关已关闭"}
+            onClick={() => void reprobe()}
+          >
             {probing ? "探测中…" : "探测"}
           </Button>
           <Button size="sm" disabled={editingId !== null} onClick={startCreate}>

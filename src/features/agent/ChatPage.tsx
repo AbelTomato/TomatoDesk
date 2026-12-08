@@ -17,6 +17,7 @@ import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, Row, Select } from "../../components/ui";
 import {
   ensureAgentGateway,
+  getAgentEnabled,
   getAgentRouterConfig,
   getAgentRouterStatus,
   type AgentGatewayReport,
@@ -28,6 +29,7 @@ import {
   MESSAGE_WINDOW,
   type NewConversationChoice,
 } from "./agentStore";
+import AgentDisabledBanner from "./AgentDisabledBanner";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
@@ -45,6 +47,8 @@ function ChatPage() {
   const [probing, setProbing] = useState(false);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [startingGateway, setStartingGateway] = useState(false);
+  /** 总开关。`null` = 还没读出来：这时不拦发送，避免把「读取中」当成关闭。 */
+  const [agentEnabled, setAgentEnabled] = useState<boolean | null>(null);
   // 网关离线时的模型兜底：配置里明明有模型，下拉不该是空的。
   const [configModels, setConfigModels] = useState<string[]>([]);
   // 只影响「下一次新建」：已有会话的归属在创建时就定了，改这里不该偷偷改它们。
@@ -63,6 +67,12 @@ function ChatPage() {
     void getAgentRouterStatus()
       .then((report) => {
         if (alive) setGateway(report);
+      })
+      .catch(() => undefined);
+    // 总开关只读一次：它只在设置页被改，而改完回到对话页会重新挂载。
+    void getAgentEnabled()
+      .then((enabled) => {
+        if (alive) setAgentEnabled(enabled);
       })
       .catch(() => undefined);
     return () => {
@@ -102,6 +112,8 @@ function ChatPage() {
   }, []);
 
   const usable = hasUsableProvider(state.providers);
+  /** 总开关关着：历史照常渲染，但新建与发送都停。 */
+  const disabled = agentEnabled === false;
   const streaming = state.streamingId !== null;
   const activeConversation = state.conversations.find(
     (conversation) => conversation.id === state.activeId,
@@ -175,7 +187,7 @@ function ChatPage() {
           title="新会话使用的 Agent（只影响新建会话）"
           className="max-w-36"
           value={choice.providerId ?? ""}
-          disabled={providerOptions.length === 0}
+          disabled={disabled || providerOptions.length === 0}
           onChange={(event) =>
             setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
           }
@@ -194,7 +206,7 @@ function ChatPage() {
           title="新会话使用的模型（只影响新建会话）"
           className="max-w-40"
           value={choice.model ?? ""}
-          disabled={modelOptions.length === 0}
+          disabled={disabled || modelOptions.length === 0}
           onChange={(event) =>
             setChoice((prev) => ({ ...prev, model: event.target.value || null }))
           }
@@ -206,7 +218,7 @@ function ChatPage() {
             </option>
           ))}
         </Select>
-        <Button size="sm" variant="ghost" onClick={createConversation}>
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={createConversation}>
           新对话
         </Button>
       </div>
@@ -219,6 +231,7 @@ function ChatPage() {
     choice,
     startGateway,
     createConversation,
+    disabled,
   ]);
 
   useToolbarSlot({
@@ -241,7 +254,7 @@ function ChatPage() {
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border lg:flex">
         <div className="flex items-center justify-between px-3 py-2">
           <span className="text-xs font-medium text-muted-foreground">会话</span>
-          <Button size="sm" variant="ghost" onClick={createConversation}>
+          <Button size="sm" variant="ghost" disabled={disabled} onClick={createConversation}>
             新建
           </Button>
         </div>
@@ -278,7 +291,9 @@ function ChatPage() {
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!state.loading && !usable ? (
+        {disabled ? <AgentDisabledBanner /> : null}
+
+        {!state.loading && !disabled && !usable ? (
           <ProviderBanner
             providers={state.providers}
             probing={probing}
@@ -299,7 +314,7 @@ function ChatPage() {
         />
 
         <Composer
-          disabled={!usable || !state.activeId}
+          disabled={disabled || !usable || !state.activeId}
           streaming={streaming}
           onSend={(text) => void agentStore.send(text)}
           onCancel={() => void agentStore.cancel()}

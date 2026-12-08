@@ -1289,6 +1289,21 @@ export function saveAgentDataScopes(input: AgentDataScopes): Promise<AgentDataSc
 }
 
 /**
+ * 对话 Agent 的总开关。
+ *
+ * 关闭后：启动不播种描述符、不探测 harness、建不了会话也发不出消息；
+ * 历史会话与网关配置都保留。这是 1.0.0 出问题时的第一道降级开关。
+ */
+export function getAgentEnabled(): Promise<boolean> {
+  return call("get_agent_enabled");
+}
+
+/** 打开时后端会顺手补齐内置描述符，返回实际生效值。 */
+export function saveAgentEnabled(enabled: boolean): Promise<boolean> {
+  return call("save_agent_enabled", { input: { enabled } });
+}
+
+/**
  * 网关探测结论。判定顺序是 F3 冻结物：`service` → `features` 含 `chat` → `/v1/models` 是否 401。
  * 所以 `absent`（没人监听）与 `too_old`（是 Router 但版本旧）必须分开，不能合并成「不可用」。
  */

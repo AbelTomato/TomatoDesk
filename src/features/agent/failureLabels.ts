@@ -13,6 +13,7 @@
  * | 网关没起     | gateway_not_ready                                            | 启动网关              |
  * | 上游不通     | llm_unreachable、llm_auth_failed、llm_rate_limited           | 检查上游地址与密钥    |
  * | 超时 / 取消  | timeout、cancelled、interrupted_by_restart、request_rejected | 重试或继续等          |
+ * | 功能关闭     | agent_disabled                                              | 去设置页打开总开关    |
  */
 
 const failureLabels: Record<string, string> = {
@@ -42,6 +43,8 @@ const failureLabels: Record<string, string> = {
   invalid_request: "请求无效：消息为空或该 Agent 已禁用",
   not_found: "目标已不存在（可能已被删除）",
   database_error: "本地数据库读写失败",
+  // 总开关：不是故障，是用户自己关的
+  agent_disabled: "对话 Agent 已关闭：到设置页的「对话 Agent」重新打开",
 };
 
 /** 已知 code 一定有文案；未知 code 原样显示，方便报 bug，绝不吞掉。 */

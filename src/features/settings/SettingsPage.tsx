@@ -43,6 +43,7 @@ import {
 } from "./emailAccounts";
 import AgentDataPlaneSection from "./AgentDataPlaneSection";
 import AgentSection from "./AgentSection";
+import AgentToggleSection from "./AgentToggleSection";
 import HarnessSection from "./HarnessSection";
 import InboxRulesSection from "./InboxRulesSection";
 
@@ -810,6 +811,8 @@ function SettingsPage() {
             </Section>
 
             <InboxRulesSection />
+
+            <AgentToggleSection />
 
             <AgentSection />
 
