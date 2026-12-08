@@ -82,10 +82,20 @@ pub(crate) struct Health {
     pub has_chat: bool,
 }
 
-/// 解析 `/healthz`。`service` 不是 `tomato-router` 就返回 `None`——
+/// `/healthz` 里 `service` 的合法取值。
+///
+/// Router 0.2.0 把 Cargo 包名从 `tomato-router` 改成 `tomato_router`，`/healthz` 的
+/// `service` 跟着变成下划线（`server.rs` 的 `SERVICE_NAME`），旧版本仍是连字符。
+/// 两个都要认：只认旧的会让 **打包进安装包的 Router 全被当成「别人的进程」**——
+/// 应用起来后网关永远是「端口 8787 上的服务不是 Tomato Router」，聊天直接不可用。
+/// Router 侧自己也同时接受这两个名字，判据保持一致。
+const SERVICE_NAMES: [&str; 2] = ["tomato-router", "tomato_router"];
+
+/// 解析 `/healthz`。`service` 不在 `SERVICE_NAMES` 里就返回 `None`——
 /// 这一条是「端口上是不是 Router」的唯一判据，不能放宽成「有 status 就算」。
 pub(crate) fn read_health(body: &Value) -> Option<Health> {
-    if body.get("service").and_then(Value::as_str) != Some("tomato-router") {
+    let service = body.get("service").and_then(Value::as_str);
+    if !service.is_some_and(|name| SERVICE_NAMES.contains(&name)) {
         return None;
     }
     Some(Health {
@@ -389,8 +399,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 真机样例（Router 0.2.0），字段顺序按字母序——解析不得依赖顺序。
-    const REAL_HEALTH: &str = r#"{"features":["responses","chat"],"instance_id":"8eb4af97-337f-4d5f-b5f4-0fd0e6e55e76","pid":2444,"providers":4,"requests_total":0,"service":"tomato-router","status":"ok","uptime_seconds":5,"version":"0.2.0"}"#;
+    /// 真机样例（Router 0.2.0 打包产物，2026-12-08 取自安装目录实测），
+    /// 字段顺序按字母序——解析不得依赖顺序。
+    const REAL_HEALTH: &str = r#"{"features":["responses","chat"],"instance_id":"430b0d4e-a544-407b-bdaf-b98d87834fb1","pid":42116,"providers":1,"requests_total":0,"service":"tomato_router","status":"ok","uptime_seconds":20,"version":"0.2.0"}"#;
 
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).expect("样例 JSON")
@@ -400,11 +411,19 @@ mod tests {
     fn real_healthz_is_recognised() {
         let health = read_health(&parse(REAL_HEALTH)).expect("是 Router");
         assert_eq!(health.version.as_deref(), Some("0.2.0"));
-        assert_eq!(health.pid, Some(2444));
+        assert_eq!(health.pid, Some(42116));
         assert_eq!(
             health.instance_id.as_deref(),
-            Some("8eb4af97-337f-4d5f-b5f4-0fd0e6e55e76")
+            Some("430b0d4e-a544-407b-bdaf-b98d87834fb1")
         );
+        assert!(health.has_chat);
+    }
+
+    /// Router 0.2.0 之前 `/healthz` 的 `service` 是连字符写法，附着的旧实例还要能认。
+    #[test]
+    fn legacy_service_name_is_still_a_router() {
+        let body = json!({"service": "tomato-router", "features": ["responses", "chat"]});
+        let health = read_health(&body).expect("旧版本也要认");
         assert!(health.has_chat);
     }
 
