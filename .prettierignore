@@ -4,6 +4,10 @@ src-tauri/gen
 node_modules
 pnpm-lock.yaml
 
+# 跨仓构建时 clone 进来的 Router / TomatoAgent 源码，不归本仓管；
+# 不排除会让 `pnpm lint` 与 `pnpm format:check` 在本地被上千条外部告警卡住。
+vendor
+
 # 手写的工作文档：编号步骤里嵌套代码块，Prettier 的 Markdown 打印器
 # 会把围栏块移出列表项、把续行缩进改成 7 空格，读起来反而更乱。
 # 这两类文档保持人工排版，不参与格式检查。
