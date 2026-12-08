@@ -99,6 +99,38 @@ cargo test --features fixtures --test tomato_agent_handshake -- --ignored --noca
 
 这条用例走完整的 `drivers::plan` → `acp::spawn` → `initialize`，断言握手到的是 `tomato-agent`、协议版本 1、并且声明了 `sessionCapabilities.systemPrompt`（快照因此能随 `session/new` 发）。缺 `TOMATODESK_LLM_MODEL` 时产物退出码 2 并在 stderr 打印 `missing config: TOMATODESK_LLM_MODEL`，探测失败会把最后 5 行 stderr 一起带出来。
 
+## 首字延迟
+
+新会话的第一句话要等多久，拆成四段看：进程启动、`initialize`、`session/new`，然后才是等上游出第一个字。前两段是 Desk 的账，最后一段是上游的账，混在一起看不出该优化谁。
+
+```powershell
+$env:TOMATODESK_TOMATO_AGENT_BIN = "D:\...\TomatoAgent\backend\dist\tomato-agent\tomato-agent.exe"
+cd src-tauri
+cargo test --test first_token_latency -- --ignored --nocapture
+```
+
+2026-12-08 本机（Windows 11，上游 `gpt-6.1-sol`，npx 缓存已命中）各跑 5 次取中位，单位毫秒：
+
+| harness             | 进程启动 | `initialize` | `session/new` | 首个正文分片 | 三段合计 | 含启动 |
+| ------------------- | -------- | ------------ | ------------- | ------------ | -------- | ------ |
+| TomatoAgent         | 65       | 1365         | 1             | 11254        | 12656    | 12709  |
+| Codex               | 24       | 6892         | 110           | 2588         | 9537     | 9558   |
+| 假 Agent（基准）    | 40       | 40           | 0             | 1            | 42       | 82     |
+
+同一时段绕过 harness、直连网关的对照（`/v1/responses` 与 `/v1/chat/completions` 各 5 次）：中位 2.6–3.0 秒，区间 2.5–5.0 秒。
+
+这张表的五个读法：
+
+1. **`initialize` 才是 Desk 能控的那一段。** TomatoAgent 的 1.4 秒是 PyInstaller onedir 冷起；Codex 的 6.9 秒几乎全花在 `npx` 拉起 node 上——`进程启动` 只用了 24ms，是因为 `npx.cmd` 立刻返回，真正的启动发生在 `initialize` 里。想缩短首字，先看这一列。
+2. **`session/new` 近乎免费**（1–110ms）。它不含 MCP 注入：真实会话要多一次 stdio 握手，而测试进程注入不进去（`current_exe()` 是测试二进制，不是 `tomatodesk.exe`）。所以真实值会比表里略高。
+3. **「首个正文分片」不能当回归基线。** 它由上游 TTFT 决定，同一天不同时段能差一个数量级——本机实测网关直连的中位在 2.9 秒到 11.6 秒之间漂。表里 TomatoAgent 11.3 秒、Codex 2.6 秒的差**不是**「Codex 快四倍」，原因见第 4 条。
+4. **TomatoAgent 在发请求之前有一段静默期。** 直连它的 ACP 逐行追踪显示：`session/prompt` 之后 8–18 秒内既没有任何输出，也没有发出模型请求，然后才 `POST /v1/chat/completions`。这段与上游无关（同窗口网关直连只要 2.6 秒），也与 Desk 无关（Desk 只负责把 prompt 写进 stdin）。归因要看 TomatoAgent 仓，v1.0 先记录。
+5. **Codex 会先吐一条提示。** `Model metadata for \`gpt-6.1-sol\` not found, using fallback` 是以 `agent_message_chunk` 发出来的，用户看到的第一个字是它。测量按前缀把它排除，否则 Codex 会被量成「4ms 出字」——那一轮其实还在等上游。
+
+**Codex 冷启动单独说明。** 上表是 npx 缓存已命中的热态。全新机器上第一次 `npx -y @zed-industries/codex-acp` 要下载约 173MB，2026-12-07 实测约 11 分钟，期间没有任何输出。所以「装了 Codex，第一句话等了十一分钟」不是启动慢，是下载；探测据此单独给出 `not_installed`，文案与「起不来」分开。
+
+测量脚本的坑记一笔：只调 `AcpProcess::kill()` 不够。Windows 上它只杀直接子进程，Codex 是 `npx.cmd → cmd.exe → node.exe`，`cmd.exe` 死了 `node.exe` 还握着管道，读侧任务等不到 EOF，测试跑完不退出。用例里用 `taskkill /F /T /PID` 按整棵树收尸，pid 取自 `AcpProcess::pid()`。
+
 ## 历史链接回填脚本
 
 早期版本把整条 URL 当标题，列表里一批链接记录长得一样。`src-tauri/src/bin/backfill_capture_labels.rs` 用当前 `link_label` 规则重算缺失的标题与摘要，与应用内的即时保存、后台补全共用同一套命名。先退出 TomatoDesk，再按需运行：
