@@ -49,6 +49,12 @@ pub struct AcpProcess {
     kill: Arc<Notify>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     exited: Arc<AtomicBool>,
+    /// 直接子进程的 pid。进程还没起来或已经回收时为 `None`。
+    ///
+    /// 留着它是为了「按整棵树收尸」：Windows 上 `start_kill` 只杀直接子进程，
+    /// Codex 走的是 `npx.cmd → cmd.exe → node.exe`，杀掉 `cmd.exe` 之后
+    /// `node.exe` 还在，它握着管道，读侧线程就一直退不出去。
+    pid: Option<u32>,
 }
 
 /// spawn 的产物：进程句柄 + 通知接收端。
@@ -81,6 +87,11 @@ impl AcpProcess {
     /// 强杀。只在「取消两段式」的超时分支与回收会话时使用。
     pub fn kill(&self) {
         self.kill.notify_one();
+    }
+
+    /// 直接子进程的 pid。测量脚本与诊断用它来按整棵树收尸，产品逻辑不依赖它。
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 }
 
@@ -218,6 +229,8 @@ pub async fn spawn(
     let kill = Arc::new(Notify::new());
     let exited = Arc::new(AtomicBool::new(false));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
+    // 必须在把 `child` 交给回收任务之前取：之后就只剩回收任务能看见它了。
+    let pid = child.id();
 
     // 写侧：一行一帧，写完 flush。stdin 在通道关闭时随任务结束一起关掉，
     // 契约要求 harness 见到 stdin 关闭后自行退出。
@@ -265,6 +278,7 @@ pub async fn spawn(
             kill,
             stderr_tail,
             exited,
+            pid,
         },
         notifications,
     })
