@@ -160,8 +160,9 @@ requires_openai_auth = false
 7. [x] `scripts/stage-binaries.ps1`：参数化源路径，缺产物直接失败并打印「先构建 Tomato-Router / TomatoAgent」；拷贝后打印两边的版本（`tomato-agent.exe version`、`tomato-router.exe --version`）与 SHA256。
 8. [x] `tauri.conf.json` 加 `bundle.resources`；`.gitignore` 加 `/src-tauri/binaries/`；`build-installer.ps1` 在 `pnpm tauri build` 之前调用 stage。
 9. [ ] Release workflow 按 D-M5-4 方案 A 改造：跨仓 checkout → 构建 → stage → 构建 NSIS。`stage` 失败要让 job 明确失败，不能产出缺依赖的安装包。
-10. [ ] 运行时解析实测：装完检查 `tomato-router.exe` 与 `tomato-agent\` 的实际落点；`resolve_binary` / `resolve_harness_binary` 全部命中；dev 构建仍走兄弟仓库产物，不需要 stage。
-    - 打包落点已实测（见 D-M5-3）；`resolve_harness_binary` 属 M4，待 M4 落地后回来勾这一条。
+10. [x] 运行时解析实测：装完检查 `tomato-router.exe` 与 `tomato-agent\` 的实际落点；`resolve_binary` / `resolve_harness_binary` 全部命中；dev 构建仍走兄弟仓库产物，不需要 stage。
+    - 2026-12-02 打包落点已实测（见 D-M5-3）；`resolve_harness_binary` 属 M4，待 M4 落地后回来勾这一条。
+    - 2026-12-08 收口（runbook T7）：隔离目录装包后布局与 onedir 形状正确、两个产物版本对、清空 `TOMATODESK_*` 后两个 resolve 都命中安装目录、网关落在 8787。**「dev 走兄弟仓库」这条判据被实测推翻**：`pnpm tauri:dev` 会把 `bundle.resources` 拷进 `target/debug`，dev 用的是那份拷贝（可能很旧），所以 stage 或空占位仍是必须的。同一次实测抓到 `service` 改名导致打包版网关不可用（已修）。详见 runbook T7 结果与 `docs/development-logs/2026-12-08.md`。
 11. [x] 体积与文件数记录：安装包大小、`tomato-agent` 目录文件数、首启时间、Router 首启时间。写进 `docs/development.md`。
     - 2026-12-02：Router 9.19 MB、agent 30.48 MB / 82 文件、安装包 30.81 MB（0.1.0 为 3.5 MB，增量约 27 MB）。首启时间待干净机器验收时补。
 12. [ ] 多引擎扫描（Defender + VirusTotal 手工上传），记录误报与处理结论。

@@ -259,6 +259,8 @@ Rust 单文件，9.2MB，默认 `127.0.0.1:8787`，`require_auth` 默认关闭�
 
 `/healthz` 返回 `version`、`features`、`pid`、`instance_id`、`uptime`。
 
+`service` 字段用于「端口上是不是 Router」的唯一判据。Router 0.2.0 把包名改成 `tomato_router` 后，该字段也变成下划线写法；Desk 与 Router 都同时接受 `tomato-router` 与 `tomato_router`，但**只接受这两个**——放宽成「有 status 就算」会把别人的服务误判成网关（2026-12-08 打包实测踩到：只认连字符时，安装包里带的 Router 全被判成「不是 Tomato Router」）。
+
 ### 5.3 托管 / 附着
 
 启动时自动判定：
