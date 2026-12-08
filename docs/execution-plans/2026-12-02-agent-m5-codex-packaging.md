@@ -170,7 +170,8 @@ requires_openai_auth = false
 
 ### M5.3 体验与文案
 
-14. [ ] 首字延迟测量：`initialize` + `session/new` + 首个 `agent_message_chunk` 三段耗时，三个 harness 各 5 次中位；记录到 `docs/development.md`。
+14. [x] 首字延迟测量：`initialize` + `session/new` + 首个 `agent_message_chunk` 三段耗时，三个 harness 各 5 次中位；记录到 `docs/development.md`。
+    - 2026-12-08（runbook T9）：`tests/first_token_latency.rs` 分开计时四段，表在 `docs/development.md`「首字延迟」。TomatoAgent 三段合计 12.66s（其中 `initialize` 1.37s、首块 11.25s）、Codex 9.54s（`initialize` 6.89s、首块 2.59s）、假 Agent 基准 0.04s；同窗口网关直连中位 2.6–3.0s。两个结论改变了这张表的读法：① 首个分片由上游 TTFT 决定（同日实测 2.9–11.6s 漂移），不能当回归基线；② TomatoAgent 在 `session/prompt` 之后有 8–18 秒静默期才发模型请求，是首字的主要来源，归因待 TomatoAgent 仓。Codex 冷启动（173MB 下载、约 11 分钟）单独标注。附带的长回复滚动检查通过（3111 字，p95 帧间隔 7.7–8.0ms）。
 15. [ ] 五类错误文案（规范 §12）：harness 未装 / 网关未启动 / 上游不可达 / 超时 / 已取消。与 M4 的错误码映射合并成一张表，放在 `ProviderBanner` + 消息态里。
 16. [x] 三种引导态：无 harness、网关未配、上游未配。对话页给出「下一步去哪」的按钮，不在空态里放一段说明书。
     - 2026-12-03：对话页顶栏收敛为「Agent 下拉 + 模型下拉 + 新对话」，网关徽标只在需要动手时出现（未启动 / 需升级 / 需令牌 / 端口被占 / 上游熔断）；版本、端口、模型数、`desktopNeedsConfig` 全部收进设置页。模型下拉在网关离线时回落到 `router.toml` 的模型键。两个选择器都标注「只影响新建会话」（D-A：模型切换只对新建生效，空闲会话改模型留到 v1.1）。

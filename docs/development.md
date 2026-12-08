@@ -111,11 +111,11 @@ cargo test --test first_token_latency -- --ignored --nocapture
 
 2026-12-08 本机（Windows 11，上游 `gpt-6.1-sol`，npx 缓存已命中）各跑 5 次取中位，单位毫秒：
 
-| harness             | 进程启动 | `initialize` | `session/new` | 首个正文分片 | 三段合计 | 含启动 |
-| ------------------- | -------- | ------------ | ------------- | ------------ | -------- | ------ |
-| TomatoAgent         | 65       | 1365         | 1             | 11254        | 12656    | 12709  |
-| Codex               | 24       | 6892         | 110           | 2588         | 9537     | 9558   |
-| 假 Agent（基准）    | 40       | 40           | 0             | 1            | 42       | 82     |
+| harness          | 进程启动 | `initialize` | `session/new` | 首个正文分片 | 三段合计 | 含启动 |
+| ---------------- | -------- | ------------ | ------------- | ------------ | -------- | ------ |
+| TomatoAgent      | 65       | 1365         | 1             | 11254        | 12656    | 12709  |
+| Codex            | 24       | 6892         | 110           | 2588         | 9537     | 9558   |
+| 假 Agent（基准） | 40       | 40           | 0             | 1            | 42       | 82     |
 
 同一时段绕过 harness、直连网关的对照（`/v1/responses` 与 `/v1/chat/completions` 各 5 次）：中位 2.6–3.0 秒，区间 2.5–5.0 秒。
 
@@ -125,7 +125,7 @@ cargo test --test first_token_latency -- --ignored --nocapture
 2. **`session/new` 近乎免费**（1–110ms）。它不含 MCP 注入：真实会话要多一次 stdio 握手，而测试进程注入不进去（`current_exe()` 是测试二进制，不是 `tomatodesk.exe`）。所以真实值会比表里略高。
 3. **「首个正文分片」不能当回归基线。** 它由上游 TTFT 决定，同一天不同时段能差一个数量级——本机实测网关直连的中位在 2.9 秒到 11.6 秒之间漂。表里 TomatoAgent 11.3 秒、Codex 2.6 秒的差**不是**「Codex 快四倍」，原因见第 4 条。
 4. **TomatoAgent 在发请求之前有一段静默期。** 直连它的 ACP 逐行追踪显示：`session/prompt` 之后 8–18 秒内既没有任何输出，也没有发出模型请求，然后才 `POST /v1/chat/completions`。这段与上游无关（同窗口网关直连只要 2.6 秒），也与 Desk 无关（Desk 只负责把 prompt 写进 stdin）。归因要看 TomatoAgent 仓，v1.0 先记录。
-5. **Codex 会先吐一条提示。** `Model metadata for \`gpt-6.1-sol\` not found, using fallback` 是以 `agent_message_chunk` 发出来的，用户看到的第一个字是它。测量按前缀把它排除，否则 Codex 会被量成「4ms 出字」——那一轮其实还在等上游。
+5. **Codex 会先吐一条提示。** `Model metadata for \`gpt-6.1-sol\` not found, using fallback`是以`agent_message_chunk` 发出来的，用户看到的第一个字是它。测量按前缀把它排除，否则 Codex 会被量成「4ms 出字」——那一轮其实还在等上游。
 
 **Codex 冷启动单独说明。** 上表是 npx 缓存已命中的热态。全新机器上第一次 `npx -y @zed-industries/codex-acp` 要下载约 173MB，2026-12-07 实测约 11 分钟，期间没有任何输出。所以「装了 Codex，第一句话等了十一分钟」不是启动慢，是下载；探测据此单独给出 `not_installed`，文案与「起不来」分开。
 
