@@ -1,8 +1,8 @@
 # 实施计划：M2 · 端到端（Desk + Router）
 
-- 状态：进行中（M2.1–M2.3 完成；M2.5 重放完成、端到端待 harness；M2.6 首版完成；M2.4 未动；F4 已提前冻结）
+- 状态：已完成（M2.1–M2.3、M2.5–M2.7 完成，端到端由 TomatoAgent 与 Codex 两条 harness 在 runbook T2/T3 跑通；M2.4 OpenCode 明确推迟到 v1.1）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-01 18:10
+- 最后更新：2026-12-09
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M2 展开）
 - 前置：M0 已完成（Router `0.2.0`，63 单测 + 16 集成）、M1 已完成（Desk 骨架，196 单测 + 7 集成）
 - 规范依据：`docs/design/agent-integration.md` §3.2、§4、§5.3–§5.7、§6、§8

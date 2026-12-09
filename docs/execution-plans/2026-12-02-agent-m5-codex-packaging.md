@@ -1,8 +1,8 @@
 # 实施计划：M5 · Codex 接入 + 打包 + 发布 v1.0.0
 
-- 状态：进行中（M5.2 本地半程完成：stage 脚本、`bundle.resources`、两次完整打包实测；Codex driver 已落地待真机验收；CI 半程未开工）
+- 状态：已完成（本地打包半程与 Codex driver 真机验收均通过；CI 半程由 runbook T5/T6 完成，dry run 47872186749 全绿；发布收尾见 runbook T11–T13）
 - 创建日期：2026-12-02
-- 最后更新：2026-12-03 13:20
+- 最后更新：2026-12-09
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M5 展开）
 - 前置：M4 已完成（TomatoAgent 为默认 harness，探测 `ok`，端到端跑通）；Router 0.2.0 可托管/附着
 - 规范依据：`agent-integration.md` §4.2–§4.4、§11、§12；`agent-acp-contract.md` §9

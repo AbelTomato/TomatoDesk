@@ -1,8 +1,8 @@
 # 实施计划：M4 · Desk 接入 TomatoAgent（默认 harness）
 
-- 状态：进行中（M4.1–M4.4 完成；M4.5 链路已验证，GUI 手工验收待做——原「启动阻断」已查明为外部工具向子进程注入 DLL 所致，非本仓问题）
+- 状态：已完成（M4.1–M4.5 全部收口；GUI 手工验收在 runbook T3 完成，M4-18/19/21 已回填）
 - 创建日期：2026-12-02
-- 最后更新：2026-12-02 17:21
+- 最后更新：2026-12-09
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M4 展开，Desk 侧）
 - 前置：M3 已完成（十个工具 + 快照 + 设置页 + `mcp_stdio` 集成测试）；TomatoAgent 侧 M4 已交付（`backend/dist/tomato-agent/` onedir，契约 §10 十条通过）
 - 规范依据：`agent-integration.md` §4.2–§4.5、§8；`agent-acp-contract.md` §2、§3、§8、§9、§10
