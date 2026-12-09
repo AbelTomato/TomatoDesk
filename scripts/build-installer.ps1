@@ -14,7 +14,11 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commit)) {
 
 $status = & git -C $repositoryRoot status --porcelain=v1 --untracked-files=all
 $workingTreeDirty = -not [string]::IsNullOrWhiteSpace(($status -join "`n"))
-$targetDirectory = Join-Path $env:TEMP "TomatoDesk\cargo-target"
+$targetDirectory = & (Join-Path $PSScriptRoot "setup-build-cache.ps1") -Quiet
+if ([string]::IsNullOrWhiteSpace($targetDirectory)) {
+    throw "Unable to resolve the build cache directory."
+}
+# 与 .cargo/config.toml 的 target-dir 指向同一路径，见 docs/development.md「构建缓存布局」。
 $env:CARGO_TARGET_DIR = $targetDirectory
 $env:CARGO_INCREMENTAL = "0"
 

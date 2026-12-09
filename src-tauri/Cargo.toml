@@ -63,6 +63,16 @@ mail-parser = { version = "1.0.2", features = ["full_encoding"] }
 native-tls = "0.2.18"
 
 
+# 开发构建只保留行号级调试信息：断点仍能停在正确的行，panic 回溯仍有文件名与行号，
+# 但不携带变量与类型信息。依赖一律不带 —— 不会去单步 tokio / tauri 内部，而它们
+# 的调试信息是 .pdb 体积的大头（完整调试信息下单个 pdb 可达 250 MB）。
+# 背景见 docs/development.md「构建缓存布局」。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
