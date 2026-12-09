@@ -180,12 +180,18 @@ requires_openai_auth = false
 
 17. [x] `agent.enabled` 全局开关：`app_settings` 键 + 设置页开关 + 启动短路（关闭时不播种描述符、不探测、对话页显示「已关闭」）。表与 Router 配置保留不删。
     - 2026-12-08：落地为 `domain/agent/enabled.rs`（缺键按开启，只认显式 `false`/`0`/`off`/`no`）+ `AgentRuntime` 的内存标志。关闭时拦三处：启动跳过播种、`probe` 只读回不 spawn、新建与发送返回 `agent_disabled`；打开时顺手补描述符。设置页新增「对话 Agent」一节（切换即落库），对话页出横幅并禁用输入。隔离安装 + CDP 实测三态通过，详见 runbook T8 结果。
-18. [ ] 三条负向用例跨仓跑：杀 harness 进程 / 关 Router / 改错上游密钥。三条都要可读错误，且工作站其他功能正常。
-19. [ ] 版本 0.9.3 → 1.0.0：`package.json` 与 `src-tauri/tauri.conf.json` 同步。
-20. [ ] `docs/releases/v1.0.0.md`：新增能力、三个 harness 的取舍、体积变化、已知限制（无写操作、OpenCode 未接入、Codex 依赖 npx）。
-21. [ ] `docs/development.md` 补「打包与 stage」一节：产物来源、`stage-binaries` 用法、`resource_dir` 实测结论、CI 跨仓步骤。
+18. [x] 三条负向用例跨仓跑：杀 harness 进程 / 关 Router / 改错上游密钥。三条都要可读错误，且工作站其他功能正常。
+    - 2026-12-07：三条均通过（dev 实例 + CDP 驱动），文案表 20 个 code 各自一句、无重复。顺带修掉两处：5xx 文案补「或密钥」、网关徽章不再渲染英文枚举。详见 runbook T4 结果。
+19. [x] 版本 0.9.3 → 1.0.0：`package.json` 与 `src-tauri/tauri.conf.json` 同步。
+    - 2026-12-09：实际改四处——`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`。后两处是 CI 的 `cargo * --locked` 闸要求的，只改前两处会让 checks job 报「lock file needs to be updated」。`cargo metadata --locked` 已验证一致。
+20. [x] `docs/releases/v1.0.0.md`：新增能力、三个 harness 的取舍、体积变化、已知限制（无写操作、OpenCode 未接入、Codex 依赖 npx）。
+    - 2026-12-09：按 `v0.9.3.md` 的结构写：主要变化（对话页 / 十个只读工具 / 两个 harness / 网关托管 / 错误文案与总开关）、升级须知（迁移到 0015、体积、未签名、外部实例、默认开启）、已知限制（八条）、安装。Release workflow 从 `docs/releases/<tag>.md` 取正文，空文件会直接失败。
+21. [x] `docs/development.md` 补「打包与 stage」一节：产物来源、`stage-binaries` 用法、`resource_dir` 实测结论、CI 跨仓步骤。
+    - 2026-12-09：已在 T5/T7/T10 中写完，无需另加一节。「随包分发的 Router 与 TomatoAgent」覆盖产物来源与 `stage-binaries` 用法，「产物落点（2026-12-02 实测）」是 `resource_dir` 结论，「跨仓构建」与「演练 Release workflow」覆盖 CI 步骤与 dry run。
 22. [ ] 干净机器验收：新 Windows 用户或另一台机器装 1.0.0 → 录 provider → 分段测试 → 探测 harness → 提问出结果；再从 0.9.3 走自动更新升到 1.0.0，验证 updater 链路。
+    - 拆成两段执行：干净机首装用本地 1.0.0 包（tag 前即可做，顺带复验空库首启不再弹伪造备份提示）；`0.9.3 → 1.0.0` 的自动更新必须有已发布的 Release 与 `latest.json`，只能排在 tag 之后。
 23. [ ] 打 tag `v1.0.0`，走 Release workflow；核对 Release 产物大小、`latest.json` 版本、签名文件一致。
+    - 顺序修正：tag 必须打在已合并进 `main` 的提交上（`docs/git-conventions.md` 要求 main 线性且标签与版本一致），所以先合并再打 tag，不是打完再合并。
 24. [ ] 上级计划 M5 勾选、跨仓完成标准 7 条逐条回执、开发日志。
 
 ## 涉及文件与模块
