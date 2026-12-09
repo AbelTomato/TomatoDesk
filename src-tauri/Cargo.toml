@@ -12,11 +12,21 @@ default-run = "tomatodesk"
 [features]
 # 假 ACP agent 只用于开发与集成测试，发布构建不带这个 feature，可执行文件因此不进安装包。
 fixtures = []
+# 内部维护工具（目前只有回填脚本）。**必须**挂在 feature 后面：`src/bin/` 下的每个
+# bin 都会被 Cargo 建成独立可执行文件，Tauri 打包时又会把它当 sidecar 塞进安装包
+# （实测多带 4.86 MB 一个用户用不到的裸 exe，也是误报面）。挂上 `required-features`
+# 之后发布构建不再产出它，打包自然就不带了。
+maintenance = []
 
 [[bin]]
 name = "fake-acp-agent"
 path = "src/bin/fake_acp_agent.rs"
 required-features = ["fixtures"]
+
+[[bin]]
+name = "backfill_capture_labels"
+path = "src/bin/backfill_capture_labels.rs"
+required-features = ["maintenance"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary

@@ -69,10 +69,17 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked --features fixtures --no-run
 
+      # `backfill_capture_labels` only exists behind the maintenance feature (it
+      # must stay out of the installer), so its unit tests are skipped by the
+      # plain `cargo test` above. Keep them in the gate explicitly.
+      - name: Test maintenance tools
+        working-directory: src-tauri
+        run: cargo test --locked --features maintenance --bin backfill_capture_labels
+
       - name: Check Rust
         working-directory: src-tauri
         run: cargo check --locked
 
       - name: Run Clippy
         working-directory: src-tauri
-        run: cargo clippy --locked --all-targets
+        run: cargo clippy --locked --all-targets --features maintenance
