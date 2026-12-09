@@ -372,6 +372,14 @@ mod tests {
         )
     }
 
+    /// 写凭据的用例落在真实 Windows Credential Manager 上，并行执行时 `CredWrite`
+    /// 会偶发失败（实测 5 次全量跑里红 1 次，单跑必过）。这几条共用一个锁串起来；
+    /// 锁只存在于测试模块，生产路径不受影响。
+    fn credential_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn missing_file_returns_an_editable_default() {
         let service = service("missing");
@@ -566,6 +574,7 @@ chain = ["test-probe-no-key"]
     /// 有密钥却缺变量名 = 密钥存了但不生效：保存时补一个派生名兜住。
     #[test]
     fn a_stored_key_gets_a_derived_env_name() {
+        let _guard = credential_guard();
         let service = service("derive-key");
         let id = "test-derive-with-key";
         if secrets::save_router_provider_key(id, "secret").is_err() {
@@ -593,6 +602,7 @@ chain = ["test-probe-no-key"]
     /// 留着它，Router 不会发送这份密钥，用户贴了密钥却还是 401。
     #[test]
     fn a_keyed_provider_loses_auth_none() {
+        let _guard = credential_guard();
         let service = service("auth-none-keyed");
         let id = "test-auth-none-keyed";
         if secrets::save_router_provider_key(id, "secret").is_err() {
@@ -652,6 +662,7 @@ type = "none"
     /// 容器里没有凭据服务时直接跳过。
     #[test]
     fn renaming_a_provider_carries_its_key() {
+        let _guard = credential_guard();
         let service = service("rename");
         let (from, to) = ("test-rename-from", "test-rename-to");
         if secrets::save_router_provider_key(from, "secret").is_err() {
@@ -680,6 +691,7 @@ type = "none"
     /// `previousId == providerId` 时不能「先删旧再写」——那会把刚存的密钥删掉。
     #[test]
     fn saving_on_the_same_id_keeps_the_key() {
+        let _guard = credential_guard();
         let service = service("same-id");
         let id = "test-same-id";
         if secrets::save_router_provider_key(id, "secret").is_err() {
