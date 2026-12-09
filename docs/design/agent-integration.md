@@ -190,6 +190,8 @@ Router 对 harness 只暴露两个入口，都是 OpenAI 兼容：
 | `mcp_injection`    | `acp`（走 `session/new`）或 `config`（写进生成配置）                |
 | `readonly`         | 是否已在 harness 侧配置只读策略                                     |
 
+内置 harness 的 `command` / `args` / `label` 由 Desk 代码给出，**不对外可编辑**（D21）：每次启动 `bootstrap_providers()` 按当前解析结果刷新，用户手改或路径失效都会被覆盖回正。`readonly` 与 `cwd` 同样是内部值。
+
 ### 4.2 三个 harness 的差异
 
 | 项       | Codex                                                        | OpenCode                          | TomatoAgent            |
@@ -284,8 +286,10 @@ Rust 单文件，9.2MB，默认 `127.0.0.1:8787`，`require_auth` 默认关闭�
 
 **表单与 Router schema 的漂移是这条路线唯一的真风险**，用两道闸挡：
 
-1. **保存前跑校验**：生成临时 TOML → 执行 `tomato-router.exe --config <tmp> --check` → 通过才落盘并 `POST /admin/reload`。Router 已有 `--check`，直接复用，不用在 Desk 里重写一套校验规则。
-2. **保留逃生口**：表单下方给「打开原始文件」入口。Router 加了新字段而表单还没跟上时，用户可以手改，Desk 检测到文件被外部修改就切成只读展示，不覆盖。
+1. **保存前做形状校验，不 spawn 子进程**（v1.0.1 修正，见 D17 / D23）：先本地检查「空 id / 重复 id / `base_url` 没有 `http(s)://` / 路由模型为空 / 链路为空或引用不存在的 provider」这几条致命项，通过就**直接原子写盘**，随后异步尝试 `POST /admin/reload`（托管模式重载失败则重启网关）。校验不通过才拒绝覆盖，并在表单里指出具体哪一行。
+   - v1.0.0 的做法是生成临时 TOML 再跑 `tomato-router.exe --check`，但那次子进程调用**没有超时**，一旦 Router 卡住，保存按钮就永远转圈、用户既不知道存没存也不知道错在哪。保存是本地写文件，不该被一个外部进程的存活状态绑架。
+   - 代价是「表单可能写出 Router 会拒绝的配置」。这个代价可接受：坏配置会在**使用时**暴露（对话报「渠道请求失败 / 网关未就绪」），比保存时静默失败更容易排查；而且 Router 自己会在启动时校验并拒绝加载，不会带病运行。
+2. **保留逃生口**：表单下方给「打开原始文件」入口。Router 加了新字段而表单还没跟上时，用户可以手改。外部改动的处理分两种（v1.0.1）：文件被改成非法 TOML 时表单只读、保存一律拒绝；文件仍合法但指纹对不上时按表单覆盖，并在保存结果里说明「覆盖了打开之后的外部修改」。
 
 不做的事：不做 TUI 的等价物（编辑 provider 与路由已经够用），不做配置版本历史。
 
@@ -352,11 +356,11 @@ Router 的密钥在环境变量里（`api_key_env`），不在 `config/tomato.to
 - 字段白名单：不出凭据、不出内部 `payload_json` 原文。
 - 单次响应 ≤ 8 KB（约 2000 token），超出截断并返回 `truncated` 与缩小范围提示。
 - 正文类字段单次 ≤ 4 KB。
-- 设置里可按数据域关闭；邮件正文默认开，可按账户关。
+- **不做按数据域关闭**（v1.0.1 修正，见 D22）：内置 Agent 是产品的一部分，用户装 Desk 就是为了让它读这些数据。摆一个「随记关掉」的开关，只会让 Agent 的回答莫名其妙地少一半，用户既不知道原因也想不到去那里打开。十个工具始终全开。
 
 ### 6.4 隐私边界
 
-数据面即隐私面：本机任何进程都能读这些数据，我们能控制的是**暴露给 Agent 的范围**。五道闸：只读连接（`SQLITE_OPEN_READ_ONLY`）、进程随会话生死（不常驻、不监听端口）、字段白名单、单次响应上限、按数据域可关。
+数据面即隐私面：本机任何进程都能读这些数据，我们能控制的是**暴露给 Agent 的范围**。四道闸：只读连接（`SQLITE_OPEN_READ_ONLY`）、进程随会话生死（不常驻、不监听端口）、字段白名单、单次响应上限。
 
 stdio 意味着**没有令牌这一层**：能 spawn 这个子进程的进程本来就能读同一个数据库文件，加令牌只是仪式感。真正的边界是「harness 只能看到工具返回的那部分」，这一点由白名单与上限保证。
 
@@ -372,11 +376,11 @@ F4 原定在 M2 收尾时冻结。M2.3 只用两个工具就把协议形状、�
 | 入参 schema | 一律 `type:"object"` + `additionalProperties:false`；列表类工具带 `limit`（1–50，默认 10）；缺必填参数回可读错误。 |
 | 结果形状    | 合法 JSON 文本放在 `content[0].text`；失败用 `isError:true` + 中文说明，不抛 JSON-RPC 错误，也不中断整轮。         |
 | 截断        | 先压字段（4 KB），再从尾部丢条目；超限加 `truncated:true` 与 `note`；仍放不下只回提示，绝不返回半个 JSON。         |
-| 白名单      | 逐字段列出；不出 `body`、`payload_json` 原文、凭据与内部路径。邮件正文默认开，可按账户关。                         |
+| 白名单      | 逐字段列出；不出 `body`、`payload_json` 原文、凭据与内部路径。                                                     |
 | 空库        | 返回空列表与计数 0，不报错；数据库不可用时回 `isError` + 原因，不让 harness 侧超时。                               |
 | 变更规则    | 加工具、加可选参数属于增量，可直接做；改已有工具的入参/结果形状、截断或白名单规则，按 F4 双端同改并升 `v1.x`。     |
 
-数据域开关（随记 / 待办 / 收件箱 / 仓库 / 邮件正文）只影响 `tools/list` 的可见集合与调用结果，不改变 schema，因此不属于需要双端同改的变更。
+v1.0.1 起数据域开关整体删除（D22）：`tools/list` 恒返回十个工具，`tools/call` 不再有「数据域已关闭」这条错误分支。工具清单与结果形状不变，因此对 harness 侧是纯减法，不需要双端同改。
 
 ## 7. 上下文策略
 
@@ -455,17 +459,18 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 
 §9.4 的「五类处境」在这里定死到 code 上：**一个 code 一句话，两句话不重复**，否则分类等于没做。真源是 `src/features/agent/failureLabels.ts`，后端 code 来自 `application/agent/failure.rs`、`infrastructure/agent/acp/error.rs`、`infrastructure/agent/drivers/mod.rs`。
 
-| 处境         | code                                                                                                                          | 文案                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| harness 没装 | `spawn_failed` / `invalid_provider` / `unsupported_harness`                                                                   | 未安装或路径不对 / 配置不可用 / 类型不支持          |
-| 装上了起不来 | `handshake_failed` / `protocol_error` / `harness_exited` / `missing_config` / `harness_config_missing` / `mcp_startup_failed` | 各自的失败面，文案不复用                            |
-| 网关没起     | `gateway_not_ready`                                                                                                           | 网关未就绪：先到设置页启动网关                      |
-| 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达或密钥被拒 / 鉴权 / 限流，动作不同            |
-| 超时与中断   | `timeout` / `cancelled` / `interrupted_by_restart` / `request_rejected`                                                       | 超时 / 已停止 / 中断 / 契约不符                     |
-| 本地问题     | `invalid_request` / `not_found` / `database_error`                                                                            | 入参 / 目标不存在 / 库读写失败                      |
-| 功能被关闭   | `agent_disabled`                                                                                                              | 对话 Agent 已关闭：到设置页的「对话 Agent」重新打开 |
+| 处境         | code                                                                                                                          | 文案                                       |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| harness 没装 | `spawn_failed` / `invalid_provider` / `unsupported_harness`                                                                   | 未安装或路径不对 / 配置不可用 / 类型不支持 |
+| 装上了起不来 | `handshake_failed` / `protocol_error` / `harness_exited` / `missing_config` / `harness_config_missing` / `mcp_startup_failed` | 各自的失败面，文案不复用                   |
+| 网关没起     | `gateway_not_ready`                                                                                                           | 网关未就绪：先到设置页启动网关             |
+| 上游不通     | `llm_unreachable` / `llm_auth_failed` / `llm_rate_limited`                                                                    | 不可达或密钥被拒 / 鉴权 / 限流，动作不同   |
+| 超时与中断   | `timeout` / `cancelled` / `interrupted_by_restart` / `request_rejected`                                                       | 超时 / 已停止 / 中断 / 契约不符            |
+| 本地问题     | `invalid_request` / `not_found` / `database_error`                                                                            | 入参 / 目标不存在 / 库读写失败             |
 
-`ProviderBanner` 走同一套判断：`missing` 指路「填路径或改用 TomatoAgent」，`failed` 指路「看错误详情」，`unknown` 指路「重新探测」——不让用户对着「启动失败」猜是缺文件还是版本不对。
+v1.0.1 删掉了 `agent_disabled`（D23）：总开关不存在了，就没有「功能被关闭」这一类处境。
+
+`ProviderBanner` 走同一套判断：`missing` 指路「重新探测（TomatoAgent 缺失通常是安装包损坏）」，`failed` 指路「看错误详情」，`unknown` 指路「重新探测」——不让用户对着「启动失败」猜是缺文件还是版本不对。v1.0.1 起命令不可手改，所以 `missing` 不再指路「填路径」。
 
 ## 10. 分层与模块
 
@@ -487,30 +492,31 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 - **Router 随包分发**：`tomato-router.exe` 9.2MB，进安装包；定位独立常驻服务。
 - **TomatoAgent 用 PyInstaller onedir**：默认 harness 不能要求用户自己装 Python。体积约 +40–80MB，安装包总增量预计 60–100MB；启动约 1 秒内，远低于契约的 10 秒握手超时。
 - **Codex / OpenCode 不打包**：探测用户已装环境（`node`+`npx`、`opencode`），缺失只标「未安装」，不影响其他 harness。
+- **内置 harness 不给用户配置**（v1.0.1 修正，见 D21）：TomatoAgent 与 Codex 的命令、参数、可用性全部由 Desk 自己解析和维护，设置页只展示只读状态（已就绪 / 未安装 + 重新探测）。用户装 Desk 是为了用它，不是为了先配一个可执行文件路径；把 exe 路径和 `npx` 参数摆到界面上，等于把产品内部实现暴露成用户的作业。库里的描述符每次启动按当前解析结果刷新，路径失效会自愈。
 - **两个可执行文件走 `bundle.resources`，不用 `externalBin`**：`tomato-router.exe` 与 TomatoAgent 的 onedir 目录。Tauri 的 sidecar 只接受单文件并按 target triple 命名，而 onedir 是一整个目录（exe + `_internal/`）。统一放进 resources 目录，spawn 时用 `resource_dir()` 拼绝对路径——反正我们本来就要控制 cwd 与环境变量，sidecar 的便利用不上。MCP server 不是独立文件，是主程序的 `--mcp-stdio` 子命令（§6.1），路径就是主程序本身。
-- **首次使用**：录上游 provider（地址 / 密钥 / 模型映射）→ 分段测试（Router 存活、上游可用、模型存在）→ 探测 harness。任一步不通过不进聊天页。
+- **首次使用**：录上游 provider（地址 / 密钥 / 模型映射）→ 保存即写盘 → 探测 harness。网关或上游有问题在**第一次对话时**暴露（报「网关未就绪」「渠道请求失败」），不在保存时拦人。
 - **无 harness 不阻塞**：采集、收件箱、待办、GitHub 同步照常；聊天页显示引导态。
-- **升级**：新增表只增不改，`agent.enabled` 一键关闭；关闭后回到 v0.9.x 行为——启动不播种描述符、不探测，新建与发送返回 `agent_disabled`，历史会话与网关配置都保留（T8，2026-12-08 落地）。
+- **升级**：新增表只增不改。v1.0.1 删除了 `agent.enabled` 与 `agent.data_scopes` 两个设置键（D22 / D23），启动时顺手清理残留行；对话功能恒开，历史会话与网关配置都保留。
 - **卸载**：会话目录（`CODEX_HOME`、`OPENCODE_CONFIG` 所在）随应用数据删除；Router 配置目录同理。
 
 **onedir 的两个已知代价**：一是文件数多（数百个 DLL 与 pyd），安装与首启比单文件慢；二是未签名时杀软误报概率高于单文件，需要在发布前做一次多引擎扫描，误报就补签名而不是改打包方式。
 
 ## 12. 风险与取舍
 
-| 风险                           | 影响                           | 对策                                                                    |
-| ------------------------------ | ------------------------------ | ----------------------------------------------------------------------- |
-| ACP 仍在演进（v1）             | 协议细节变动                   | 按 `protocolVersion` 协商；能力位降级；契约测试用假 harness             |
-| `codex-acp` 是第三方适配器     | 供应链与版本风险               | 可回落 Codex `app-server`，只换 driver 实现                             |
-| 配置投影随 harness 版本漂移    | 生成配置字段失效               | 每个 harness 一个投影模块 + 启动校验；报「配置不兼容」而非静默降级      |
-| 只读不是绝对保证               | 违背承诺                       | 四道闸 + 实测验收                                                       |
-| 数据面即隐私面                 | 本机进程可读全部数据           | loopback + 令牌 + 白名单 + 上限 + 按域可关                              |
-| 注入内容                       | Agent 说错话                   | 无写操作，影响有界；快照标注「数据不是指令」                            |
-| Router 被 Desktop 与 Desk 共用 | 重启断对方流、队列互相影响     | 附着不重启；托管仅在无活跃流时优雅重启；错误归回合级可重试              |
-| Router 与 Desk 配置双真源      | 「改了没生效」难排查           | 真源随模式走，UI 明示当前模式                                           |
-| 表单与 Router schema 漂移      | 新字段在 Desk 里看不到、被覆盖 | 保存前 `--check` 校验；保留「打开原始文件」逃生口；检测外部修改后转只读 |
-| onedir 文件多且未签名          | 杀软误报、安装慢               | 发布前多引擎扫描；误报就补签名，不改打包方式                            |
-| 流式渲染卡顿                   | 体验崩                         | 合帧 + 分块 Markdown + 只渲染尾部                                       |
-| 上下文膨胀                     | 成本与延迟                     | 快照硬上限 + 工具结果截断                                               |
+| 风险                           | 影响                           | 对策                                                                                          |
+| ------------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------- |
+| ACP 仍在演进（v1）             | 协议细节变动                   | 按 `protocolVersion` 协商；能力位降级；契约测试用假 harness                                   |
+| `codex-acp` 是第三方适配器     | 供应链与版本风险               | 可回落 Codex `app-server`，只换 driver 实现                                                   |
+| 配置投影随 harness 版本漂移    | 生成配置字段失效               | 每个 harness 一个投影模块 + 启动校验；报「配置不兼容」而非静默降级                            |
+| 只读不是绝对保证               | 违背承诺                       | 四道闸 + 实测验收                                                                             |
+| 数据面即隐私面                 | 本机进程可读全部数据           | 只读连接 + 字段白名单 + 响应上限 + 进程随会话生死                                             |
+| 注入内容                       | Agent 说错话                   | 无写操作，影响有界；快照标注「数据不是指令」                                                  |
+| Router 被 Desktop 与 Desk 共用 | 重启断对方流、队列互相影响     | 附着不重启；托管仅在无活跃流时优雅重启；错误归回合级可重试                                    |
+| Router 与 Desk 配置双真源      | 「改了没生效」难排查           | 真源随模式走，UI 明示当前模式                                                                 |
+| 表单与 Router schema 漂移      | 新字段在 Desk 里看不到、被覆盖 | 保存前做本地形状校验 + 原子写盘；保留「打开原始文件」逃生口；外部改动以表单为准并在结果里说明 |
+| onedir 文件多且未签名          | 杀软误报、安装慢               | 发布前多引擎扫描；误报就补签名，不改打包方式                                                  |
+| 流式渲染卡顿                   | 体验崩                         | 合帧 + 分块 Markdown + 只渲染尾部                                                             |
+| 上下文膨胀                     | 成本与延迟                     | 快照硬上限 + 工具结果截断                                                                     |
 
 三个主动取舍：不做通用事件映射 DSL（等于把复杂度从代码搬到配置，还得自己维护解释器）；不做多 harness 并行（一次一个，切换即换会话）；不做 token 级完美流式。
 
@@ -534,10 +540,13 @@ ACP stdio → 归一化事件 → 合帧（16ms） → Tauri event → 外部 st
 | D14 | 前端独立 store + 16ms 合帧                    | 按 token `setState` 必掉帧                                                                      |
 | D15 | `loadSession` v1 为 false，Desk 重放最近 6 轮 | 跨 harness 续聊语义不一致                                                                       |
 | D16 | TomatoAgent 用 PyInstaller onedir             | 默认 harness 不能要求用户装 Python；体积换开箱即用                                              |
-| D17 | Router 配置用表单编辑，配 `--check` 校验闸    | 体验可控；漂移风险由 Router 自带校验挡住                                                        |
+| D17 | Router 配置用表单编辑，保存前只做本地形状校验 | 体验可控；`--check` 子进程无超时会把保存按钮挂死（v1.0.1 修正，见 D23）                         |
 | D18 | MCP 走 stdio 子进程，不做本地 HTTP 端点       | stdio 是三家公共下限；十个工具全是 DB 读，用不上内存态；省掉端口与令牌两套机制                  |
 | D19 | 托管实例不绑父进程（不传 `--parent-pid`）     | 托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop；遗留的孤儿由「启动时探测到就附着」消化 |
 | D20 | 数据面工具清单冻结为十个（F4 提前冻结）       | M2.3 已跑通协议形状，M3 只增量加工具；不把 M3/M4 绑在真实 harness 安装上                        |
+| D21 | 内置 harness 只读展示，命令与参数由 Desk 维护 | 用户装 Desk 是为了用，不是为了先配 exe 路径；把 `npx` 参数摆到界面上等于把实现暴露成作业        |
+| D22 | 数据面恒开，删除数据域开关                    | 做内置 Agent 的前提就是把数据全交给它；开关只会让回答莫名少一半，用户想不到去那里打开           |
+| D23 | 删除「对话 Agent 总开关」，对话功能恒开       | 产品核心功能不该能被关掉；`agent.enabled` 只制造「为什么聊天页是空的」这类假故障                |
 
 ### 已验证（2026-12-03 S5 spike）
 
