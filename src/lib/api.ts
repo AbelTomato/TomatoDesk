@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import { retryWhileBooting } from "./backendBoot";
+
 export type CommandErrorCode = "validation" | "not_found" | "conflict" | "internal";
 
 export interface CommandErrorPayload {
@@ -632,7 +634,7 @@ function normalizeError(error: unknown): ApiError {
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
-    return args ? await invoke<T>(command, args) : await invoke<T>(command);
+    return await retryWhileBooting(() => (args ? invoke<T>(command, args) : invoke<T>(command)));
   } catch (error) {
     throw normalizeError(error);
   }

@@ -75,4 +75,10 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+  // `vendor/` 是跨仓构建的输入（不进仓库）。里面的 `*.test.mjs` 属于
+  // TomatoAgent 自己的测试运行器，vitest 捡起来只会报「No test suite found」，
+  // 把本仓库的 `pnpm test` 染成红色。
+  test: {
+    exclude: ["**/node_modules/**", "**/dist/**", "vendor/**"],
+  },
 }));
