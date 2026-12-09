@@ -181,14 +181,6 @@ function toConfig(draft: Draft): RouterConfig {
   };
 }
 
-/** 前端预览用的派生名，规则与后端 `derive_api_key_env` 一致。 */
-function previewEnvName(providerId: string): string {
-  return `TOMATO_UPSTREAM_${providerId
-    .trim()
-    .replace(/[^A-Za-z0-9]/g, "_")
-    .toUpperCase()}`;
-}
-
 function AgentSection() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [path, setPath] = useState("");
@@ -641,14 +633,7 @@ function AgentSection() {
                     </div>
 
                     <div>
-                      <Field
-                        label="上游密钥"
-                        hint={
-                          hasKey
-                            ? "已存在系统凭据管理，不写进配置文件"
-                            : "留空表示这个 provider 不需要鉴权"
-                        }
-                      >
+                      <Field label="上游密钥">
                         <div className="flex items-center gap-2">
                           <Input
                             type="password"
@@ -676,20 +661,9 @@ function AgentSection() {
                           ) : null}
                         </div>
                       </Field>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        环境变量名由 Desk 生成：
-                        <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">
-                          {provider.api_key_env || previewEnvName(provider.id)}
-                        </code>
-                        {provider.api_key_env ? null : "（保存后写入）"}
-                        {provider.originalId && provider.originalId !== provider.id.trim()
-                          ? "；id 已改名，密钥会跟着迁移"
-                          : ""}
-                      </p>
                       {markedKeyless ? (
                         <p className="mt-1 text-xs text-warning">
-                          该 provider 在文件里标记为「不鉴权」（auth.type =
-                          none）。保存密钥后会删掉这一段，否则密钥发不出去。
+                          该 provider 在文件里标记为「不鉴权」（auth.type = none）
                         </p>
                       ) : null}
                     </div>
@@ -718,19 +692,14 @@ function AgentSection() {
           <div className="mt-6">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="text-sm font-bold tracking-tight">路由链</h4>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  一条链就是一个模型名到 provider 的尝试顺序；同一个模型可以有多条链。
-                </p>
+                <h4 className="text-sm font-bold tracking-tight">Route Chain</h4>
               </div>
               <Button size="sm" variant="ghost" onClick={addRoute}>
                 加一条
               </Button>
             </div>
             {draft.routes.length === 0 ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                还没有路由：对话页拿不到任何模型。
-              </p>
+              <p className="mt-2 text-xs text-muted-foreground">还没有路由</p>
             ) : (
               <div className="mt-2 space-y-2">
                 {draft.routes.map((route) => (
@@ -870,7 +839,7 @@ function AgentSection() {
                 ))}
               </ul>
               <p className="mt-1 text-xs text-muted-foreground">
-                要让它生效，去上面的「路由链」把 id 加进某条链。备用上游可以忽略这条。
+                要让它生效，去上面的「Route Chain」把 id 加进某条链。备用上游可以忽略这条。
               </p>
             </div>
           ) : null}
