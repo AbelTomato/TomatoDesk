@@ -131,26 +131,47 @@ cargo test --test first_token_latency -- --ignored --nocapture
 
 测量脚本的坑记一笔：只调 `AcpProcess::kill()` 不够。Windows 上它只杀直接子进程，Codex 是 `npx.cmd → cmd.exe → node.exe`，`cmd.exe` 死了 `node.exe` 还握着管道，读侧任务等不到 EOF，测试跑完不退出。用例里用 `taskkill /F /T /PID` 按整棵树收尸，pid 取自 `AcpProcess::pid()`。
 
+## 首启计时与安装体积
+
+装完之后「双击多久能看见界面」只能量打包版。两个坑先说：
+
+1. **必须经资源管理器启动。** 从工具沙箱里 `Start-Process` 拉起的打包版没有 WebView2 渲染进程，界面白屏、也不建库，量出来的时间是假的。用 `explorer.exe <某个 .cmd>` 起，才是用户的双击路径。
+2. **`t0` 取进程 `StartTime`**，不要用脚本开始时间。拿 `Get-Process tomatodesk | Sort-Object StartTime -Descending` 过滤安装目录，再用 CDP 轮询 `http://127.0.0.1:<port>/json/list`，`Runtime.evaluate` 读到 `readyState === 'complete'` 且正文超过 20 字才算界面可读（主窗和随手记面板是两个 page target，任一个到即可）。
+
+启动脚本用环境变量指路，不要动生产 profile：
+
+```bat
+set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9232
+set WEBVIEW2_USER_DATA_FOLDER=%TEMP%\tomatodesk-probe-profile
+start "" "<安装目录>\tomatodesk.exe"
+```
+
+2026-12-09 实测（0.9.3 打包版、热缓存、全新 WebView2 profile）：界面可读 **1.67–1.75 秒**，三个数落在 1.7 秒附近，浮动比 CDP 判据本身还小。
+
+体积口径：安装包看 `bundle\nsis\*.exe`；装后总量与 `tomato-agent/` 文件数用 `Get-ChildItem -Recurse -File | Measure-Object Length -Sum`。0.9.3 基线是安装包 28.60 MiB、装后 87 文件 65.01 MiB、其中 `tomato-agent/` 84 文件 32.84 MiB。
+
 ## 历史链接回填脚本
 
-早期版本把整条 URL 当标题，列表里一批链接记录长得一样。`src-tauri/src/bin/backfill_capture_labels.rs` 用当前 `link_label` 规则重算缺失的标题与摘要，与应用内的即时保存、后台补全共用同一套命名。先退出 TomatoDesk，再按需运行：
+早期版本把整条 URL 当标题，列表里一批链接记录长得一样。`src-tauri/src/bin/backfill_capture_labels.rs` 用当前 `link_label` 规则重算缺失的标题与摘要，与应用内的即时保存、后台补全共用同一套命名。先退出 TomatoDesk，再按需运行（注意 `--features maintenance`，见下条）：
 
 ```bash
 # 预览：只打印将要发生的变化，不写库、不联网
-cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels
+cargo run --manifest-path src-tauri/Cargo.toml --features maintenance --bin backfill_capture_labels
 
 # 开发版数据目录（com.tomatodesk.app.dev）
-cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --dev
+cargo run --manifest-path src-tauri/Cargo.toml --features maintenance --bin backfill_capture_labels -- --dev
 
 # 确认后写库：先用 VACUUM INTO 备份到库文件旁的 backup/
-cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply
+cargo run --manifest-path src-tauri/Cargo.toml --features maintenance --bin backfill_capture_labels -- --apply
 
 # 额外联网抓页面标题与描述，来源记为 http_meta；抓不到时退回 URL 推导并记为 url
-cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply --fetch
+cargo run --manifest-path src-tauri/Cargo.toml --features maintenance --bin backfill_capture_labels -- --apply --fetch
 
 # 重写同来源的记录（例如把历史 url 来源的 7 条重新处理一次）
-cargo run --manifest-path src-tauri/Cargo.toml --bin backfill_capture_labels -- --apply --fetch --force
+cargo run --manifest-path src-tauri/Cargo.toml --features maintenance --bin backfill_capture_labels -- --apply --fetch --force
 ```
+
+- 这个 bin 挂在 `maintenance` feature 后面（`Cargo.toml` 的 `required-features`）。原因：`src/bin/` 下的每个 bin 都会被建成独立可执行文件，Tauri 打包时还会把它当 sidecar 塞进安装包——实测多带一个 4.86 MB、用户用不到的裸 exe，也扩大了杀软误报面。发布构建不带这个 feature，所以安装包里没有它。跑它的单测要显式加 feature：`cargo test --features maintenance --bin backfill_capture_labels`。
 
 - `--db <path>` 显式指定库文件；缺省按 `APPDATA` + identifier 找默认数据目录，路径不存在时直接报错，不会新建空库。
 - `--source <url|http_meta>` 指定写入标签的来源，缺省在 `--fetch` 时为 `http_meta`、否则为 `url`；`--source http_meta` 必须配合 `--fetch`。
@@ -211,7 +232,17 @@ Agent 必须用 **64 位** Python 3.12 构建。机器上同时装了 `Python312
 <安装目录>\tomato-agent\_internal\...
 ```
 
-打包目录里（`%TEMP%\TomatoDesk\cargo-target\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考：Router 9.19 MB + agent 30.48 MB（82 个文件），NSIS 安装包 30.81 MB；对比 0.1.0 的 3.5 MB，增量约 27 MB。
+打包目录里（`%TEMP%\TomatoDesk\cargo-target\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考（2026-12-09 复测）：Router 9.19 MiB + agent 32.84 MiB（84 个文件），装后整目录 87 文件 / 65.01 MiB，NSIS 安装包 28.60 MiB。
+
+### 卸载钩子（`src-tauri/windows/hooks.nsh`）
+
+网关按设计不随 Desk 退出（Codex Desktop 也连 8787），所以用户可能没关网关就卸载：`tomato-router.exe` 被占用，模板里的 `Delete` 会静默失败，留下一个 9 MB 孤儿。`bundle.windows.nsis.installerHooks` 把 `windows/hooks.nsh` 挂到 `NSIS_HOOK_PREUNINSTALL`：
+
+1. Restart Manager 关停占用 `$INSTDIR\tomato-router.exe` 与 `$INSTDIR\tomato-agent\tomato-agent.exe` 的进程（系统能力，不用装 NSIS 插件）。
+2. 它靠 `WM_CLOSE`，对无窗口的控制台进程不一定生效，所以按「`Path` 落在 `$INSTDIR` 下」兜底强杀一次——**判据是路径不是进程名**，另一个安装目录里的同名 router 不会被误伤（已实测）。
+3. `Sleep 600` 等句柄释放，再让模板的 `Delete` 正常执行。
+
+调用方式必须是 `!insertmacro RestartManager_ShutdownFile`。标准 NSIS 库会用 ``!define X `!insertmacro ...` `` 给 `${}` 简写，`RestartManager.nsh` 没有这一层，写 `${RestartManager_ShutdownFile}` 会报 `Invalid command`。改完钩子先单独跑一遍 `makensis`：`%LOCALAPPDATA%\tauri\NSIS\makensis.exe /INPUTCHARSET UTF8 <release>\nsis\x64\installer.nsi`。
 
 ## CI 与 GitHub Release
 
