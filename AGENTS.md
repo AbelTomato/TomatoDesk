@@ -32,7 +32,8 @@
 - WSL 内的 Linux Rust 工具链位于 `/home/abeltomato/.cargo/bin`，当前 `cargo` 为 1.99.0。
 - Windows 端 Rust 工具链位于 `C:\Users\AbelTomato\.cargo\bin`，当前 `cargo`/`rustc` 为 1.99.1，活动 toolchain 为 `stable-x86_64-pc-windows-msvc`。
 - Windows 目标的 Rust 检查和构建必须使用 Windows Cargo。优先调用 `scripts/windows-cargo.ps1`，不要直接使用 WSL Cargo 代替 Windows MSVC 工具链。
-- 从 WSL 调用 Windows Cargo 时，使用 `wslpath -w` 将仓库路径转换为 Windows UNC 路径；包装脚本会将 `CARGO_TARGET_DIR` 放到 `%TEMP%\TomatoDesk\cargo-target` 并关闭增量编译。
+- 从 WSL 调用 Windows Cargo 时，使用 `wslpath -w` 将仓库路径转换为 Windows UNC 路径；包装脚本会把 `CARGO_TARGET_DIR` 指向仓库外的 `D:\AbelTomato_Files\Developer\build-cache\tomatodesk`（见 `docs/development.md` 的「构建缓存布局」）并关闭增量编译。
+- **禁止为并行构建另设 target 目录。** 所有入口共用同一个缓存目录，并行时 cargo 自己排队等文件锁；另设 `CARGO_TARGET_DIR` 会多出一份完整冷编缓存，且没有脚本会回收它。
 - 不要把 Windows Cargo 的 target 目录放在 `\\wsl.localhost` 文件系统中，否则可能因增量编译锁文件或原子移动失败而构建失败。
 
 需要确认调用方式时，先看 `docs/development.md` 的“从 WSL 调用 Windows Cargo”章节；任务进度和已验证结果看 `docs/execution-plans/tomatodesk-mvp.md` 以及当天的 `docs/development-logs/YYYY-MM-DD.md`。

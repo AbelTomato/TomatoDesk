@@ -33,6 +33,28 @@ pnpm tauri:dev
 
 - 邮件连接器联调可用 `src-tauri/tests/email_probe.rs`（默认 `#[ignore]`）：设置 `TOMATODESK_IMAP_HOST` / `TOMATODESK_IMAP_USER` / `TOMATODESK_IMAP_PASS` 后运行 `cargo test --manifest-path src-tauri/Cargo.toml probe_imap -- --ignored --nocapture`；不设账号时只验证 TLS 握手与服务器问候。包装脚本会吞掉裸 `--`，这条直接调 cargo。背景见 `docs/execution-plans/2026-11-26-inbox-email-connector.md`。
 
+## 构建缓存布局
+
+Rust 编译缓存统一放在仓库外的 `D:\AbelTomato_Files\Developer\build-cache\tomatodesk`。路径由 `scripts/setup-build-cache.ps1` 写进 `.cargo/config.toml` 的 `[build] target-dir`；该文件是本机配置，已加进 `.gitignore`，不入库（CI 上没有这个文件，走 runner 的默认目录）。
+
+```powershell
+./scripts/setup-build-cache.ps1
+```
+
+- 新克隆或换机器后先跑一次。`windows-cargo.ps1` 与 `build-installer.ps1` 会自己调用它，直接跑这两个脚本不需要单独执行。
+- **为什么不放 `%TEMP%`**：那是系统存储感知的清扫区。2026-12-08 出现过 `CACHEDIR.TAG` 消失、`libsqlite3-sys` 的 `bindgen.rs` 丢失，而指纹仍判「构建脚本是最新的」，`include!` 直接失败。缓存放在会被清扫的位置，等于让它自己坏掉。
+- **为什么不放 `\\wsl.localhost`**：Windows Cargo 在 UNC 路径上创建增量锁文件与原子重命名会失败，见下节。
+- **所有入口都落这一个目录**：裸 `cargo`、`pnpm tauri:dev`、两个包装脚本、自动化任务。不要为并行构建另设 `CARGO_TARGET_DIR` —— cargo 对同一 target 加独占锁，第二个进程会打印 `Blocking waiting for file lock` 并排队，等几十秒远小于一次冷编。
+- 单一目录带来一个摩擦：dev 实例运行中执行 `cargo build` 会撞「exe 被占用」（Windows 不能覆盖运行中的 exe）。`cargo test` / `clippy` / `check` 不产出同名 exe，`tauri build` 走 `release/`，都不受影响。
+- `[profile.dev]` 只保留行号级调试信息（`debug = "line-tables-only"`），依赖不带调试信息（`[profile.dev.package."*"] debug = false`）。断点与 panic 回溯仍有文件名与行号，但悬停看不到变量值。这是 `debug = true` 下单个 `.pdb` 到 250 MB 的直接原因。
+- 查看与回收：
+
+```powershell
+./scripts/clean-build-cache.ps1          # 只读：列出各目录体积
+./scripts/clean-build-cache.ps1 -Purge   # 清遗留目录（src-tauri\target、%TEMP%\TomatoDesk\cargo-*、artifacts\cargo-target）
+./scripts/clean-build-cache.ps1 -Reset   # 清主缓存，下次全量重编
+```
+
 ## Agent 联调与假 harness
 
 M1 的 ACP 链路不依赖真实 harness：`src-tauri/src/bin/fake_acp_agent.rs` 是一个只吐协议帧的假 agent，由 `fixtures` feature 门控，**发布构建不带它**。
@@ -232,7 +254,7 @@ Agent 必须用 **64 位** Python 3.12 构建。机器上同时装了 `Python312
 <安装目录>\tomato-agent\_internal\...
 ```
 
-打包目录里（`%TEMP%\TomatoDesk\cargo-target\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考（2026-12-09 复测）：Router 9.19 MiB + agent 32.84 MiB（84 个文件），装后整目录 87 文件 / 65.01 MiB，NSIS 安装包 28.60 MiB。
+打包目录里（`D:\AbelTomato_Files\Developer\build-cache\tomatodesk\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考（2026-12-09 复测）：Router 9.19 MiB + agent 32.84 MiB（84 个文件），装后整目录 87 文件 / 65.01 MiB，NSIS 安装包 28.60 MiB。
 
 ### 卸载钩子（`src-tauri/windows/hooks.nsh`）
 
@@ -354,7 +376,7 @@ powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass \
   -File "${project_win_path}\\scripts\\windows-cargo.ps1" check
 ```
 
-脚本默认使用 `%TEMP%\TomatoDesk\cargo-target` 作为 `CARGO_TARGET_DIR`，也支持 `build`、`clippy` 和 `test` 命令以及额外 Cargo 参数，例如 `... build --release`。这样可以避免 Windows Cargo 在 `\\wsl.localhost` 文件系统中创建增量编译锁文件失败。
+脚本把 `scripts/setup-build-cache.ps1` 解析出的仓库外缓存目录（见「构建缓存布局」）作为 `CARGO_TARGET_DIR`，也支持 `build`、`clippy` 和 `test` 命令以及额外 Cargo 参数，例如 `... build --release`。这样可以避免 Windows Cargo 在 `\\wsl.localhost` 文件系统中创建增量编译锁文件失败。
 
 ## 推荐的 IDE 配置
 

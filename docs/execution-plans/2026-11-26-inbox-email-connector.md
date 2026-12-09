@@ -456,7 +456,7 @@ cargo add tokio --features rt      # 现有 features 为 time，补 rt 以使用
 - 复跑方式（PowerShell；包装脚本会吞掉裸 `--`，这里直接调 cargo）：
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $env:TEMP "TomatoDesk\cargo-target"
+# 构建缓存由 .cargo/config.toml 统一指定（scripts/setup-build-cache.ps1 生成），不要再手动设 CARGO_TARGET_DIR
 $env:TOMATODESK_IMAP_HOST = "imap.163.com"
 $env:TOMATODESK_IMAP_USER = "you@163.com"
 $env:TOMATODESK_IMAP_PASS = "授权码"
