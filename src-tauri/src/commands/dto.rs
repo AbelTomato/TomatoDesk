@@ -1,13 +1,9 @@
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::HashSet;
 
 use crate::{
     commands::error::{CommandError, CommandResult},
-    domain::agent::{
-        DataScopes, HarnessKind, McpInjection, ProbeStatus, Provider, ProviderEndpoint,
-        ProviderEnv, ProviderKind,
-    },
     domain::{
         CaptureCursor, CaptureKind, CapturePageQuery, CaptureSort, EmailTls, InboxAction,
         InboxMessageCursor, InboxPageQuery, InboxRuleAction, InboxRuleFilter, InboxRuleForm,
@@ -976,113 +972,6 @@ impl CreateAgentConversationInput {
     }
 }
 
-/// 描述符上限。都是防止「一次粘贴把库撑爆」的量级，不是业务约束。
-const MAX_PROVIDER_LABEL_LENGTH: usize = 64;
-const MAX_PROVIDER_COMMAND_LENGTH: usize = 1_024;
-const MAX_PROVIDER_ARGS: usize = 16;
-const MAX_PROVIDER_ENV: usize = 32;
-const MAX_ENV_VALUE_LENGTH: usize = 4_096;
-
-/// 保存 harness 描述符。`id` 留空即新建。
-///
-/// 不收 `cwd` / `kind` / `readonly` / 探测结果：这几项由后端归位
-/// （见 `AgentRuntime::save_provider`），前端传了也不该生效。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SaveAgentProviderInput {
-    #[serde(default)]
-    pub id: String,
-    /// snake_case 的 harness 名。这里收字符串而不是枚举，为了把非法值报成
-    /// 「不认识的 harness」，而不是笼统的 `input is invalid`。
-    pub harness: String,
-    pub label: String,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: Vec<ProviderEnv>,
-    #[serde(default = "enabled_by_default")]
-    pub enabled: bool,
-}
-
-fn enabled_by_default() -> bool {
-    true
-}
-
-impl SaveAgentProviderInput {
-    pub(super) fn into_provider(self) -> CommandResult<Provider> {
-        let harness = match self.harness.trim() {
-            "tomato_agent" => HarnessKind::TomatoAgent,
-            "codex" => HarnessKind::Codex,
-            "custom" => HarnessKind::Custom,
-            "opencode" => {
-                return Err(CommandError::validation(
-                    "opencode 适配推迟到 v1.1，当前不支持",
-                ));
-            }
-            other => {
-                return Err(CommandError::validation(format!(
-                    "不认识的 harness：{other}"
-                )));
-            }
-        };
-        if self.args.len() > MAX_PROVIDER_ARGS {
-            return Err(CommandError::validation(format!(
-                "args 最多 {MAX_PROVIDER_ARGS} 项"
-            )));
-        }
-        if self.env.len() > MAX_PROVIDER_ENV {
-            return Err(CommandError::validation(format!(
-                "env 最多 {MAX_PROVIDER_ENV} 项"
-            )));
-        }
-        for item in &self.env {
-            if item.value.chars().count() > MAX_ENV_VALUE_LENGTH {
-                return Err(CommandError::validation(format!(
-                    "{} 的值超过 {MAX_ENV_VALUE_LENGTH} 个字符",
-                    item.name
-                )));
-            }
-        }
-        Ok(Provider {
-            id: self.id,
-            kind: ProviderKind::Acp,
-            harness,
-            label: required_text("label", self.label, MAX_PROVIDER_LABEL_LENGTH)?,
-            command: required_text("command", self.command, MAX_PROVIDER_COMMAND_LENGTH)?,
-            args: self
-                .args
-                .into_iter()
-                .map(|arg| arg.trim().to_owned())
-                .filter(|arg| !arg.is_empty())
-                .collect(),
-            // 后端按 id 派生，传入值不作数。
-            cwd: String::new(),
-            env: self.env,
-            endpoint: ProviderEndpoint::Chat,
-            mcp_injection: McpInjection::Acp,
-            readonly: true,
-            enabled: self.enabled,
-            probe_status: ProbeStatus::Unknown,
-            last_error: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentProviderIdInput {
-    pub id: String,
-}
-
-impl AgentProviderIdInput {
-    pub(super) fn validate(self) -> CommandResult<String> {
-        required_text("id", self.id, MAX_PROVIDER_ID_LENGTH)
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendAgentMessageInput {
@@ -1111,8 +1000,10 @@ pub struct SaveRouterConfigInput {
 }
 
 impl SaveRouterConfigInput {
-    /// 只做「尺寸与形状」的上限，不复制 Router 的语义校验：
-    /// 地址合不合法、路由链有没有指向不存在的 provider，都交给 `--check` 判。
+    /// 只做「尺寸与形状」的上限，不复制 Router 的语义校验。
+    ///
+    /// v1.0.1 起保存不再起 `--check` 子进程，所以这里要多挡一层地址 scheme：
+    /// 没有 `http(s)://` 的地址会让网关启动即失败，而表单里看不出异常。
     pub(super) fn validate(self) -> CommandResult<(RouterConfig, Option<String>)> {
         let RouterConfig {
             server,
@@ -1144,6 +1035,16 @@ impl SaveRouterConfigInput {
             if provider.base_url.chars().count() > MAX_BASE_URL_LENGTH {
                 return Err(CommandError::validation(format!(
                     "base_url 不能超过 {MAX_BASE_URL_LENGTH} 个字符"
+                )));
+            }
+            // 保存不再走 `--check`，这里必须挡住「没有 scheme 的地址」：
+            // 它会让 Router 启动即失败，而用户在表单里看不出任何异常。
+            if !(provider.base_url.starts_with("http://")
+                || provider.base_url.starts_with("https://"))
+            {
+                return Err(CommandError::validation(format!(
+                    "provider「{}」的上游地址必须以 http:// 或 https:// 开头",
+                    provider.id
                 )));
             }
             if let Some(name) = provider.name.as_mut() {
@@ -1187,6 +1088,17 @@ impl SaveRouterConfigInput {
             self.expected_hash,
         ))
     }
+}
+
+/// 网关重载的结果。
+///
+/// `reloaded == false` 表示当时没有可用实例（配置已保存，但还没有网关读它）；
+/// 界面据此决定要不要顺手 `ensure` 一次。重载失败也算 `false`，原因在 `message`。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayReloadOutcome {
+    pub reloaded: bool,
+    pub message: String,
 }
 
 /// 存 / 迁移 / 删除一个 provider 的上游密钥。
@@ -1244,35 +1156,4 @@ impl AgentConversationInput {
     pub(super) fn validate(self) -> CommandResult<String> {
         required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)
     }
-}
-
-/// 数据域开关入参：五个都要显式给出，避免「漏传一个键」被静默当成关闭或开启。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentDataScopesInput {
-    pub captures: bool,
-    pub tasks: bool,
-    pub inbox: bool,
-    pub repos: bool,
-    pub email_body: bool,
-}
-
-impl AgentDataScopesInput {
-    pub(super) fn into_scopes(self) -> DataScopes {
-        DataScopes {
-            captures: self.captures,
-            tasks: self.tasks,
-            inbox: self.inbox,
-            repos: self.repos,
-            email_body: self.email_body,
-        }
-    }
-}
-
-/// 总开关入参。只有一个布尔值，`deny_unknown_fields` 仍然保留：
-/// 传错键名时宁可报错，也不要静默当成「关掉」。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentEnabledInput {
-    pub enabled: bool,
 }

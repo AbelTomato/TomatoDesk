@@ -4,17 +4,17 @@ use tauri::State;
 
 use crate::{
     application::agent::{
-        AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW, RouterConfigService,
-        RouterConfigView, SaveOutcome,
+        AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW, ReloadOutcome,
+        RouterConfigService, RouterConfigView, SaveOutcome,
     },
-    domain::agent::{Conversation, ConversationSummary, DataScopes, Message, Provider},
+    domain::agent::{Conversation, ConversationSummary, Message, Provider},
 };
 
 use super::{
     dto::{
-        AgentConversationInput, AgentDataScopesInput, AgentEnabledInput, AgentMessagesInput,
-        AgentProviderIdInput, CreateAgentConversationInput, RouterProviderKeyInput,
-        SaveAgentProviderInput, SaveRouterConfigInput, SendAgentMessageInput, parse_input,
+        AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
+        GatewayReloadOutcome, RouterProviderKeyInput, SaveRouterConfigInput, SendAgentMessageInput,
+        parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -89,50 +89,6 @@ pub(super) fn list_agent_providers_in(runtime: &AgentRuntime) -> CommandResult<V
     runtime.providers().map_err(Into::into)
 }
 
-/// 新建或更新描述符。返回落库后的版本：`cwd`、探测状态与时间戳都由后端补。
-pub(super) fn save_agent_provider_in(
-    runtime: &AgentRuntime,
-    input: SaveAgentProviderInput,
-) -> CommandResult<Provider> {
-    let provider = input.into_provider()?;
-    runtime.save_provider(provider).map_err(Into::into)
-}
-
-/// 删描述符。被会话引用时会失败——那时只能禁用。
-pub(super) fn delete_agent_provider_in(
-    runtime: &AgentRuntime,
-    input: AgentProviderIdInput,
-) -> CommandResult<bool> {
-    let id = input.validate()?;
-    runtime.delete_provider(&id).map_err(Into::into)
-}
-
-pub(super) fn get_agent_data_scopes_in(runtime: &AgentRuntime) -> CommandResult<DataScopes> {
-    runtime.data_scopes().map_err(Into::into)
-}
-
-pub(super) fn save_agent_data_scopes_in(
-    runtime: &AgentRuntime,
-    input: AgentDataScopesInput,
-) -> CommandResult<DataScopes> {
-    runtime
-        .save_data_scopes(input.into_scopes())
-        .map_err(Into::into)
-}
-
-/// 总开关的当前值。界面启动时读一次，不探测、不起进程。
-pub(super) fn get_agent_enabled_in(runtime: &AgentRuntime) -> CommandResult<bool> {
-    Ok(runtime.is_enabled())
-}
-
-/// 保存总开关。打开时后端会顺手补齐内置描述符，界面不用再点一次「探测」。
-pub(super) fn save_agent_enabled_in(
-    runtime: &AgentRuntime,
-    input: AgentEnabledInput,
-) -> CommandResult<bool> {
-    runtime.set_enabled(input.enabled).map_err(Into::into)
-}
-
 #[tauri::command]
 pub fn list_agent_conversations(
     runtime: State<'_, Arc<AgentRuntime>>,
@@ -197,48 +153,6 @@ pub fn list_agent_providers(runtime: State<'_, Arc<AgentRuntime>>) -> CommandRes
     list_agent_providers_in(&runtime)
 }
 
-#[tauri::command]
-pub fn save_agent_provider(
-    runtime: State<'_, Arc<AgentRuntime>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<Provider> {
-    save_agent_provider_in(&runtime, parse_input(input)?)
-}
-
-#[tauri::command]
-pub fn delete_agent_provider(
-    runtime: State<'_, Arc<AgentRuntime>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<bool> {
-    delete_agent_provider_in(&runtime, parse_input(input)?)
-}
-
-#[tauri::command]
-pub fn get_agent_data_scopes(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<DataScopes> {
-    get_agent_data_scopes_in(&runtime)
-}
-
-#[tauri::command]
-pub fn save_agent_data_scopes(
-    runtime: State<'_, Arc<AgentRuntime>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<DataScopes> {
-    save_agent_data_scopes_in(&runtime, parse_input(input)?)
-}
-
-#[tauri::command]
-pub fn get_agent_enabled(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<bool> {
-    get_agent_enabled_in(&runtime)
-}
-
-#[tauri::command]
-pub fn save_agent_enabled(
-    runtime: State<'_, Arc<AgentRuntime>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<bool> {
-    save_agent_enabled_in(&runtime, parse_input(input)?)
-}
-
 /// 只读探测网关：不拉起进程、不改配置。
 pub(super) async fn get_agent_router_status_in(
     gateway: &GatewayRuntime,
@@ -292,35 +206,52 @@ pub fn get_agent_router_config(
     get_agent_router_config_in(&service)
 }
 
-/// 保存网关配置：`--check` 过了才落盘，然后让运行中的实例重载。
+/// 保存网关配置：形状校验过了就落盘。
 ///
-/// 校验失败也返回 `Ok`（`saved == false` + Router 原文）：那是用户改一改就能过的
-/// 情况，不该被包成「命令失败」——界面需要把原话展示出来。
-pub(super) async fn save_agent_router_config_in(
+/// 不再起 `--check` 子进程，也不再在保存里等网关重载——那两步都可能无界等待，
+/// 表现是「按钮一直转圈」。重载是独立命令，失败只提示，不影响「已保存」。
+///
+/// 形状校验不通过也返回 `Ok`（`saved == false` + 一句定位到字段的话）：
+/// 那是用户改一改就能过的情况，不该被包成「命令失败」。
+pub(super) fn save_agent_router_config_in(
     service: &RouterConfigService,
-    gateway: &GatewayRuntime,
     input: SaveRouterConfigInput,
 ) -> CommandResult<SaveOutcome> {
     let (config, expected_hash) = input.validate()?;
-    let mut outcome = service
+    service
         .save(&config, expected_hash.as_deref())
-        .await
-        .map_err(CommandError::internal)?;
-    if outcome.saved {
-        outcome.reload = gateway.reload().await;
-    }
-    Ok(outcome)
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
-pub async fn save_agent_router_config(
+pub fn save_agent_router_config(
     service: State<'_, Arc<RouterConfigService>>,
-    gateway: State<'_, Arc<GatewayRuntime>>,
     input: Option<serde_json::Value>,
 ) -> CommandResult<SaveOutcome> {
-    let service = Arc::clone(service.inner());
+    save_agent_router_config_in(&service, parse_input(input)?)
+}
+
+/// 让运行中的网关重新读配置。保存成功后由界面单独调用。
+///
+/// 整体 8 秒封顶（应用层自己还有 6 秒）：`/admin/reload` 失败会升级成「停掉自己
+/// 拉起的实例再重启」，那一段最长 10 秒就绪等待。保存已经落盘，这里超时只影响提示。
+#[tauri::command]
+pub async fn reload_agent_gateway(
+    gateway: State<'_, Arc<GatewayRuntime>>,
+) -> CommandResult<GatewayReloadOutcome> {
     let gateway = Arc::clone(gateway.inner());
-    save_agent_router_config_in(&service, &gateway, parse_input(input)?).await
+    let outcome =
+        match tokio::time::timeout(std::time::Duration::from_secs(8), gateway.reload()).await {
+            Ok(outcome) => outcome,
+            Err(_) => ReloadOutcome {
+                reloaded: false,
+                message: "网关重载超时（8 秒）：配置已保存，下次启动会读取新配置".into(),
+            },
+        };
+    Ok(GatewayReloadOutcome {
+        reloaded: outcome.reloaded,
+        message: outcome.message,
+    })
 }
 
 /// 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回声任何内容。

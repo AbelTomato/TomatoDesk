@@ -11,10 +11,7 @@ mod config;
 mod probe;
 mod spawn;
 
-pub use config::{
-    CheckError, CheckReport, ProviderSection, RouteSection, RouterConfig, ServerSection, WireApi,
-    check,
-};
+pub use config::{ProviderSection, RouteSection, RouterConfig, ServerSection, WireApi};
 pub use probe::{
     DEFAULT_PORT, ProviderHealth, RouterMode, RouterStatus, admin_reload, probe, read_providers,
 };

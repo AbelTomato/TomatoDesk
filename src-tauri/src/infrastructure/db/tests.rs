@@ -5,7 +5,7 @@ use crate::domain::{
     InboxRuleFilter, InboxRuleForm, InboxRulePreview, InboxScope, InboxSourceKind, InboxTab,
     KeysetCursor, LabelSource, NewCapture, NewInboxMessage, NewSyncRun, NewTask, ReadBackAction,
     ReadBackErrorKind, SyncRunStatus, TaskPageQuery, TaskStatus, ThreadKind, ThreadQuery,
-    ThreadRelationship, ThreadState, ThreadSummary, TriageOutcome, agent::DATA_SCOPES_KEY,
+    ThreadRelationship, ThreadState, ThreadSummary, TriageOutcome,
 };
 use crate::infrastructure::email::{EmailConfig, account_id};
 use crate::infrastructure::link_label::LinkLabels;
@@ -2024,16 +2024,6 @@ fn opening_a_v12_database_adds_app_settings() {
         database.migrated_to(),
         Some(15),
         "opening a v12 database lands on the latest version"
-    );
-    // 新表空着就是默认全开，不需要预置一行。
-    assert_eq!(database.settings().get(DATA_SCOPES_KEY).unwrap(), None);
-    database
-        .settings()
-        .set(DATA_SCOPES_KEY, r#"{"captures":false}"#)
-        .unwrap();
-    assert_eq!(
-        database.settings().get(DATA_SCOPES_KEY).unwrap().as_deref(),
-        Some(r#"{"captures":false}"#)
     );
     // 迁移不能碰旧数据。
     assert!(database.captures().get("legacy-capture").unwrap().is_some());

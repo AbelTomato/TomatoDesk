@@ -17,7 +17,6 @@ import { useToolbarSlot } from "../../app/useToolbar";
 import { Badge, Button, Row, Select } from "../../components/ui";
 import {
   ensureAgentGateway,
-  getAgentEnabled,
   getAgentRouterConfig,
   getAgentRouterStatus,
   type AgentGatewayReport,
@@ -29,7 +28,6 @@ import {
   MESSAGE_WINDOW,
   type NewConversationChoice,
 } from "./agentStore";
-import AgentDisabledBanner from "./AgentDisabledBanner";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
@@ -47,8 +45,6 @@ function ChatPage() {
   const [probing, setProbing] = useState(false);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [startingGateway, setStartingGateway] = useState(false);
-  /** 总开关。`null` = 还没读出来：这时不拦发送，避免把「读取中」当成关闭。 */
-  const [agentEnabled, setAgentEnabled] = useState<boolean | null>(null);
   // 网关离线时的模型兜底：配置里明明有模型，下拉不该是空的。
   const [configModels, setConfigModels] = useState<string[]>([]);
   // 只影响「下一次新建」：已有会话的归属在创建时就定了，改这里不该偷偷改它们。
@@ -67,12 +63,6 @@ function ChatPage() {
     void getAgentRouterStatus()
       .then((report) => {
         if (alive) setGateway(report);
-      })
-      .catch(() => undefined);
-    // 总开关只读一次：它只在设置页被改，而改完回到对话页会重新挂载。
-    void getAgentEnabled()
-      .then((enabled) => {
-        if (alive) setAgentEnabled(enabled);
       })
       .catch(() => undefined);
     return () => {
@@ -112,8 +102,6 @@ function ChatPage() {
   }, []);
 
   const usable = hasUsableProvider(state.providers);
-  /** 总开关关着：历史照常渲染，但新建与发送都停。 */
-  const disabled = agentEnabled === false;
   const streaming = state.streamingId !== null;
   const activeConversation = state.conversations.find(
     (conversation) => conversation.id === state.activeId,
@@ -181,32 +169,36 @@ function ChatPage() {
             {providers.label}
           </Badge>
         ) : null}
-        {/* Agent 始终可选：只有一项时也显示，用户要能看见「我现在用的是哪个」。 */}
-        <Select
-          aria-label="新会话使用的 Agent"
-          title="新会话使用的 Agent（只影响新建会话）"
-          className="max-w-36"
-          value={choice.providerId ?? ""}
-          disabled={disabled || providerOptions.length === 0}
-          onChange={(event) =>
-            setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
-          }
-        >
-          <option value="">
-            {providerOptions.length === 0 ? "无可用 Agent" : "自动选择 Agent"}
-          </option>
-          {providerOptions.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.label}
-            </option>
-          ))}
-        </Select>
+        {/* 只有一条可用渠道时不摆下拉：它没有第二个选项，摆着只会让人以为需要选。
+            多于一条时仍然显式可选，用户要能看见「我现在用的是哪个」。 */}
+        {providerOptions.length > 1 ? (
+          <Select
+            aria-label="新会话使用的 Agent"
+            title="新会话使用的 Agent（只影响新建会话）"
+            className="max-w-36"
+            value={choice.providerId ?? ""}
+            onChange={(event) =>
+              setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
+            }
+          >
+            <option value="">自动选择 Agent</option>
+            {providerOptions.map((provider) => (
+              <option key={provider.id} value={provider.id}>
+                {provider.label}
+              </option>
+            ))}
+          </Select>
+        ) : providerOptions.length === 1 ? (
+          <Badge tone="outline" title="新会话使用的 Agent">
+            {providerOptions[0].label}
+          </Badge>
+        ) : null}
         <Select
           aria-label="新会话使用的模型"
           title="新会话使用的模型（只影响新建会话）"
           className="max-w-40"
           value={choice.model ?? ""}
-          disabled={disabled || modelOptions.length === 0}
+          disabled={modelOptions.length === 0}
           onChange={(event) =>
             setChoice((prev) => ({ ...prev, model: event.target.value || null }))
           }
@@ -218,7 +210,7 @@ function ChatPage() {
             </option>
           ))}
         </Select>
-        <Button size="sm" variant="ghost" disabled={disabled} onClick={createConversation}>
+        <Button size="sm" variant="ghost" onClick={createConversation}>
           新对话
         </Button>
       </div>
@@ -231,7 +223,6 @@ function ChatPage() {
     choice,
     startGateway,
     createConversation,
-    disabled,
   ]);
 
   useToolbarSlot({
@@ -254,7 +245,7 @@ function ChatPage() {
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border lg:flex">
         <div className="flex items-center justify-between px-3 py-2">
           <span className="text-xs font-medium text-muted-foreground">会话</span>
-          <Button size="sm" variant="ghost" disabled={disabled} onClick={createConversation}>
+          <Button size="sm" variant="ghost" onClick={createConversation}>
             新建
           </Button>
         </div>
@@ -291,9 +282,7 @@ function ChatPage() {
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {disabled ? <AgentDisabledBanner /> : null}
-
-        {!state.loading && !disabled && !usable ? (
+        {!state.loading && !usable ? (
           <ProviderBanner
             providers={state.providers}
             probing={probing}
@@ -314,7 +303,7 @@ function ChatPage() {
         />
 
         <Composer
-          disabled={disabled || !usable || !state.activeId}
+          disabled={!usable || !state.activeId}
           streaming={streaming}
           onSend={(text) => void agentStore.send(text)}
           onCancel={() => void agentStore.cancel()}

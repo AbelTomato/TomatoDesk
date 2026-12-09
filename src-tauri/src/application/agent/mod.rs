@@ -8,10 +8,9 @@ pub mod failure;
 pub mod gateway;
 pub mod router_config;
 pub mod session;
-pub mod settings;
 pub mod stream;
 
-pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource};
+pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource, ReloadOutcome};
 pub use router_config::{RouterConfigService, RouterConfigView, SaveOutcome};
 pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, SandboxPrune, TurnTimeouts};
 pub use stream::{EventSink, StreamHub, TauriSink};

@@ -63,6 +63,14 @@ impl RouterStatus {
         }
     }
 
+    /// 一条「不可用」的状态，给超时这类没有真实探测结果的路径用。
+    ///
+    /// 与探测结论区分开：`Absent` 表示端口没人监听，这里只是「我们没等到答案」，
+    /// 文案由调用方给，界面照常显示。
+    pub fn unavailable(port: u16, detail: impl Into<String>) -> Self {
+        Self::new(RouterMode::Absent, port).with_detail(detail)
+    }
+
     fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self

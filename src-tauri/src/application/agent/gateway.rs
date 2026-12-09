@@ -13,6 +13,7 @@
 use std::{
     net::TcpListener,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -28,6 +29,13 @@ use crate::infrastructure::{
     },
     secrets,
 };
+
+/// 启动（含探测、spawn、就绪等待）的总预算。超过就当作「没起来」返回，
+/// 绝不让界面停在无结论的状态。
+const ENSURE_TIMEOUT: Duration = Duration::from_secs(15);
+/// 重载的总预算。失败会升级成「停掉再重启」，那一段自己还有 10 秒就绪等待；
+/// 6 秒足够覆盖 `/admin/reload` 的正常耗时，超时后由调用方决定怎么提示。
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// 这个实例是谁的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,6 +58,30 @@ pub struct GatewayReport {
     pub providers: Vec<ProviderHealth>,
     /// 退到了非 8787 端口：Codex Desktop 需要改配置才能共用这个实例。
     pub desktop_needs_config: bool,
+}
+
+/// 一次重载的结论。`reloaded == false` 表示「没有可用的网关在读这份配置」，
+/// 界面据此决定要不要顺手 `ensure` 一次；失败原因放在 `message` 里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReloadOutcome {
+    pub reloaded: bool,
+    pub message: String,
+}
+
+impl ReloadOutcome {
+    fn done(message: impl Into<String>) -> Self {
+        Self {
+            reloaded: true,
+            message: message.into(),
+        }
+    }
+
+    fn skipped(message: impl Into<String>) -> Self {
+        Self {
+            reloaded: false,
+            message: message.into(),
+        }
+    }
 }
 
 struct State {
@@ -110,7 +142,25 @@ impl GatewayRuntime {
     ///
     /// 没有配置文件时**不拉起**：首次使用必须先录 provider（地址、密钥、模型映射），
     /// 空配置的 Router 起来也只会 503，反而让人以为「网关坏了」。
+    ///
+    /// 整体有 15 秒预算：探测 + spawn + 10 秒就绪等待串起来，慢磁盘或杀软扫描时
+    /// 可能超过调用方愿意等的时长；超时返回一条能显示的结论，而不是悬挂。
     pub async fn ensure(&self) -> GatewayReport {
+        match tokio::time::timeout(ENSURE_TIMEOUT, self.ensure_inner()).await {
+            Ok(report) => report,
+            Err(_) => GatewayReport {
+                source: GatewaySource::None,
+                status: RouterStatus::unavailable(
+                    self.preferred_port,
+                    "网关启动超时（15 秒）：请点「启动网关」重试，或检查端口是否被占用",
+                ),
+                providers: Vec::new(),
+                desktop_needs_config: false,
+            },
+        }
+    }
+
+    async fn ensure_inner(&self) -> GatewayReport {
         let mut state = self.state.lock().await;
         let token = self.token.as_deref();
 
@@ -207,11 +257,19 @@ impl GatewayRuntime {
         }
     }
 
-    /// 让运行中的实例重新读配置。保存闸成功后调用。
+    /// 让运行中的实例重新读配置。保存落盘后调用。
     ///
-    /// 没有可用实例时返回 `None`：先改配置、再点「启动网关」也是正常顺序，
-    /// 不该把它当成保存失败。重载失败只作为提示带回——文件已经落盘了。
-    pub async fn reload(&self) -> Option<String> {
+    /// 没有可用实例时 `reloaded == false`：先改配置、再点「启动网关」也是正常顺序，
+    /// 不该把它当成保存失败。重载失败同样返回 `false`，原因在 `message` 里——
+    /// 文件已经落盘了。整体 6 秒封顶，超时也只影响提示。
+    pub async fn reload(&self) -> ReloadOutcome {
+        match tokio::time::timeout(RELOAD_TIMEOUT, self.reload_inner()).await {
+            Ok(outcome) => outcome,
+            Err(_) => ReloadOutcome::skipped("网关重载超时：配置已保存，下次启动会读取新配置"),
+        }
+    }
+
+    async fn reload_inner(&self) -> ReloadOutcome {
         // 只在取端口时持锁：重载失败可能升级成重启，重启要重新拿锁。
         let port = {
             let state = self.state.lock().await;
@@ -220,11 +278,11 @@ impl GatewayRuntime {
         let token = self.token.as_deref();
         let status = router::probe(port, token).await;
         if !status.is_usable() {
-            return None;
+            return ReloadOutcome::skipped("网关未运行：配置已保存，启动网关后生效");
         }
         match router::admin_reload(port, token).await {
-            Ok(()) => Some("网关已重新加载配置".into()),
-            Err(error) => Some(self.restart_after_reload_failure(error).await),
+            Ok(()) => ReloadOutcome::done("网关已重新加载配置"),
+            Err(error) => self.restart_after_reload_failure(error).await,
         }
     }
 
@@ -235,7 +293,7 @@ impl GatewayRuntime {
     /// `Runtime::build` 会直接以「变量缺失」拒绝重载。这时候只提示「重载失败」，
     /// 界面看着像保存成功，流量却还打在旧 runtime 上——用户看到的是「上游 502」，
     /// 而中转站一条请求都没有。所以托管路径必须重启，附着路径只能提示。
-    async fn restart_after_reload_failure(&self, error: String) -> String {
+    async fn restart_after_reload_failure(&self, error: String) -> ReloadOutcome {
         let managed = {
             let mut state = self.state.lock().await;
             state
@@ -244,15 +302,21 @@ impl GatewayRuntime {
                 .is_some_and(ManagedRouter::is_running)
         };
         if !managed {
-            return format!("配置已保存，但网关重载失败：{error}");
+            return ReloadOutcome::skipped(format!("配置已保存，但网关重载失败：{error}"));
         }
         self.stop().await;
         let report = self.ensure().await;
         match report.source {
-            GatewaySource::Managed => format!("网关已重启以应用新配置（重载失败原因：{error}）"),
+            GatewaySource::Managed => {
+                ReloadOutcome::done(format!("网关已重启以应用新配置（重载失败原因：{error}）"))
+            }
             _ => match report.status.detail {
-                Some(detail) => format!("配置已保存，但网关重启失败：{detail}"),
-                None => format!("配置已保存，但网关重启失败（重载失败原因：{error}）"),
+                Some(detail) => {
+                    ReloadOutcome::skipped(format!("配置已保存，但网关重启失败：{detail}"))
+                }
+                None => ReloadOutcome::skipped(format!(
+                    "配置已保存，但网关重启失败（重载失败原因：{error}）"
+                )),
             },
         }
     }

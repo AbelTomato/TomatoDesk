@@ -1,7 +1,7 @@
 //! 真起 `tomatodesk --mcp-stdio` 子进程，走完整的 stdio 握手。
 //!
-//! 单测直接调 `handle_line`，验证不到三件事：stdout 只有协议帧、子进程能只读打开
-//! 同一份库、开关改动跨进程可见。这三件恰好是集成时最容易坏、又最难从报错里看出来的。
+//! 单测直接调 `handle_line`，验证不到两件事：stdout 只有协议帧、子进程能只读打开
+//! 同一份库。这两件恰好是集成时最容易坏、又最难从报错里看出来的。
 //!
 //! 用例自己写库、再让子进程读，所以哨兵数据都是真的落盘过的，不是构造出来的值。
 
@@ -17,7 +17,6 @@ use tomatodesk_lib::{
     domain::{
         CaptureKind, EnrichState, NewCapture, NewInboxMessage, NewSyncRun, NewTask, SyncRun,
         SyncRunStatus,
-        agent::{DATA_SCOPES_KEY, DataScopes},
     },
     infrastructure::db::Database,
 };
@@ -72,16 +71,14 @@ impl Drop for Fixture {
 }
 
 struct Seeded {
-    capture_id: String,
     message_id: String,
 }
 
-/// 建库、迁移、写入带哨兵的数据。返回详情工具要用的两个 id。
+/// 建库、迁移、写入带哨兵的数据。返回详情工具要用的消息 id。
 fn seed(database: &Path) -> Seeded {
     let db = Database::open(database).expect("建库并迁移");
 
-    let capture = db
-        .captures()
+    db.captures()
         .create(NewCapture {
             kind: CaptureKind::Note,
             source: "quick_capture".into(),
@@ -147,7 +144,6 @@ fn seed(database: &Path) -> Seeded {
         .expect("同步失败记录");
 
     Seeded {
-        capture_id: capture.id,
         message_id: ingested.message.id,
     }
 }
@@ -345,17 +341,6 @@ impl Drop for StdioServer {
     }
 }
 
-/// 直接改库里的开关，模拟设置页保存。
-///
-/// 父进程与子进程各持一个连接，子进程是只读的：这里写、那边下一次查询就能读到，
-/// 正是「保存即生效」要验证的路径。
-fn save_scopes(database: &Path, scopes: DataScopes) {
-    let db = Database::open(database).expect("打开库写开关");
-    db.settings()
-        .set(DATA_SCOPES_KEY, &scopes.to_json())
-        .expect("写开关");
-}
-
 // ---------------------------------------------------------------- 用例
 
 #[test]
@@ -390,102 +375,30 @@ fn every_tool_answers_over_stdio() {
     }
 }
 
+/// 详情工具就是用来给正文的：标题、正文都在，且没有「已省略」标记。
+///
+/// v1.0.1 起内置 Agent 默认拿到全部数据域（规范 §6.3），这条用例固定住
+/// 「详情能读到正文」这一半契约；`bodyOmitted` 分支随数据域开关一起删除。
 #[test]
-fn disabling_a_scope_hides_its_tools_and_rejects_calls() {
-    let fixture = Fixture::new();
-    seed(&fixture.database);
-    save_scopes(
-        &fixture.database,
-        DataScopes {
-            tasks: false,
-            ..DataScopes::default()
-        },
-    );
-    let mut server = StdioServer::spawn(&fixture.database, &fixture.dir);
-
-    let names = server.tool_names();
-    assert!(
-        !names.contains(&"list_tasks".to_owned()),
-        "关掉待办后不该再列出 list_tasks：{names:?}"
-    );
-    assert_eq!(names.len(), FROZEN_TOOLS.len() - 1);
-
-    // 旧会话可能拿着旧列表调用：这条路径必须被拦住，且不能带出任何任务内容。
-    let reply = server.tool("list_tasks", json!({}));
-    assert!(reply.is_error, "{}", reply.text);
-    assert!(
-        reply.text.contains("数据域已关闭：待办"),
-        "错误要说清是哪个域：{}",
-        reply.text
-    );
-    assert!(!reply.text.contains("跑 stdio 集成测试"), "{}", reply.text);
-}
-
-#[test]
-fn scope_changes_apply_without_restarting_the_server() {
+fn email_detail_includes_the_message_body() {
     let fixture = Fixture::new();
     let seeded = seed(&fixture.database);
     let mut server = StdioServer::spawn(&fixture.database, &fixture.dir);
-    assert_eq!(server.tool_names().len(), FROZEN_TOOLS.len());
 
-    // 设置页保存的等价动作：子进程还活着，开关在另一侧被改掉。
-    save_scopes(
-        &fixture.database,
-        DataScopes {
-            captures: false,
-            ..DataScopes::default()
-        },
-    );
-
-    let names = server.tool_names();
-    assert!(
-        !names.contains(&"list_captures".to_owned()),
-        "改动后的下一次 tools/list 就该少掉随记：{names:?}"
-    );
-    let reply = server.tool("get_capture", json!({ "id": seeded.capture_id }));
-    assert!(reply.is_error, "{}", reply.text);
-    assert!(reply.text.contains("数据域已关闭：随记"), "{}", reply.text);
-}
-
-#[test]
-fn email_body_switch_omits_the_message_body() {
-    let fixture = Fixture::new();
-    let seeded = seed(&fixture.database);
-
-    // 默认开：正文可见。
-    let mut open = StdioServer::spawn(&fixture.database, &fixture.dir);
-    let reply = open.tool("get_inbox_message", json!({ "id": seeded.message_id }));
+    let reply = server.tool("get_inbox_message", json!({ "id": seeded.message_id }));
     assert!(!reply.is_error, "{}", reply.text);
     let payload = reply.json();
+    assert_eq!(payload["title"], json!("有人在 PR 里提到你"));
     assert!(
         payload["body"]
             .as_str()
             .is_some_and(|body| body.contains(MAIL_BODY)),
-        "默认应当带正文：{payload}"
+        "详情应当带正文：{payload}"
     );
-    assert!(payload.get("bodyOmitted").is_none());
-    drop(open);
-
-    save_scopes(
-        &fixture.database,
-        DataScopes {
-            email_body: false,
-            ..DataScopes::default()
-        },
-    );
-
-    // 关掉后：摘要与标题还在，正文换成显式标记。
-    let mut closed = StdioServer::spawn(&fixture.database, &fixture.dir);
-    let reply = closed.tool("get_inbox_message", json!({ "id": seeded.message_id }));
-    assert!(!reply.is_error, "{}", reply.text);
-    let payload = reply.json();
-    assert_eq!(payload["bodyOmitted"], json!(true));
     assert!(
-        payload.get("body").is_none(),
-        "关掉正文后不该再带：{payload}"
+        payload.get("bodyOmitted").is_none(),
+        "正文始终可见，不该出现省略标记：{payload}"
     );
-    assert_eq!(payload["title"], json!("有人在 PR 里提到你"));
-    assert!(!reply.text.contains(MAIL_BODY), "{}", reply.text);
 }
 
 /// 白名单哨兵：这些值一个都不许漏。

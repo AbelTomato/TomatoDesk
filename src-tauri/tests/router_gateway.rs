@@ -1,7 +1,11 @@
-//! M2.2 端到端：`router.toml` 投影 → `--check` 闸 → 拉起 → 探测。
+//! M2.2 端到端：`router.toml` 投影 → 拉起 → 探测。
 //!
-//! 这一条测试把四件事串起来验：投影出的 TOML 能被 Router 解析、密钥能通过
+//! 这一条测试把三件事串起来验：投影出的 TOML 能被 Router 解析、密钥能通过
 //! 子进程环境注入、`/healthz` 与 `/v1/models` 的解析正确、退出时不带走进程。
+//!
+//! v1.0.1 起 Desk 不再 spawn `--check` 做保存闸门（规范 §5.4），所以这里也不再
+//! 验证「Router 会不会拒绝坏配置」——写盘前的形状校验在
+//! `application/agent/router_config.rs` 的单测里覆盖。
 //!
 //! 依赖真实 `tomato-router` 可执行文件（开发机上是同级仓库的 release 产物）。
 //! 找不到就跳过，不让 CI 因为没有 Router 而红——M0 与 M2 是两个独立仓库。
@@ -9,7 +13,7 @@
 use std::{collections::BTreeMap, net::TcpListener, path::PathBuf};
 
 use tomatodesk_lib::infrastructure::agent::router::{
-    ProviderSection, RouteSection, RouterConfig, RouterMode, ServerSection, WireApi, check, probe,
+    ProviderSection, RouteSection, RouterConfig, RouterMode, ServerSection, WireApi, probe,
     resolve_binary, spawn,
 };
 
@@ -59,48 +63,6 @@ fn sample(port: u16) -> RouterConfig {
             chain: vec!["relay".into()],
         }],
     }
-}
-
-#[tokio::test]
-async fn projected_config_passes_the_check_gate() {
-    let _guard = serial().await;
-    let Some(bin) = binary() else {
-        eprintln!("跳过：未找到 tomato-router 可执行文件");
-        return;
-    };
-    let directory = std::env::temp_dir().join(format!("tomatodesk-check-{}", std::process::id()));
-    let path = directory.join("router.toml");
-    sample(free_port()).write_to(&path).expect("写配置");
-
-    let report = check(&bin, &path).await.expect("跑 --check");
-    assert!(report.ok, "合法配置被拦下：{}", report.summary());
-    assert_eq!(report.stage, "structure");
-
-    let _ = std::fs::remove_dir_all(&directory);
-}
-
-#[tokio::test]
-async fn broken_config_is_rejected_by_router_itself() {
-    let _guard = serial().await;
-    let Some(bin) = binary() else {
-        eprintln!("跳过：未找到 tomato-router 可执行文件");
-        return;
-    };
-    let directory = std::env::temp_dir().join(format!("tomatodesk-bad-{}", std::process::id()));
-    let path = directory.join("router.toml");
-
-    // 空 base_url：Desk 侧刻意不做这套校验（规范 §5.4），必须由 Router 自己拦。
-    let mut config = sample(free_port());
-    config.providers[0].base_url = String::new();
-    config.write_to(&path).expect("写配置");
-
-    let report = check(&bin, &path).await.expect("跑 --check");
-    assert!(!report.ok, "非法配置居然通过了校验");
-    assert_eq!(report.stage, "structure");
-    assert!(!report.errors.is_empty());
-    assert!(!report.summary().is_empty());
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test]

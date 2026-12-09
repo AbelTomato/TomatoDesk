@@ -6,6 +6,7 @@ import {
   ensureAgentGateway,
   getAgentRouterConfig,
   getAgentRouterStatus,
+  reloadAgentGateway,
   saveAgentRouterConfig,
   saveAgentRouterKey,
   stopAgentGateway,
@@ -23,13 +24,13 @@ import { Field } from "./Field";
  * 网关配置表单。
  *
  * 四条约束决定了这里的形状：
- * 1. **真源是 `router.toml`。** 表单只是它的一个视图，路径直接显示出来；
- *    保存前由 Router 自己的 `--check` 判定，非法配置不落盘。
- * 2. **密钥不进文件。** 密钥随一次「保存」写入 Credential Manager，配置文件里
+ * 1. **真源是 `router.toml`。** 表单只是它的一个视图，路径直接显示出来。
+ * 2. **保存只做形状校验。** v1.0.1 起不再起 `--check` 子进程：那条链路是全流程
+ *    唯一没有超时的 await，对端不退出就会让按钮一直转圈。语义错误留给网关在
+ *    重载时用原话拒绝。
+ * 3. **保存与重载分开。** 保存落盘即返回；重载在后台跑，失败只提示，不回滚。
+ * 4. **密钥不进文件。** 密钥随一次「保存」写入 Credential Manager，配置文件里
  *    只有变量名——而且这个名字也不再让人填：后端按 provider id 派生。
- * 3. **一次保存 = 一个动作。** 密钥、id 改名后的凭据迁移、配置落盘都在同一次
- *    提交里完成，避免「密钥存了但配置没保存」和「改了 id 密钥失联」。
- * 4. **外部改过的文件不覆盖。** 打开时记指纹，保存时带回；对不上就停下并提示重新加载。
  */
 
 interface ModelRow {
@@ -181,6 +182,16 @@ function toConfig(draft: Draft): RouterConfig {
   };
 }
 
+/** 给一次 IPC 调用加兜底：后端出问题时按钮不能永远停在「保存中」。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      window.setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]);
+}
+
 function AgentSection() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [path, setPath] = useState("");
@@ -190,12 +201,8 @@ function AgentSection() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [stale, setStale] = useState(false);
   /** 文件不是合法 TOML：表单只读，保存一律拒绝。 */
   const [parseError, setParseError] = useState<string | null>(null);
-  /** 点过一次「保存」但存在路段警告：第二次才真的写。 */
-  const [acknowledged, setAcknowledged] = useState(false);
   /** 本次编辑里删掉的 provider id：保存时顺手清掉它们的凭据，别在凭据里留垃圾。 */
   const [removedIds, setRemovedIds] = useState<string[]>([]);
 
@@ -209,8 +216,6 @@ function AgentSection() {
     setHash(view.hash);
     setKeyProviders(view.keyProviders);
     setGateway(report);
-    setStale(false);
-    setErrors([]);
     setMessage(null);
     setParseError(view.parseError);
     setRemovedIds([]);
@@ -235,11 +240,6 @@ function AgentSection() {
     return draft.providers
       .map((provider) => provider.id.trim())
       .filter((id) => id && !referenced.has(id));
-  }, [draft]);
-
-  // 改了任何字段就撤销上一次的「仍要保存」：确认针对的是那一刻的配置。
-  useEffect(() => {
-    setAcknowledged(false);
   }, [draft]);
 
   const patchProvider = useCallback((rowId: string, patch: Partial<ProviderDraft>) => {
@@ -310,22 +310,48 @@ function AgentSection() {
   }, []);
 
   /**
-   * 一次保存做完三件事：写凭据（含改名迁移）→ 落配置 → 重新加载。
+   * 保存之后的网关同步：能重载就重载，没在跑就顺手拉起一次。
    *
-   * 顺序不能反：配置一落盘网关就会 reload，那时密钥必须已经在 Credential Manager 里。
+   * 不阻塞保存结果，也不把失败当成保存失败——文件已经落盘，用户下一步要的是
+   * 「能不能马上聊」，而不是一个需要自己再点一次的按钮。
+   */
+  const syncGateway = useCallback(async () => {
+    try {
+      const reloaded = await reloadAgentGateway();
+      if (reloaded.reloaded) {
+        setGateway(await getAgentRouterStatus().catch(() => null));
+        setMessage((current) => `${current ?? "已保存"}。${reloaded.message}`);
+        return;
+      }
+      const report = await ensureAgentGateway();
+      setGateway(report);
+      setMessage(
+        (current) =>
+          `${current ?? "已保存"}。${
+            report.status.mode === "ready" ? "网关已启动" : (report.status.detail ?? "网关未启动")
+          }`,
+      );
+    } catch (error) {
+      setMessage(
+        (current) =>
+          `${current ?? "已保存"}。网关同步失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      );
+    }
+  }, []);
+
+  /**
+   * 一次保存 = 写凭据（含改名迁移）→ 落配置 → 重新加载表单。
+   *
+   * 顺序不能反：配置一落盘网关就可能重载，那时密钥必须已经在 Credential Manager 里。
+   * 保存本身只做形状校验与写盘，网关同步在 `syncGateway` 里后台跑。
    */
   const save = useCallback(async () => {
     if (!draft) return;
-    if (orphanProviders.length > 0 && !acknowledged) {
-      setAcknowledged(true);
-      setFailed(false);
-      setMessage("有 provider 没有被任何路由引用，确认后会照此保存。");
-      return;
-    }
     setBusy(true);
-    setErrors([]);
-    setStale(false);
-    setAcknowledged(false);
+    setMessage("保存中…");
+    setFailed(false);
     try {
       for (const provider of draft.providers) {
         const providerId = provider.id.trim();
@@ -344,24 +370,36 @@ function AgentSection() {
         await saveAgentRouterKey({ providerId, clear: true });
       }
 
-      const outcome = await saveAgentRouterConfig({ config: toConfig(draft), expectedHash: hash });
-      setFailed(!outcome.saved);
-      setStale(outcome.stale);
-      setErrors(outcome.report?.errors.map((error) => `${error.code}：${error.message}`) ?? []);
-      const text =
-        outcome.saved && outcome.reload ? `${outcome.message}。${outcome.reload}` : outcome.message;
-      if (outcome.saved) {
-        // 重新读一遍：派生出来的变量名、改名后的「已有密钥」都要反映到界面上。
-        await load();
+      // 保存只做形状校验 + 落盘，不再等网关：后端同步返回，这里再加一层兜底，
+      // 保证任何异常都不会让按钮停在「保存中」。
+      const outcome = await withTimeout(
+        saveAgentRouterConfig({ config: toConfig(draft), expectedHash: hash }),
+        15_000,
+        "保存超时：没有在 15 秒内收到结果，请点「放弃修改」重新加载确认",
+      );
+      if (!outcome.saved) {
+        setFailed(true);
+        setMessage(outcome.message);
+        return;
       }
-      setMessage(text);
+      // 重新读一遍：派生出来的变量名、改名后的「已有密钥」都要反映到界面上。
+      await load();
+      // 路径 + 时刻：用户要能确认「这次点下去确实写进去了」，而不是靠按钮状态猜。
+      const savedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      setMessage(
+        outcome.stale
+          ? `${outcome.message}：${outcome.path}（${savedAt}）`
+          : `已保存到 ${outcome.path}（${savedAt}）`,
+      );
+      // 重载与启动都在后台跑，失败只追加一句，不影响「已保存」的结论。
+      void syncGateway();
     } catch (error) {
       setFailed(true);
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
-  }, [draft, hash, load, orphanProviders.length, acknowledged, removedIds]);
+  }, [draft, hash, load, removedIds, syncGateway]);
 
   const toggleGateway = useCallback(async () => {
     setBusy(true);
@@ -417,11 +455,6 @@ function AgentSection() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold tracking-tight">Agent 网关</h3>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            对话页的模型来自这个网关。配置真源是下面这个文件；保存前会用 Router 自己的
-            <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">--check</code>
-            校验，非法配置不会写入。
-          </p>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button size="sm" variant="outline" onClick={() => void toggleGateway()} disabled={busy}>
@@ -465,21 +498,6 @@ function AgentSection() {
             打开文件
           </Button>
         </div>
-      ) : null}
-      {stale ? (
-        <div className="mt-2 flex items-center gap-2">
-          <span className="text-sm text-warning">文件被外部修改过，本次没有写入。</span>
-          <Button size="sm" variant="outline" onClick={() => void load()}>
-            重新加载
-          </Button>
-        </div>
-      ) : null}
-      {errors.length > 0 ? (
-        <ul className="mt-2 space-y-1 text-sm text-destructive">
-          {errors.map((error) => (
-            <li key={error}>{error}</li>
-          ))}
-        </ul>
       ) : null}
 
       {draft ? (
@@ -846,7 +864,7 @@ function AgentSection() {
 
           <div className="mt-5 flex items-center gap-2">
             <Button onClick={() => void save()} disabled={busy || parseError !== null}>
-              {acknowledged && orphanProviders.length > 0 ? "仍要保存" : "保存并校验"}
+              {busy ? "保存中…" : "保存"}
             </Button>
             <Button variant="ghost" onClick={() => void openConfigFile()} disabled={!path}>
               打开配置文件

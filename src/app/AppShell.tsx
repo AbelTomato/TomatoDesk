@@ -200,7 +200,6 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
 
         <div className="mt-auto hidden border-t border-border pt-4 font-mono text-xs leading-5 text-muted-foreground lg:block">
           <p>Ctrl + K 聚焦搜索</p>
-          <p>数据只在本机，不上传</p>
         </div>
       </aside>
 

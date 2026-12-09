@@ -1,12 +1,13 @@
-//! 网关配置的读写闸：表单 → 临时文件 → Router 自己的 `--check` → 落盘。
+//! 网关配置的读写闸：表单 → 本地形状校验 → 原子落盘。
 //!
-//! 三个约束来自规范 §5.4 与计划 §M2.6：
+//! 三条约束：
 //!
-//! 1. **只信 Router 的校验。** Desk 不复制规则，生成临时文件交给 `tomato-router`
-//!    去判；自己写一套，两边一定漂移，漂移的表现是「表单说没问题、网关起不来」。
-//! 2. **非法配置不落盘。** 校验失败时目标文件一个字节都不动，用户原来的配置还在。
-//! 3. **外部改过的文件不覆盖。** 表单打开时记下内容指纹，保存时对不上就停下，
-//!    让用户重新加载——覆盖掉用户手改的配置比保存失败难受得多。
+//! 1. **保存不依赖外部进程。** v1.0.1 起不再起 `tomato-router --check`：那是全流程
+//!    唯一没有超时的 await，对端一旦不退出，界面就永远停在「保存中」。合法性改由
+//!    本文件的形状校验兜住常见错误，语义错误留给网关在重载或下次启动时用原话拒绝。
+//! 2. **写盘要么整份成功，要么一个字节不动。** 先写同目录临时文件再 rename。
+//! 3. **外部改过的文件仍然照写，但要告诉用户。** 表单是唯一编辑器，静默拒绝比覆盖
+//!    更难理解；`stale` 只用于提示，不再阻断保存。
 //!
 //! 密钥不进文件：表单收的密钥写 Credential Manager，配置文件里只留环境变量名。
 
@@ -19,7 +20,7 @@ use std::{
 use serde::Serialize;
 
 use crate::infrastructure::{
-    agent::router::{self, CheckReport, ProviderSection, RouterConfig},
+    agent::router::{ProviderSection, RouterConfig},
     secrets,
 };
 
@@ -41,22 +42,19 @@ pub struct RouterConfigView {
 
 /// 一次保存的结果。
 ///
-/// `saved == false` 不是错误：配置非法、文件被外部改过都是用户能自己处理的情况，
-/// 界面要把 Router 的原话展示出来，而不是弹一句「操作失败」。
+/// `saved == false` 不是错误：现有文件解析不了、形状校验没过，都是用户能自己处理
+/// 的情况，界面要把原话展示出来，而不是弹一句「操作失败」。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveOutcome {
     pub saved: bool,
-    /// 文件在打开之后被别的程序改过，本次没有写入。
+    /// 文件在打开之后被别的程序改过。现在只作为提示：内容仍按表单覆盖。
     pub stale: bool,
     pub path: String,
     /// 保存成功后文件的新指纹，界面据此继续编辑而不会被判成「外部修改」。
     pub hash: Option<String>,
-    pub report: Option<CheckReport>,
-    /// 给用户看的一句话：校验通过 / Router 原文摘要 / 为什么没写。
+    /// 给用户看的一句话：已保存 / 为什么没写。
     pub message: String,
-    /// 保存后是否成功让运行中的网关重新加载。`None` 表示当时没有可用实例。
-    pub reload: Option<String>,
 }
 
 pub struct RouterConfigService {
@@ -125,90 +123,65 @@ impl RouterConfigService {
         })
     }
 
-    /// 保存：派生变量名 → 指纹核对 → 临时文件 → `--check` → 落盘。
+    /// 保存：派生变量名 → 指纹比对（仅提示）→ 形状校验 → 原子落盘。
     ///
-    /// 返回 `Err` 只表示「校验这件事没做成」（找不到 Router、写临时文件失败），
-    /// 与「配置非法」严格区分：前者是环境问题，后者是用户改一改就能过。
-    pub async fn save(
+    /// 返回 `Err` 只表示「写盘这件事没做成」（读文件失败、IO 错误）。形状校验不通过
+    /// 时返回 `saved == false` + 一句能定位到字段的话，界面据此提示，而不是弹「失败」。
+    pub fn save(
         &self,
         config: &RouterConfig,
         expected_hash: Option<&str>,
     ) -> Result<SaveOutcome, String> {
         let config = self.with_derived_env(config);
-        let config = &config;
+        let mut stale = false;
         if self.path.exists() {
             let text = std::fs::read_to_string(&self.path)
                 .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
-            let current = fingerprint(&text);
-            // 文件坏了就先修文件：拿表单覆盖一份用户正在修的内容，等于把人家的手改丢掉。
+            // 文件坏了就先修文件：拿表单覆盖一份用户正在手改的内容，等于把人家的
+            // 修改丢掉。这一条仍然拒绝，与「外部改过」区分开。
             if let Err(error) = toml::from_str::<RouterConfig>(&text) {
                 return Ok(SaveOutcome {
                     saved: false,
                     stale: true,
                     path: self.path.display().to_string(),
-                    hash: Some(current),
-                    report: None,
+                    hash: Some(fingerprint(&text)),
                     message: format!(
                         "现有配置文件不是合法的 TOML（{error}），为避免覆盖没有写入；\
                          请打开文件手工修复或删掉它再保存。"
                     ),
-                    reload: None,
                 });
             }
+            // 外部改过不再拒绝：表单是唯一编辑器，静默失败比覆盖更难理解。
             if let Some(expected) = expected_hash
-                && current != expected
+                && fingerprint(&text) != expected
             {
-                return Ok(SaveOutcome {
-                    saved: false,
-                    stale: true,
-                    path: self.path.display().to_string(),
-                    hash: Some(current),
-                    report: None,
-                    message: "配置文件在打开之后被外部修改过，本次没有写入。请重新加载后再改。"
-                        .into(),
-                    reload: None,
-                });
+                stale = true;
             }
         }
 
-        let bin = router::resolve_binary()
-            .ok_or_else(|| "找不到 tomato-router 可执行文件，无法校验配置".to_owned())?;
-        let toml = config.to_toml()?;
-        let temporary = self.path.with_extension("check.toml");
-        if let Some(parent) = temporary.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("创建配置目录失败：{error}"))?;
-        }
-        std::fs::write(&temporary, &toml).map_err(|error| format!("写入临时配置失败：{error}"))?;
-
-        let checked = router::check(&bin, &temporary).await;
-        // 临时文件与目标文件同目录：留在那里会被下次扫描当成用户配置。
-        let _ = std::fs::remove_file(&temporary);
-
-        match checked {
-            Ok(report) if !report.ok => Ok(SaveOutcome {
+        if let Some(reason) = validate_shape(&config) {
+            return Ok(SaveOutcome {
                 saved: false,
-                stale: false,
+                stale,
                 path: self.path.display().to_string(),
                 hash: self.current_hash()?,
-                message: report.summary(),
-                report: Some(report),
-                reload: None,
-            }),
-            Ok(report) => {
-                config.write_to(&self.path)?;
-                Ok(SaveOutcome {
-                    saved: true,
-                    stale: false,
-                    path: self.path.display().to_string(),
-                    hash: Some(fingerprint(&toml)),
-                    message: "配置已保存并通过校验".into(),
-                    report: Some(report),
-                    reload: None,
-                })
-            }
-            Err(error) => Err(error),
+                message: reason,
+            });
         }
+
+        let toml = config.to_toml()?;
+        config.write_to(&self.path)?;
+        Ok(SaveOutcome {
+            saved: true,
+            stale,
+            path: self.path.display().to_string(),
+            hash: Some(fingerprint(&toml)),
+            message: if stale {
+                "配置已保存（覆盖了打开之后的外部修改）".into()
+            } else {
+                "配置已保存".into()
+            },
+        })
     }
 
     /// 存 / 迁移 / 删除 provider 密钥。
@@ -304,6 +277,48 @@ impl RouterConfigService {
     }
 }
 
+/// 保存前的形状校验。
+///
+/// 只拦「用户改一改就能过、而且会让网关直接起不来」的错：地址没有 scheme、
+/// 路由链指向不存在的 provider、模型名为空。语义规则（上游是否真的能连、密钥是否
+/// 有效）不在这一层判断——那要联网，而且判断错了会把合法配置拦下。
+fn validate_shape(config: &RouterConfig) -> Option<String> {
+    let mut ids = std::collections::HashSet::new();
+    for provider in &config.providers {
+        let id = provider.id.trim();
+        if id.is_empty() {
+            return Some("provider id 不能为空".into());
+        }
+        if !ids.insert(id) {
+            return Some(format!("provider id 重复：{id}"));
+        }
+        let url = provider.base_url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Some(format!(
+                "provider「{id}」的上游地址必须以 http:// 或 https:// 开头"
+            ));
+        }
+    }
+    for route in &config.routes {
+        if route.model.trim().is_empty() {
+            return Some("路由的模型名不能为空（通配用 *）".into());
+        }
+        if route.chain.is_empty() {
+            return Some(format!("路由「{}」的链是空的", route.model.trim()));
+        }
+        for id in &route.chain {
+            if !ids.contains(id.trim()) {
+                return Some(format!(
+                    "路由「{}」引用了不存在的 provider：{}",
+                    route.model.trim(),
+                    id.trim()
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// `[providers.auth] type = "none"`：Router 明确声明「这个上游不要密钥」。
 fn auth_is_none(provider: &ProviderSection) -> bool {
     provider
@@ -339,7 +354,9 @@ fn fingerprint(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infrastructure::agent::router::{ProviderSection, RouteSection, WireApi};
+    use crate::infrastructure::agent::router::{
+        ProviderSection, RouteSection, ServerSection, WireApi,
+    };
 
     fn valid_config(port: u16) -> RouterConfig {
         let mut provider = ProviderSection::new("relay");
@@ -348,19 +365,13 @@ mod tests {
         provider.api_key_env = Some("RELAY_KEY".into());
         provider.models.insert("luna".into(), "luna".into());
         RouterConfig {
-            server: router::ServerSection::loopback(port),
+            server: ServerSection::loopback(port),
             providers: vec![provider],
             routes: vec![RouteSection {
                 model: "*".into(),
                 chain: vec!["relay".into()],
             }],
         }
-    }
-
-    /// 保存闸要调真实的 `tomato-router --check`。CI 上没有这个二进制
-    /// （M0 与 M2 是两个仓库），那就跳过——不能因为隔壁仓没构建就判红。
-    fn router_available() -> bool {
-        router::resolve_binary().is_some()
     }
 
     fn service(name: &str) -> RouterConfigService {
@@ -396,11 +407,11 @@ mod tests {
         assert_eq!(fingerprint("a"), fingerprint("a"));
     }
 
-    /// 外部改过的文件不能被表单覆盖：这是「用户手改配置」唯一的保护。
-    #[tokio::test]
-    async fn stale_file_is_not_overwritten() {
+    /// 外部改过的文件仍按表单覆盖，但结果里要标出来——静默覆盖用户手改的内容，
+    /// 比保存失败更难排查。
+    #[test]
+    fn stale_file_is_overwritten_with_a_warning() {
         let service = service("stale");
-        // 直接落一份合法 TOML，绕开 `--check`：这条用例验的是指纹，不是校验。
         std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
         std::fs::write(service.path(), valid_config(18799).to_toml().expect("toml")).expect("seed");
         let view = service.view().expect("view");
@@ -414,37 +425,39 @@ mod tests {
 
         let outcome = service
             .save(&valid_config(18799), view.hash.as_deref())
-            .await
             .expect("save should run");
-        assert!(!outcome.saved);
+        assert!(outcome.saved, "{}", outcome.message);
         assert!(outcome.stale);
+        assert!(outcome.message.contains("覆盖"), "{}", outcome.message);
         assert_eq!(
             std::fs::read_to_string(service.path()).expect("read"),
-            edited,
-            "外部内容必须原样保留"
+            valid_config(18799).to_toml().expect("toml"),
+            "文件内容必须与表单一致"
         );
     }
 
-    /// 非法配置不落盘：Router 的 `--check` 说不行，文件就不该出现。
-    #[tokio::test]
-    async fn invalid_config_never_reaches_the_disk() {
-        if !router_available() {
-            return;
-        }
+    /// 形状校验拦下的错误不落盘：空地址、指向不存在 provider 的路由链。
+    #[test]
+    fn invalid_shape_never_reaches_the_disk() {
         let service = service("invalid");
-        let mut config = valid_config(18799);
-        // 空 base_url 是 Router 结构校验能拦下的错误。
-        config.providers[0].base_url = String::new();
 
-        let outcome = service.save(&config, None).await.expect("save should run");
+        let mut config = valid_config(18799);
+        config.providers[0].base_url = String::new();
+        let outcome = service.save(&config, None).expect("save should run");
         assert!(!outcome.saved, "{}", outcome.message);
-        assert!(!outcome.stale);
-        assert!(outcome.report.is_some_and(|report| !report.ok));
+        assert!(outcome.message.contains("http"), "{}", outcome.message);
+        assert!(!service.path().exists(), "非法配置不能落盘");
+
+        let mut config = valid_config(18799);
+        config.routes[0].chain = vec!["ghost".into()];
+        let outcome = service.save(&config, None).expect("save should run");
+        assert!(!outcome.saved, "{}", outcome.message);
+        assert!(outcome.message.contains("ghost"), "{}", outcome.message);
         assert!(!service.path().exists(), "非法配置不能落盘");
     }
 
-    #[tokio::test]
-    async fn broken_file_is_shown_but_never_overwritten() {
+    #[test]
+    fn broken_file_is_shown_but_never_overwritten() {
         let service = service("broken");
         std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
         std::fs::write(service.path(), "这不是 TOML").expect("write");
@@ -455,7 +468,6 @@ mod tests {
 
         let outcome = service
             .save(&valid_config(18799), view.hash.as_deref())
-            .await
             .expect("save should run");
         assert!(!outcome.saved);
         assert_eq!(
@@ -465,15 +477,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn valid_config_is_written_and_the_hash_is_current() {
-        if !router_available() {
-            return;
-        }
+    #[test]
+    fn valid_config_is_written_and_the_hash_is_current() {
         let service = service("valid");
         let outcome = service
             .save(&valid_config(18799), None)
-            .await
             .expect("save should run");
         assert!(outcome.saved, "{}", outcome.message);
         assert!(service.path().exists());
@@ -494,15 +502,12 @@ mod tests {
         );
     }
 
-    /// 无鉴权 provider 经表单保存后仍要能过 `--check`，且 `auth` 段要原样写回。
+    /// 无鉴权 provider 保存后 `auth` 段要原样写回。
     ///
     /// 这是 `[providers.auth] type = "none"` 的真实场景：少这一段，Router 会把
     /// provider 当成「要求密钥」，请求阶段失败，界面上只剩一句上游 502。
-    #[tokio::test]
-    async fn a_keyless_provider_keeps_its_auth_section() {
-        if !router_available() {
-            return;
-        }
+    #[test]
+    fn a_keyless_provider_keeps_its_auth_section() {
         let service = service("auth-none");
         let text = r#"
 [server]
@@ -524,7 +529,7 @@ model = "*"
 chain = ["test-probe-no-key"]
 "#;
         let config: RouterConfig = toml::from_str(text).expect("解析");
-        let outcome = service.save(&config, None).await.expect("save should run");
+        let outcome = service.save(&config, None).expect("save should run");
         assert!(outcome.saved, "{}", outcome.message);
         let written = std::fs::read_to_string(service.path()).expect("read");
         assert!(written.contains("[providers.auth]"), "{written}");
@@ -548,7 +553,7 @@ chain = ["test-probe-no-key"]
         let mut provider = ProviderSection::new("test-derive-none");
         provider.base_url = "http://127.0.0.1:1/v1".into();
         let config = RouterConfig {
-            server: router::ServerSection::loopback(18799),
+            server: ServerSection::loopback(18799),
             providers: vec![provider],
             routes: vec![RouteSection {
                 model: "*".into(),
@@ -583,7 +588,7 @@ chain = ["test-probe-no-key"]
         let mut provider = ProviderSection::new(id);
         provider.base_url = "http://127.0.0.1:1/v1".into();
         let config = RouterConfig {
-            server: router::ServerSection::loopback(18799),
+            server: ServerSection::loopback(18799),
             providers: vec![provider],
             routes: vec![RouteSection {
                 model: "*".into(),

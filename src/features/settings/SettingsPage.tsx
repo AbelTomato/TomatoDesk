@@ -41,10 +41,8 @@ import {
   describeServer,
   suggestServer,
 } from "./emailAccounts";
-import AgentDataPlaneSection from "./AgentDataPlaneSection";
+import AgentRuntimeSection from "./AgentRuntimeSection";
 import AgentSection from "./AgentSection";
-import AgentToggleSection from "./AgentToggleSection";
-import HarnessSection from "./HarnessSection";
 import InboxRulesSection from "./InboxRulesSection";
 
 function Section({
@@ -485,9 +483,7 @@ function SettingsPage() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <header className="border-b border-border px-5 py-3 sm:px-7">
-        <p className="text-sm text-muted-foreground">
-          GitHub 访问凭据、邮箱账户、关注仓库、同步记录与本地数据导出都集中在这里。
-        </p>
+        <p className="text-sm text-muted-foreground">设置</p>
       </header>
 
       <div className="px-5 py-5 sm:px-7">
@@ -501,8 +497,8 @@ function SettingsPage() {
 
           <div className="divide-y divide-border">
             <Section
-              title="Personal Access Token"
-              description="Fine-grained Token 需要 Contents、Issues 与 Pull requests 的只读权限；Token 只保存在本机。"
+              title="Github PAT"
+              description="需要 Contents、Issues 与 Pull requests 的只读权限"
               action={
                 <span
                   className={cn(
@@ -540,14 +536,9 @@ function SettingsPage() {
               </form>
             </Section>
 
-            <Section
-              title="邮箱账户"
-              description="用授权码或应用专用密码接收邮件；在收件箱里标为已读会同步到网页邮箱。"
-            >
+            <Section title="邮箱账户">
               {emailAccounts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  还没有邮箱账户。填入地址与授权码后，最近 14 天的邮件会自动进入收件箱。
-                </p>
+                <p className="text-sm text-muted-foreground">还没有邮箱账户</p>
               ) : (
                 <div className="divide-y divide-border border-t border-border">
                   {emailAccounts.map((account) => (
@@ -572,9 +563,6 @@ function SettingsPage() {
                         <div className="flex flex-wrap items-center gap-1">
                           {emailConfirmId === account.id ? (
                             <>
-                              <span className="font-mono text-xs text-warning">
-                                历史邮件会保留在收件箱
-                              </span>
                               <Button
                                 variant="destructive"
                                 size="sm"
@@ -624,7 +612,7 @@ function SettingsPage() {
 
               {!canAddAccount(emailAccounts) ? (
                 <p className="mt-2 text-xs leading-5 text-warning">
-                  最多 {MAX_EMAIL_ACCOUNTS} 个账户，删除一个后再添加。
+                  最多 {MAX_EMAIL_ACCOUNTS} 个账户，删除一个后再添加
                 </p>
               ) : null}
 
@@ -782,7 +770,7 @@ function SettingsPage() {
 
             <Section
               title="已读同步"
-              description="标为已读会同步给 GitHub 通知和网页邮箱；标为未读不会把邮箱改回去。失败会自动重试，需要重新授权时会提示。"
+              description="标为已读会同步给 GitHub 通知和网页邮箱"
               action={
                 readBack.blocked > 0 ? (
                   <Button
@@ -812,17 +800,13 @@ function SettingsPage() {
 
             <InboxRulesSection />
 
-            <AgentToggleSection />
-
             <AgentSection />
 
-            <HarnessSection />
-
-            <AgentDataPlaneSection />
+            <AgentRuntimeSection />
 
             <Section
               title="关注的仓库"
-              description="添加后到「仓库」页同步；同步会拉取元信息、README、Release、PR 与 Issue。"
+              description="添加后到「仓库」页同步"
               action={
                 <Button
                   variant="outline"
@@ -899,7 +883,7 @@ function SettingsPage() {
 
             <Section
               title="网页抓取"
-              description="抓取需要登录的站点（知乎、公众号等）之前，先在这里登录一次。会话与主窗口隔离，只保存在本机，所有站点共用同一份。"
+              description="抓取需要登录的站点（知乎、公众号等）之前，先在这里登录一次"
             >
               <form className="flex flex-col gap-2 sm:flex-row" onSubmit={submitSiteLogin}>
                 <Input
@@ -931,10 +915,7 @@ function SettingsPage() {
               )}
             </Section>
 
-            <Section
-              title="本地数据"
-              description="导出的文件包含全部个人条目、标签与仓库列表，不包含 GitHub 线程正文。"
-            >
+            <Section title="本地数据" description="导出的文件包含全部个人条目、标签与仓库列表">
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"

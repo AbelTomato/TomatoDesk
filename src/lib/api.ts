@@ -1247,65 +1247,6 @@ export function listAgentProviders(): Promise<AgentProvider[]> {
 }
 
 /**
- * 写描述符。`id` 留空表示新建（后端生成 id）；
- * `cwd` / `kind` / `readonly` 由后端归位，这里不传。
- */
-export interface SaveAgentProviderInput {
-  id: string;
-  harness: AgentHarness;
-  label: string;
-  command: string;
-  args: string[];
-  env: AgentProviderEnv[];
-  enabled: boolean;
-}
-
-export function saveAgentProvider(input: SaveAgentProviderInput): Promise<AgentProvider> {
-  return call("save_agent_provider", { input });
-}
-
-/** 被会话引用时后端会拒绝：那时只能禁用，不能删。 */
-export function deleteAgentProvider(id: string): Promise<boolean> {
-  return call("delete_agent_provider", { input: { id } });
-}
-
-/**
- * 五个数据域开关。Rust 侧缺字段按开启处理，但保存时五个键必须全给：
- * 后端是 `deny_unknown_fields` 的严格入参，漏一个键会被直接拒绝。
- */
-export interface AgentDataScopes {
-  captures: boolean;
-  tasks: boolean;
-  inbox: boolean;
-  repos: boolean;
-  emailBody: boolean;
-}
-
-export function getAgentDataScopes(): Promise<AgentDataScopes> {
-  return call("get_agent_data_scopes");
-}
-
-/** 返回保存后的值，而不是“应该保存成什么”——失败时调用方据此回滚。 */
-export function saveAgentDataScopes(input: AgentDataScopes): Promise<AgentDataScopes> {
-  return call("save_agent_data_scopes", { input });
-}
-
-/**
- * 对话 Agent 的总开关。
- *
- * 关闭后：启动不播种描述符、不探测 harness、建不了会话也发不出消息；
- * 历史会话与网关配置都保留。这是 1.0.0 出问题时的第一道降级开关。
- */
-export function getAgentEnabled(): Promise<boolean> {
-  return call("get_agent_enabled");
-}
-
-/** 打开时后端会顺手补齐内置描述符，返回实际生效值。 */
-export function saveAgentEnabled(enabled: boolean): Promise<boolean> {
-  return call("save_agent_enabled", { input: { enabled } });
-}
-
-/**
  * 网关探测结论。判定顺序是 F3 冻结物：`service` → `features` 含 `chat` → `/v1/models` 是否 401。
  * 所以 `absent`（没人监听）与 `too_old`（是 Router 但版本旧）必须分开，不能合并成「不可用」。
  */
@@ -1415,27 +1356,13 @@ export interface RouterConfigView {
   parseError: string | null;
 }
 
-export interface RouterCheckError {
-  code: string;
-  message: string;
-  provider?: string | null;
-}
-
-export interface RouterCheckReport {
-  ok: boolean;
-  stage: string;
-  errors: RouterCheckError[];
-}
-
 export interface RouterSaveOutcome {
   saved: boolean;
-  /** 文件在打开后被外部改过，本次没有写入。 */
+  /** 文件在打开后被外部改过。现在只作提示：内容仍按表单覆盖。 */
   stale: boolean;
   path: string;
   hash: string | null;
-  report: RouterCheckReport | null;
   message: string;
-  reload: string | null;
 }
 
 export function getAgentRouterConfig(): Promise<RouterConfigView> {
@@ -1449,6 +1376,20 @@ export function saveAgentRouterConfig(input: {
   return call("save_agent_router_config", {
     input: { config: input.config, expectedHash: input.expectedHash ?? null },
   });
+}
+
+/**
+ * 让运行中的网关重新读配置。保存成功后单独调用，与保存解耦：
+ * 后端 8 秒封顶，超时也会返回一句话，不会让界面悬挂。
+ */
+export interface GatewayReloadOutcome {
+  /** `false` = 当时没有可用的网关在读这份配置，界面可顺手 ensure 一次。 */
+  reloaded: boolean;
+  message: string;
+}
+
+export function reloadAgentGateway(): Promise<GatewayReloadOutcome> {
+  return call("reload_agent_gateway");
 }
 
 /** 存/删一个 provider 的密钥；传空字符串等于删除。返回「现在是否有密钥」。 */

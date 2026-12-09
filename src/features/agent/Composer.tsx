@@ -46,7 +46,7 @@ function Composer({ disabled, streaming, onSend, onCancel }: ComposerProps) {
             rows={2}
             disabled={disabled}
             placeholder={
-              disabled ? "后端不可用时不能发送" : "问点什么…（Enter 发送，Shift+Enter 换行）"
+              disabled ? "Ops！Tomato好像出了点问题..." : "来聊聊天吧，或者做点有意思的事"
             }
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}
@@ -62,9 +62,6 @@ function Composer({ disabled, streaming, onSend, onCancel }: ComposerProps) {
             </Button>
           )}
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">
-          当前只能读取工作站数据，不会修改任何内容。
-        </p>
       </div>
     </div>
   );

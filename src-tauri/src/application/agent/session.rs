@@ -98,9 +98,6 @@ pub enum AgentError {
     NotFound(&'static str),
     /// 入参问题：空消息、harness 被禁用等，用户能自己修。
     Invalid(String),
-    /// 总开关关掉了。历史会话仍可读，新建与发送都停——这是 1.0.0 的降级路径，
-    /// 表现必须是「功能被关掉」，不能像数据丢失或崩溃。
-    Disabled,
     /// 会话没建起来：harness 起不来或握手不对，已按 stderr 归类成人话。
     Launch {
         code: &'static str,
@@ -116,7 +113,6 @@ impl AgentError {
             Self::Driver(error) => error.code(),
             Self::NotFound(_) => "not_found",
             Self::Invalid(_) => "invalid_request",
-            Self::Disabled => "agent_disabled",
             Self::Launch { code, .. } => code,
         }
     }
@@ -130,10 +126,6 @@ impl fmt::Display for AgentError {
             Self::Driver(error) => write!(formatter, "{error}"),
             Self::NotFound(entity) => write!(formatter, "{entity} 不存在"),
             Self::Invalid(message) => write!(formatter, "{message}"),
-            Self::Disabled => write!(
-                formatter,
-                "对话 Agent 已关闭：历史会话仍可查看，新建与发送已停止。可在设置页的「对话 Agent」里重新打开"
-            ),
             Self::Launch { message, .. } => write!(formatter, "{message}"),
         }
     }
@@ -204,8 +196,6 @@ pub struct AgentRuntime {
     gateway: Option<Arc<GatewayRuntime>>,
     turn_timeouts: TurnTimeouts,
     client_version: &'static str,
-    /// 总开关。启动时从库里读一次，设置页改了就跟着改，不需要重启。
-    enabled: AtomicBool,
 }
 
 /// 沙箱清理的统计。日志与测试都靠它回答「到底删了什么」，不必靠猜。
@@ -228,8 +218,6 @@ const PROBE_DIR_NAME: &str = "probe";
 
 impl AgentRuntime {
     pub fn new(database: Database, hub: StreamHub, sandbox_root: PathBuf) -> Self {
-        // 开关读失败按开启处理：读坏了把整个功能关掉，比开着更难排查。
-        let enabled = super::settings::agent_enabled(&database).unwrap_or(true);
         Self {
             database,
             hub,
@@ -239,35 +227,6 @@ impl AgentRuntime {
             gateway: None,
             turn_timeouts: TurnTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION"),
-            enabled: AtomicBool::new(enabled),
-        }
-    }
-
-    /// 总开关的当前值。命令层与界面都读它，不各自去查库。
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-
-    /// 保存总开关。
-    ///
-    /// 打开时顺手补齐内置描述符：关闭期间启动不会播种，打开后界面不该是一片空白
-    /// 等着用户重启应用。播种是「只在缺失时写」，重复调用没有副作用。
-    pub fn set_enabled(&self, enabled: bool) -> Result<bool, AgentError> {
-        let saved = super::settings::save_agent_enabled(&self.database, enabled)?;
-        self.enabled.store(saved, Ordering::Relaxed);
-        if saved {
-            self.bootstrap_providers()?;
-        }
-        Ok(saved)
-    }
-
-    /// 关着就回一句能显示的错误。所有「会起进程或落会话」的入口先问它，
-    /// 而不是让界面自己记得挡——UI 挡漏了就会变成「关了还在跑」。
-    fn ensure_enabled(&self) -> Result<(), AgentError> {
-        if self.is_enabled() {
-            Ok(())
-        } else {
-            Err(AgentError::Disabled)
         }
     }
 
@@ -285,8 +244,7 @@ impl AgentRuntime {
 
     /// 打开数据面：`session/new` 会带上 MCP server，Agent 因此能读工作站数据。
     ///
-    /// 不注入时（测试、或将来 `agent.enabled=false`）Agent 只能聊天，
-    /// 这与「没有写操作」一样是可接受的降级。
+    /// 不注入时（测试）Agent 只能聊天，这与「没有写操作」一样是可接受的降级。
     pub fn with_mcp_database(mut self, path: impl Into<PathBuf>) -> Self {
         self.mcp_database = Some(path.into());
         self
@@ -362,39 +320,62 @@ impl AgentRuntime {
 
     /// 启动时补齐内置描述符，再（仅开发构建）写入假 agent。
     ///
-    /// 分两步而不是一个 upsert：内置描述符只补不覆盖，假 agent 每次刷新命令路径。
-    /// 总开关关着时整段跳过：这就是「关闭后不播种」的落点。
+    /// v1.0.1 起内置描述符不再是「用户配置」：每次启动都按当前解析结果刷新命令，
+    /// 设置页只展示状态、不提供编辑。这样才能修掉「旧库里存着上一个 Node 版本 /
+    /// 上一个 target 目录的绝对路径，界面永远显示命令缺失」这一类问题。
     pub fn bootstrap_providers(&self) -> Result<(), AgentError> {
-        if !self.is_enabled() {
-            return Ok(());
-        }
         self.ensure_builtin_provider()?;
         #[cfg(any(test, feature = "fixtures"))]
         self.seed_default_provider()?;
         Ok(())
     }
 
-    /// 写入内置描述符，**只在缺失时写**。
+    /// 写入/刷新内置描述符。返回值表示这次有没有改动。
     ///
-    /// 不覆盖的理由：用户可能把命令改成了自定义路径、或者临时禁用了它，升级不该
-    /// 把配置冲掉。找不到可执行文件时照样写，但 `enabled=false` + `Missing`——
-    /// 静默不写会让用户以为「这个功能不存在」，而不是「只是没装」。
+    /// 找不到可执行文件时照样写，但 `enabled=false` + `Missing`——静默不写会让用户
+    /// 以为「这个功能不存在」，而不是「只是没装」。
     ///
     /// v1.0.0 只有两条内置渠道：TomatoAgent（随包分发）与 Codex（走用户装的 npx）。
     /// OpenCode 推迟到 v1.1，这里不播种——旧库里已有的描述符仍然能读。
     pub fn ensure_builtin_provider(&self) -> Result<bool, AgentError> {
-        let tomato = self.ensure_tomato_agent_provider()?;
-        let codex = self.ensure_codex_provider()?;
+        let tomato = self.refresh_builtin(self.tomato_agent_provider())?;
+        let codex = self.refresh_builtin(self.codex_provider())?;
         Ok(tomato || codex)
     }
 
-    fn ensure_tomato_agent_provider(&self) -> Result<bool, AgentError> {
+    /// 命令、参数或启用状态变了才写库；没变就一个字都不动。
+    ///
+    /// 命令变了说明上次的探测结论说的是旧路径，必须清成 `Unknown`：否则界面会一直
+    /// 挂着「未找到可执行文件：<旧路径>」，而文件其实早就在新位置。
+    fn refresh_builtin(&self, provider: Provider) -> Result<bool, AgentError> {
+        let existing = self.database.agent_providers().get(&provider.id)?;
+        let changed = match &existing {
+            None => true,
+            Some(old) => {
+                old.command != provider.command
+                    || old.args != provider.args
+                    || old.enabled != provider.enabled
+            }
+        };
+        if !changed {
+            return Ok(false);
+        }
+        self.database.agent_providers().upsert(&provider)?;
+        if existing.is_some() {
+            self.database
+                .agent_providers()
+                .set_probe(&provider.id, ProbeStatus::Unknown, None)?;
+        }
+        Ok(true)
+    }
+
+    fn tomato_agent_provider(&self) -> Provider {
         let found = drivers::resolve_harness_binary("tomato-agent");
         let command = found
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| "tomato-agent".to_owned());
-        let provider = Provider {
+        Provider {
             id: BUILTIN_PROVIDER_ID.to_owned(),
             kind: ProviderKind::Acp,
             harness: HarnessKind::TomatoAgent,
@@ -419,18 +400,15 @@ impl AgentRuntime {
             }),
             created_at: String::new(),
             updated_at: String::new(),
-        };
-        Ok(self
-            .database
-            .agent_providers()
-            .insert_if_absent(&provider)?)
+        }
     }
 
     /// Codex 走用户自己装的 `npx`：Desk 不打包它，只负责把配置投影到会话目录。
     ///
-    /// `args` 留空是故意的——空参数让 driver 用默认的 `-y @zed-industries/codex-acp`，
-    /// 用户想钉版本时再在设置页填。
-    fn ensure_codex_provider(&self) -> Result<bool, AgentError> {
+    /// `args` 留空是故意的——空参数让 driver 用默认的 `-y @zed-industries/codex-acp`。
+    /// 这里存的是**当前**解析结果，下次启动会重新解析：Node 升级换了版本目录时，
+    /// 旧绝对路径会失效，靠 `refresh_builtin` 自动改过来。
+    fn codex_provider(&self) -> Provider {
         // `npx` 在 Windows 上只有 `npx.cmd`，交给 `resolve_program` 补扩展名。
         // 找不到也照样写描述符：设置页要能看到「有 Codex，只是缺 npx」。
         let found = acp::resolve_program("npx");
@@ -438,7 +416,7 @@ impl AgentRuntime {
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| "npx".to_owned());
-        let provider = Provider {
+        Provider {
             id: CODEX_PROVIDER_ID.to_owned(),
             kind: ProviderKind::Acp,
             harness: HarnessKind::Codex,
@@ -464,11 +442,7 @@ impl AgentRuntime {
                 .then(|| "未找到 npx：Codex 需要 Node.js（含 npm），装好后重启 Desk".to_owned()),
             created_at: String::new(),
             updated_at: String::new(),
-        };
-        Ok(self
-            .database
-            .agent_providers()
-            .insert_if_absent(&provider)?)
+        }
     }
 
     /// 写入 M1 的假 harness 描述符。
@@ -515,82 +489,6 @@ impl AgentRuntime {
         Ok(self.database.agent_providers().list()?)
     }
 
-    /// 新建或更新描述符。
-    ///
-    /// 几件事在写库之前被**强制**归位，不信前端传什么：
-    /// - `cwd` 恒为 `agent-sandbox/<id>`：描述符一旦能把 cwd 指到仓库，
-    ///   「harness 在空沙箱里跑」这个前提就没了。
-    /// - `kind` 恒为 `acp`：`cli_stdout` 在 v1.0.0 没有实现，允许写进去只会造出一个
-    ///   永远起不来的描述符。
-    /// - `probe_status` / `last_error` 沿用库里的值：探测是独立动作，保存表单不该
-    ///   顺手把「上次探测失败」抹成「未知」。
-    pub fn save_provider(&self, mut provider: Provider) -> Result<Provider, AgentError> {
-        provider.id = provider.id.trim().to_owned();
-        if provider.id.is_empty() {
-            provider.id = uuid::Uuid::new_v4().to_string();
-        }
-        provider.label = provider.label.trim().to_owned();
-        if provider.label.is_empty() {
-            provider.label = provider.id.clone();
-        }
-        provider.command = provider.command.trim().to_owned();
-        provider.args = provider
-            .args
-            .into_iter()
-            .map(|arg| arg.trim().to_owned())
-            .filter(|arg| !arg.is_empty())
-            .collect();
-        provider.env = provider
-            .env
-            .into_iter()
-            .map(|item| ProviderEnv::new(item.name.trim().to_owned(), item.value))
-            .filter(|item| !item.name.is_empty())
-            .collect();
-        provider.kind = ProviderKind::Acp;
-        provider.readonly = true;
-        provider.cwd = self
-            .sandbox_for(&provider.id)
-            .to_string_lossy()
-            .into_owned();
-        provider.validate().map_err(AgentError::Invalid)?;
-
-        let existing = self.database.agent_providers().get(&provider.id)?;
-        provider.probe_status = existing
-            .as_ref()
-            .map(|item| item.probe_status)
-            .unwrap_or(ProbeStatus::Unknown);
-        provider.last_error = existing.and_then(|item| item.last_error);
-        self.database.agent_providers().upsert(&provider)?;
-        self.database
-            .agent_providers()
-            .get(&provider.id)?
-            .ok_or(AgentError::NotFound("agent provider"))
-    }
-
-    /// 删描述符。被会话引用时拒绝：删掉会让历史会话打不开，用户只能看到一片空白。
-    /// 想停用它请用 `enabled=false`。
-    pub fn delete_provider(&self, id: &str) -> Result<bool, AgentError> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err(AgentError::Invalid("描述符 id 不能为空".into()));
-        }
-        let referenced = self.database.agent_providers().conversation_count(id)?;
-        if referenced > 0 {
-            return Err(AgentError::Invalid(format!(
-                "还有 {referenced} 条会话在用这个 harness：请改为禁用，不能删除"
-            )));
-        }
-        let deleted = self.database.agent_providers().delete(id)?;
-        if deleted {
-            // 已经没有会话引用它，沙箱目录就是纯垃圾。Codex 的 `codex-home` 里带
-            // sqlite，留着会一直涨。
-            if let Some(name) = safe_component(id) {
-                remove_dir_if_present(&self.sandbox_for(name));
-            }
-        }
-        Ok(deleted)
-    }
-
     /// 删会话：停进程、删消息（外键级联）、删会话目录。
     ///
     /// 顺序不能反：先杀进程再删目录，否则 Windows 上 harness 握着的 sqlite 会让
@@ -617,15 +515,6 @@ impl AgentRuntime {
         Ok(())
     }
 
-    /// 数据域开关：MCP 子进程每次 `tools/list` / `tools/call` 都会重新读一次。
-    pub fn data_scopes(&self) -> Result<DataScopes, AgentError> {
-        super::settings::data_scopes(&self.database)
-    }
-
-    pub fn save_data_scopes(&self, scopes: DataScopes) -> Result<DataScopes, AgentError> {
-        super::settings::save_data_scopes(&self.database, scopes)
-    }
-
     /// 新建会话。`provider_id` 为空时自动挑一个可用的 harness。
     ///
     /// M1 写死 `fake`：那时只有一个描述符，写死不影响任何人。接真实 harness 后必须
@@ -635,7 +524,6 @@ impl AgentRuntime {
         provider_id: Option<&str>,
         model: Option<String>,
     ) -> Result<Conversation, AgentError> {
-        self.ensure_enabled()?;
         let provider = self.resolve_provider(provider_id)?;
         if !provider.enabled {
             return Err(AgentError::Invalid("harness 已被禁用".into()));
@@ -700,7 +588,6 @@ impl AgentRuntime {
         if text.is_empty() {
             return Err(AgentError::Invalid("消息不能为空".into()));
         }
-        self.ensure_enabled()?;
         self.database
             .agent_conversations()
             .get(conversation_id)?
@@ -780,14 +667,8 @@ impl AgentRuntime {
     }
 
     /// 探测所有描述符：能起进程并握手成功才算 `ok`。
-    ///
-    /// 总开关关着时**不起任何进程**，只把现有描述符原样读回来：探测本身就是
-    /// 开关要停掉的动作。界面在这种情况下显示的是「已关闭」，不会走到这里。
     pub async fn probe(&self) -> Result<Vec<Provider>, AgentError> {
         let providers = self.database.agent_providers().list()?;
-        if !self.is_enabled() {
-            return Ok(providers);
-        }
         for provider in &providers {
             let (status, error) = self.probe_one(provider).await;
             self.database
@@ -1076,11 +957,7 @@ impl AgentRuntime {
     ///
     /// 失败不阻断会话：少一段上下文可以接受，一次查询失败就建不成会话不行。
     fn snapshot_text(&self) -> Option<String> {
-        let scopes = self.data_scopes().unwrap_or_else(|error| {
-            eprintln!("[tomatodesk] 读取数据域开关失败，快照按全开处理：{error}");
-            DataScopes::default()
-        });
-        match super::context::build(&self.database, &scopes) {
+        match super::context::build(&self.database, &DataScopes::default()) {
             Ok(snapshot) if !snapshot.is_empty() => Some(snapshot),
             Ok(_) => None,
             Err(error) => {
@@ -1500,6 +1377,12 @@ fn pick_default_provider(providers: &[Provider]) -> Option<&Provider> {
         .filter(|provider| provider.enabled)
         .min_by_key(|provider| {
             (
+                // 先排除「这台机器上根本跑不起来」的：内置 Agent 不可用时，
+                // 与其把会话建在一个必然失败的 harness 上，不如回落到能用的那条。
+                u8::from(matches!(
+                    provider.probe_status,
+                    ProbeStatus::Missing | ProbeStatus::NotInstalled
+                )),
                 u8::from(provider.probe_status != ProbeStatus::Ok),
                 provider.harness.priority(),
                 provider.id.as_str(),
@@ -2022,76 +1905,49 @@ mod tests {
         }
     }
 
-    /// 总开关关着：不播种、建不了会话、发不出消息，但历史照旧能读。
+    /// 内置描述符每次启动都按当前解析结果刷新：旧库里失效的绝对路径要自愈。
     ///
-    /// 这是 1.0.0 的第一道降级开关，表现必须是「功能被关掉」，不能像崩溃或丢数据。
+    /// 真实案例：v1.0.0 把 `src-tauri\target\debug\tomato-agent.exe` 写进库，
+    /// target 迁到 `build-cache` 后文件不存在，而播种只补不覆盖，界面永远显示
+    /// 「命令缺失」——用户既看不懂也无从修。
     #[tokio::test]
-    async fn disabled_agent_stops_seeding_and_sending() {
+    async fn builtin_command_is_refreshed_when_the_stored_path_is_stale() {
         let sandbox = Sandbox::new();
-        {
-            let database = Database::open(sandbox.root.join("tomatodesk.sqlite3")).expect("能建库");
-            super::super::settings::save_agent_enabled(&database, false).expect("写开关");
-        }
-        let runtime = Arc::new(runtime_for(&sandbox));
-        assert!(!runtime.is_enabled(), "重启后应沿用库里的关闭状态");
-
-        runtime.bootstrap_providers().expect("关闭时播种应是空操作");
-        assert!(
-            runtime.providers().unwrap().is_empty(),
-            "关闭后不该写入任何描述符"
-        );
-
-        let error = runtime.create_conversation(None, None).unwrap_err();
-        assert_eq!(error.code(), "agent_disabled");
-        assert!(error.to_string().contains("历史会话仍可查看"));
-
-        // 关闭前就存在的会话仍然可读：关的是「能不能发」，不是「数据还在不在」。
-        let conversation = seed_conversation(&runtime, "codex");
-        let error = runtime
-            .send(&conversation.id, "在吗".into())
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "agent_disabled");
-        assert!(runtime.messages(&conversation.id, 20).unwrap().is_empty());
-    }
-
-    /// 重新打开时顺手补回描述符：关闭期间的启动没有播种，界面不该是一片空白。
-    #[tokio::test]
-    async fn enabling_again_seeds_builtin_providers() {
-        let sandbox = Sandbox::new();
-        {
-            let database = Database::open(sandbox.root.join("tomatodesk.sqlite3")).expect("能建库");
-            super::super::settings::save_agent_enabled(&database, false).expect("写开关");
-        }
         let runtime = runtime_for(&sandbox);
-        assert!(runtime.providers().unwrap().is_empty());
+        runtime.bootstrap_providers().expect("播种");
 
-        runtime.set_enabled(true).expect("打开开关");
-        assert!(runtime.is_enabled());
-        let ids = runtime
+        let before = runtime
             .providers()
             .unwrap()
             .into_iter()
-            .map(|provider| provider.id)
-            .collect::<Vec<_>>();
-        assert!(
-            ids.iter().any(|id| id == BUILTIN_PROVIDER_ID),
-            "打开后应补回内置描述符：{ids:?}"
+            .find(|provider| provider.id == BUILTIN_PROVIDER_ID)
+            .expect("内置描述符");
+        let mut stale = before.clone();
+        stale.command = "C:/definitely/not/here/tomato-agent.exe".into();
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&stale)
+            .expect("写坏路径");
+        runtime
+            .database
+            .agent_providers()
+            .set_probe(BUILTIN_PROVIDER_ID, ProbeStatus::Missing, Some("旧路径"))
+            .expect("写旧结论");
+
+        runtime.bootstrap_providers().expect("再启动一次");
+
+        let after = runtime
+            .providers()
+            .unwrap()
+            .into_iter()
+            .find(|provider| provider.id == BUILTIN_PROVIDER_ID)
+            .expect("内置描述符");
+        assert_eq!(after.command, before.command, "命令要刷新回当前解析结果");
+        assert_eq!(
+            after.probe_status,
+            ProbeStatus::Unknown,
+            "命令变了，旧的探测结论必须清掉"
         );
-    }
-
-    /// 关闭状态下探测不起进程：只把描述符原样读回来。
-    #[tokio::test]
-    async fn disabled_agent_probe_does_not_spawn() {
-        let sandbox = Sandbox::new();
-        let runtime = runtime_for(&sandbox);
-        let conversation = seed_conversation(&runtime, "codex");
-        assert!(!conversation.id.is_empty());
-
-        runtime.set_enabled(false).expect("关闭开关");
-        let providers = runtime.probe().await.expect("探测不该失败");
-        assert_eq!(providers.len(), 1);
-        // 关着的时候连状态都不改：改了会让界面显示成「探测过了」。
-        assert_eq!(providers[0].probe_status, ProbeStatus::Ok);
     }
 }

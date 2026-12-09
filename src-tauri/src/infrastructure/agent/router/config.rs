@@ -1,12 +1,10 @@
-//! `router.toml` 投影：Desk 侧数据结构 → Router 配置，以及保存前的 `--check` 闸。
+//! `router.toml` 投影：Desk 侧数据结构 → Router 配置。
 //!
-//! 这里刻意**不复刻** Router 的校验规则（规范 §5.4）：生成临时文件后调
-//! `tomato-router --check --structure-only --check-json`，通过才落盘。
-//! 自己再写一套规则，两边一定会漂移，而漂移的表现是「表单说没问题、Router 起不来」。
-//!
-//! 为什么是 `--structure-only`：保存这一刻，上游密钥还在 Credential Manager 里，
-//! 不在 Desk 进程环境里。完整 `--check` 会走 `validate_runtime()`，把所有 provider
-//! 报成「密钥缺失」——合法配置被拦下，用户还改不了（问题不在他填的表单里）。
+//! v1.0.1 起，保存不再起 `tomato-router --check` 子进程：那条链路是全流程唯一
+//! 没有超时的 await，一旦对端不退出，界面就永远停在「保存中」。配置合法性改由
+//! 调用方做「形状校验」（见 `application::agent::router_config`），写盘只做序列化
+//! 与原子替换。语义层面的错误留给网关自己——它会在 `/admin/reload` 或下次启动时
+//! 用一句能看懂的话拒绝，而不是在保存按钮上无声卡住。
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -181,85 +179,6 @@ impl RouterConfig {
     }
 }
 
-/// `--check --check-json` 的单条错误。`code` 稳定，`message` 是 Router 原文。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckError {
-    pub code: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CheckReport {
-    pub ok: bool,
-    /// `structure` 或 `runtime`；保存闸只跑前者。
-    pub stage: String,
-    pub errors: Vec<CheckError>,
-}
-
-impl CheckReport {
-    /// 给用户看的一句话。多条错误只展示前三条，其余给数量。
-    pub fn summary(&self) -> String {
-        if self.ok {
-            return "配置校验通过".into();
-        }
-        let mut parts: Vec<String> = self
-            .errors
-            .iter()
-            .take(3)
-            .map(|error| match &error.provider {
-                Some(provider) => format!("{}（{provider}）：{}", error.code, error.message),
-                None => format!("{}：{}", error.code, error.message),
-            })
-            .collect();
-        if self.errors.len() > 3 {
-            parts.push(format!("另有 {} 条错误", self.errors.len() - 3));
-        }
-        if parts.is_empty() {
-            "配置校验未通过".into()
-        } else {
-            parts.join("；")
-        }
-    }
-}
-
-/// 调 Router 自己的 `--check` 校验一份配置。
-///
-/// 只跑结构校验：密钥不在本进程环境里，跑运行时校验必然误报。
-/// 返回 `Err` 表示「校验这件事本身没做成」（找不到可执行文件、输出不是 JSON），
-/// 与「配置非法」（`Ok(report)` 且 `ok == false`）必须分开——前者是我们的问题，
-/// 后者是用户的问题，界面上动作不同。
-pub async fn check(bin: &Path, config: &Path) -> Result<CheckReport, String> {
-    let output = tokio::process::Command::new(bin)
-        .arg("--config")
-        .arg(config)
-        .arg("--check")
-        .arg("--structure-only")
-        .arg("--check-json")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|error| format!("无法执行 {}：{error}", bin.display()))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        // Router 的日志走 stderr（D6），stdout 为空说明它根本没走到校验分支，
-        // 例如参数不认。把 stderr 带出来，否则用户只能看到「失败了」。
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "{} --check 没有输出结果（退出码 {:?}）：{}",
-            bin.display(),
-            output.status.code(),
-            stderr.trim()
-        ));
-    }
-    serde_json::from_str::<CheckReport>(trimmed)
-        .map_err(|error| format!("无法解析 --check-json 输出：{error}；原文：{trimmed}"))
-}
-
 fn default_shutdown_grace_ms() -> u64 {
     10_000
 }
@@ -387,34 +306,5 @@ chain = ["probe"]
         let mut config = sample();
         config.providers[0].api_key_env = Some("   ".into());
         assert!(config.api_key_env_names().is_empty());
-    }
-
-    #[test]
-    fn report_summary_lists_first_three_errors() {
-        let report = CheckReport {
-            ok: false,
-            stage: "structure".into(),
-            errors: (0..5)
-                .map(|index| CheckError {
-                    code: format!("code_{index}"),
-                    message: format!("message {index}"),
-                    provider: None,
-                })
-                .collect(),
-        };
-        let summary = report.summary();
-        assert!(summary.contains("code_0"));
-        assert!(summary.contains("另有 2 条错误"));
-        assert!(!summary.contains("code_3"));
-    }
-
-    #[test]
-    fn passing_report_summarises_cleanly() {
-        let report = CheckReport {
-            ok: true,
-            stage: "structure".into(),
-            errors: Vec::new(),
-        };
-        assert_eq!(report.summary(), "配置校验通过");
     }
 }

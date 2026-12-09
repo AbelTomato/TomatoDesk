@@ -127,17 +127,12 @@ pub fn run() {
             commands::delete_agent_conversation,
             commands::probe_agent_providers,
             commands::list_agent_providers,
-            commands::save_agent_provider,
-            commands::delete_agent_provider,
-            commands::get_agent_data_scopes,
-            commands::save_agent_data_scopes,
-            commands::get_agent_enabled,
-            commands::save_agent_enabled,
             commands::get_agent_router_status,
             commands::ensure_agent_gateway,
             commands::stop_agent_gateway,
             commands::get_agent_router_config,
             commands::save_agent_router_config,
+            commands::reload_agent_gateway,
             commands::save_agent_router_key
         ])
         .setup(|app| {
@@ -145,6 +140,14 @@ pub fn run() {
             // 借用而不是移动：数据面还要用同一个路径（`session/new` 的 env）。
             let database = infrastructure::db::Database::open(&database_path)?;
             app.manage(database.clone());
+
+            // v1.0.1 删掉了「Agent 数据面」与「对话 Agent 总开关」。两个键留着只会
+            // 让排查时多两次猜测（库里有值、代码不读），启动时顺手清掉。
+            for key in ["agent.enabled", "agent.data_scopes"] {
+                if let Err(error) = database.settings().delete(key) {
+                    eprintln!("agent: 清理废弃设置 {key} 失败：{error}");
+                }
+            }
 
             // 网关先建：Agent 的驱动层组装 `TOMATODESK_LLM_*` 时要拿它的端口与模型列表。
             // 顺序反过来会出现「启动瞬间探测失败」，因为那时网关还没被 manage。
@@ -168,14 +171,10 @@ pub fn run() {
                     .with_mcp_database(database_path)
                     .with_gateway(Arc::clone(&gateway)),
             );
-            // 总开关关着时这一步是空操作：不播种描述符，也就不会有任何 harness
-            // 在启动时被拉起。历史会话与库里的描述符都留着，随时可以再打开。
-            if agent.is_enabled() {
-                if let Err(error) = agent.bootstrap_providers() {
-                    eprintln!("agent: 写入默认 harness 描述符失败：{error}");
-                }
-            } else {
-                eprintln!("agent: 总开关已关闭（agent.enabled=false），跳过描述符播种");
+            // 每次启动都按当前解析结果刷新内置描述符：旧库里的绝对路径会随 Node
+            // 升级或 target 目录迁移失效，靠这一步自动修正。
+            if let Err(error) = agent.bootstrap_providers() {
+                eprintln!("agent: 刷新内置 harness 描述符失败：{error}");
             }
             if let Err(error) = agent.recover_interrupted() {
                 eprintln!("agent: 修复中断消息失败：{error}");
