@@ -121,6 +121,19 @@ fn migrations_are_idempotent_and_captures_support_crud() {
 }
 
 #[test]
+fn a_brand_new_database_reports_no_upgrade() {
+    // 全新安装时 `applied` 是空的：只是把 schema 建出来，既没有「旧版本」也没有备份，
+    // 界面因此不该弹「数据已更新到新版本，旧版本已自动备份」（T10 空库首启实测撞到）。
+    let temp_dir = std::env::temp_dir().join(format!("tomatodesk-db-{}", Uuid::new_v4()));
+    let database_path = temp_dir.join("tomatodesk.sqlite3");
+    let db = Database::open(&database_path).unwrap();
+    assert_eq!(db.migrated_to(), None, "fresh install is not an upgrade");
+    assert_eq!(db.migration_message(), None);
+    drop(db);
+    std::fs::remove_dir_all(temp_dir).unwrap();
+}
+
+#[test]
 fn database_creates_parent_directories_and_persists_captures() {
     let temp_dir = std::env::temp_dir().join(format!("tomatodesk-db-{}", Uuid::new_v4()));
     let database_path = temp_dir.join("nested/tomatodesk.sqlite3");

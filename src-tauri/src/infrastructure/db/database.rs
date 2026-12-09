@@ -266,14 +266,27 @@ impl Database {
                 transaction.commit()?;
             }
 
+            // 全新库只是把 schema 建出来（`applied.is_empty()`，没有备份），
+            // 界面上不该出现「数据已更新到新版本，旧版本已自动备份」。
+            let upgraded = !applied.is_empty();
+            let migrated_to = if upgraded {
+                pending.iter().map(|migration| migration.version).max()
+            } else {
+                None
+            };
+
             if let Ok(mut notice) = self.notice.lock() {
                 notice.backup_path = backup;
-                notice.migrated_to = pending.iter().map(|migration| migration.version).max();
-                notice.message = pending
-                    .iter()
-                    .rev()
-                    .find_map(|migration| migration.message)
-                    .map(ToOwned::to_owned);
+                notice.migrated_to = migrated_to;
+                notice.message = if upgraded {
+                    pending
+                        .iter()
+                        .rev()
+                        .find_map(|migration| migration.message)
+                        .map(ToOwned::to_owned)
+                } else {
+                    None
+                };
             }
             Ok(())
         })
