@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes } from "react";
 import { cn } from "./cn";
 
 export type ButtonVariant = "default" | "outline" | "ghost" | "destructive";
-export type ButtonSize = "sm" | "md" | "lg" | "icon";
+export type ButtonSize = "sm" | "md" | "lg" | "icon" | "icon-sm";
 
 const base =
   "inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 active:translate-y-px";
@@ -25,6 +25,8 @@ const sizes: Record<ButtonSize, string> = {
   md: "h-8 px-2.5",
   lg: "h-9 px-3",
   icon: "size-8",
+  // 28px 见方，和小号文字按钮同高：只放一个图标时用。
+  "icon-sm": "size-7",
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

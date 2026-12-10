@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Badge, Button, type BadgeTone } from "../../components/ui";
+import { Badge, Button, StatusIcon, type StatusTone } from "../../components/ui";
 import {
   listAgentProviders,
   probeAgentProviders,
@@ -12,12 +12,14 @@ import {
 /**
  * 内置 Agent 运行时的只读状态。
  *
- * 三条约束决定了这里的形状：
+ * 四条约束决定了这里的形状：
  * 1. **没有可编辑项。** 命令、参数、环境变量都是 Desk 的实现细节：TomatoAgent 随包
  *    分发，Codex 由 `npx` 拉起。v1.0.1 起它们每次启动由后端重新解析，界面只报结果。
  *    旧版本把绝对路径存进库并展示出来，Node 或 target 目录一变就永远显示「命令缺失」。
  * 2. **探测是真起进程。** 结论分四档，每一种对应一个不同的下一步动作。
  * 3. **默认项要标出来。** 不可用的内置项会被跳过，用户得知道对话页实际会用谁。
+ * 4. **结论用图标说。** 每行只留「名字 + 状态图标 + 两字标签」，原来那句解释进
+ *    `title`——状态是扫一眼的信息，不该占一整行。
  */
 
 const HARNESS_LABELS: Record<AgentHarness, string> = {
@@ -34,12 +36,16 @@ const HARNESS_PRIORITY: Record<AgentHarness, number> = {
   custom: 3,
 };
 
-const PROBE_BADGES: Record<AgentProbeStatus, { tone: BadgeTone; text: string }> = {
-  unknown: { tone: "outline", text: "未探测" },
-  ok: { tone: "success", text: "可用" },
-  missing: { tone: "warning", text: "命令缺失" },
-  not_installed: { tone: "warning", text: "未下载" },
-  failed: { tone: "destructive", text: "握手失败" },
+const PROBE_MARKS: Record<AgentProbeStatus, { tone: StatusTone; text: string; hint: string }> = {
+  unknown: { tone: "neutral", text: "未探测", hint: "点「重新探测」确认它现在能不能起来。" },
+  ok: { tone: "success", text: "可用", hint: "已握手成功，新建会话会用它。" },
+  missing: {
+    tone: "warning",
+    text: "命令缺失",
+    hint: "Desk 按安装位置自动定位命令，找不到说明文件不在了。",
+  },
+  not_installed: { tone: "warning", text: "未下载", hint: "首次使用要联网下载适配器。" },
+  failed: { tone: "danger", text: "握手失败", hint: "进程起来了但没握手成功，常见是版本不兼容。" },
 };
 
 /**
@@ -105,7 +111,7 @@ function AgentRuntimeSection() {
     setMessage(null);
     try {
       setProviders(await probeAgentProviders());
-      setMessage("探测完成：会真的起一次进程并握手，不改任何配置。");
+      setMessage("探测完成");
     } catch (error) {
       setFailed(true);
       setMessage(describeError(error));
@@ -118,12 +124,7 @@ function AgentRuntimeSection() {
     <section className="py-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-bold tracking-tight">Agent 运行时</h3>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            内置的两条渠道，命令由 Desk 按安装位置自动定位，不需要手工填写。TomatoAgent
-            随安装包提供；Codex 需要本机装有 Node.js，首次使用还要联网下载适配器。
-            前面那条不可用时会自动改用后面可用的那条。
-          </p>
+          <h3 className="text-sm font-bold tracking-tight">Agent Runtime</h3>
         </div>
         <Button size="sm" variant="outline" disabled={probing} onClick={() => void reprobe()}>
           {probing ? "探测中…" : "重新探测"}
@@ -140,20 +141,15 @@ function AgentRuntimeSection() {
       ) : null}
 
       {ordered.length === 0 ? (
-        <p className="mt-3 text-sm text-muted-foreground">
-          还没有可用的 Agent：启动应用时会自动写入内置项，重新打开一次即可。
-        </p>
+        <p className="mt-3 text-sm text-muted-foreground">还没有可用的 Agent</p>
       ) : (
         <div className="mt-3 divide-y divide-border border-y border-border">
           {ordered.map((provider) => {
-            const badge = PROBE_BADGES[provider.probeStatus];
+            const mark = PROBE_MARKS[provider.probeStatus];
             return (
-              <div
-                key={provider.id}
-                className="flex flex-wrap items-start justify-between gap-3 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <div key={provider.id} className="py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
                     <span className="text-sm">{provider.label}</span>
                     <span className="text-xs text-muted-foreground">
                       {HARNESS_LABELS[provider.harness]}
@@ -161,29 +157,20 @@ function AgentRuntimeSection() {
                     {defaultProvider?.id === provider.id ? (
                       <Badge tone="neutral">默认</Badge>
                     ) : null}
-                    <Badge tone={badge.tone}>{badge.text}</Badge>
                   </div>
-                  {provider.lastError ? (
-                    <p className="mt-0.5 text-xs leading-5 break-words text-warning">
-                      {provider.lastError}
-                    </p>
-                  ) : (
-                    <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-                      {provider.probeStatus === "ok"
-                        ? "已握手成功，新建会话会用它。"
-                        : "点「重新探测」确认它现在能起来。"}
-                    </p>
-                  )}
+                  <StatusIcon tone={mark.tone} label={mark.text} title={mark.hint} />
                 </div>
+                {/* 只有真的出错才值得占一行：结论本身已经由图标说完。 */}
+                {provider.lastError ? (
+                  <p className="mt-1 text-xs leading-5 break-words text-warning">
+                    {provider.lastError}
+                  </p>
+                ) : null}
               </div>
             );
           })}
         </div>
       )}
-
-      <p className="mt-4 text-xs leading-5 text-muted-foreground">
-        对话还需要网关就绪：模型与上游都在上一节「Agent 网关」里配置。
-      </p>
     </section>
   );
 }

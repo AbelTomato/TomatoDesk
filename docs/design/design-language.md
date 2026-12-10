@@ -51,6 +51,7 @@ GitHub 线程状态需要可辨识，但不允许破坏中性基调，因此单�
 - `draft` 走中性色（`muted-foreground`），不单独开色。
 - 不做彩色填充徽标、不做彩色边框、不给整行上色。
 - 其余场景（条目状态、同步结果、标签）一律中性。
+- 唯一例外是 `<StatusIcon>` 的图标本身（勾 / 叉 / 叹号）：语义色只落在图标上，不上底色、不加边框，同一行的文字仍是中性色。
 
 ### 对比度实测（WCAG AA，正文要求 ≥ 4.5:1）
 
@@ -100,21 +101,29 @@ font-family: "JetBrains Mono Variable", "LXGW WenKai", ui-monospace, monospace;
 
 组件都在 `src/components/ui/`，页面只组合、不拼类名。
 
-| 组件            | 用法与样式                                                                                                                                                                                          |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Button`        | 变体 `default`（近白/近黑底）/ `outline`（`border-input bg-input/20`）/ `ghost` / `destructive`（红字，hover 才上底色）。尺寸 `sm h-7` / `md h-8` / `lg h-9` / `icon size-8`。按下 `translate-y-px` |
-| `Input`         | `h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm`，聚焦 `ring-3 ring-ring/50`                                                                                                      |
-| `Textarea`      | 同上，`min-h-20 resize-y py-1.5 leading-6`；需要更高用 `rows`，不要叠 `min-h-*`                                                                                                                     |
-| `Panel`         | `rounded-xl border border-border bg-card`；`blur` 打开时才是 `bg-card/72 ring-1 backdrop-blur-xl`                                                                                                   |
-| `Badge`         | 小号等宽大写：`rounded bg-muted px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider`；`success/warning/destructive` 只换文字色，不加底色                                                       |
-| `Row`           | 导航行：`h-9 rounded-md px-3`，hover `bg-accent/60`，激活蓝字 + 左侧 2px 竖条                                                                                                                       |
-| `ListItem`      | 列表行：`flex-col gap-1.5`，`flush` 去掉圆角配合 `divide-y`，激活 `bg-accent/60` + 左侧 2px 竖条                                                                                                    |
-| `ListItemTitle` | `text-sm font-medium`，`clamp` 控制 1/2 行                                                                                                                                                          |
-| `ListItemMeta`  | `flex flex-wrap gap-x-3 font-mono text-xs text-muted-foreground`                                                                                                                                    |
-| `StateMark`     | 2px 竖条 + 小号等宽文字，`tone` 取 `open/merged/closed/neutral`                                                                                                                                     |
-| `Tabs`          | `border-b` + 激活项 2px 蓝色下划线，计数用 `font-mono text-xs`；`trailing` 放右侧补充信息                                                                                                           |
-| `.callout`      | 提示条：中性底 + 左侧 2px 强调条，配 `callout-info/success/warning/error` 改竖线颜色                                                                                                                |
-| `Markdown`      | GitHub 风格正文：组件在 `src/components/markdown/`，排版走 `.markdown`；只用于 PR / Issue 正文与评论，标题与摘要不渲染                                                                              |
+| 组件            | 用法与样式                                                                                                                                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Button`        | 变体 `default`（近白/近黑底）/ `outline`（`border-input bg-input/20`）/ `ghost` / `destructive`（红字，hover 才上底色）。尺寸 `sm h-7` / `md h-8` / `lg h-9` / `icon size-8` / `icon-sm size-7`。按下 `translate-y-px` |
+| `Input`         | `h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm`，聚焦 `ring-3 ring-ring/50`                                                                                                                         |
+| `Textarea`      | 同上，`min-h-20 resize-y py-1.5 leading-6`；需要更高用 `rows`，不要叠 `min-h-*`                                                                                                                                        |
+| `Panel`         | `rounded-xl border border-border bg-card`；`blur` 打开时才是 `bg-card/72 ring-1 backdrop-blur-xl`                                                                                                                      |
+| `Badge`         | 小号等宽大写：`rounded bg-muted px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider`；`success/warning/destructive` 只换文字色，不加底色                                                                          |
+| `IconButton`    | 图标按钮：`sm` 28px（横条、表单行）/ `xs` 20px（标签、输入行内）；`label` 必填，同时作为 `aria-label` 与 `title`；`tone="danger"` 只在 hover 透出红色                                                                  |
+| `AddButton`     | 加号按钮：默认只有图标（`icon-sm` 28px 见方），需要文字时传 `label` 退回 `sm`；`ghost` 行内追加 / `outline` 块级追加                                                                                                   |
+| `Chip`          | 描边等宽小标签，带可选的上移 / 下移 / 移除（20px 图标按钮）；只读时用 `Badge`                                                                                                                                          |
+| `Row`           | 导航行：`h-9 rounded-md px-3`，hover `bg-accent/60`，激活蓝字 + 左侧 2px 竖条                                                                                                                                          |
+| `ListItem`      | 列表行：`flex-col gap-1.5`，`flush` 去掉圆角配合 `divide-y`，激活 `bg-accent/60` + 左侧 2px 竖条                                                                                                                       |
+| `ListItemTitle` | `text-sm font-medium`，`clamp` 控制 1/2 行                                                                                                                                                                             |
+| `ListItemMeta`  | `flex flex-wrap gap-x-3 font-mono text-xs text-muted-foreground`                                                                                                                                                       |
+| `StateMark`     | 2px 竖条 + 小号等宽文字，`tone` 取 `open/merged/closed/neutral`                                                                                                                                                        |
+| `StatusIcon`    | 状态图标 + 两字标签：`success` 勾 / `warning` 叹号 / `danger` 叉 / `neutral` 空心圈；长解释进 `title`，不占行                                                                                                          |
+| `Tabs`          | `border-b` + 激活项 2px 蓝色下划线，计数用 `font-mono text-xs`；`trailing` 放右侧补充信息                                                                                                                              |
+| `.callout`      | 提示条：中性底 + 左侧 2px 强调条，配 `callout-info/success/warning/error` 改竖线颜色                                                                                                                                   |
+| `Markdown`      | GitHub 风格正文：组件在 `src/components/markdown/`，排版走 `.markdown`；只用于 PR / Issue 正文与评论，标题与摘要不渲染                                                                                                 |
+
+### 图标优先
+
+同一类动作在表单里反复出现时，用图标按钮而不是文字按钮：追加用 `AddButton`（默认一个加号，位置已经说明加的是什么），行内移除 / 删除用 `IconButton`，可排序的引用用 `Chip`。文字按钮只留给需要说清楚后果的动作（保存、启动网关、放弃修改）。
 
 ### 为什么提示条用 CSS 类而不是工具类
 

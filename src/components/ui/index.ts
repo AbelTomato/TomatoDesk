@@ -1,8 +1,10 @@
+export { AddButton } from "./AddButton";
 export { Badge, type BadgeTone } from "./Badge";
 export { Button, type ButtonSize, type ButtonVariant } from "./Button";
+export { Chip } from "./Chip";
 export { cn } from "./cn";
 export { ConfirmDialog, type ConfirmTone } from "./ConfirmDialog";
-export { IconButton } from "./IconButton";
+export { IconButton, type IconButtonSize, type IconButtonTone } from "./IconButton";
 export { Input, Textarea } from "./Input";
 export { ListItem, ListItemMeta, ListItemTitle } from "./ListItem";
 export { Panel, PanelBody, PanelHeader, PanelTitle } from "./Panel";
@@ -10,4 +12,5 @@ export { Row } from "./Row";
 export { SectionTitle } from "./SectionTitle";
 export { Select } from "./Select";
 export { StateMark, type StateTone } from "./StateMark";
+export { StatusIcon, type StatusTone } from "./StatusIcon";
 export { Tabs, type TabItem } from "./Tabs";

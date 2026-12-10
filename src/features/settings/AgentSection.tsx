@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { Trash2, X } from "lucide-react";
 
-import { Badge, Button, Input, Select, Textarea } from "../../components/ui";
+import {
+  AddButton,
+  Button,
+  Chip,
+  IconButton,
+  Input,
+  Select,
+  StatusIcon,
+  Textarea,
+} from "../../components/ui";
 import {
   ensureAgentGateway,
   getAgentRouterConfig,
@@ -97,9 +107,9 @@ function rowId(): string {
 }
 
 const WIRE_APIS: { value: RouterWireApi; label: string }[] = [
-  { value: "chat", label: "chat · OpenAI 兼容" },
-  { value: "responses", label: "responses · Codex" },
-  { value: "messages", label: "messages · Anthropic" },
+  { value: "chat", label: "chat" },
+  { value: "responses", label: "responses" },
+  { value: "messages", label: "messages" },
 ];
 
 /** 新建 provider 的默认值与 Router 的 `Default` 保持一致，不填就等于填默认。 */
@@ -454,11 +464,11 @@ function AgentSection() {
     <section className="py-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-bold tracking-tight">Agent 网关</h3>
+          <h3 className="text-sm font-bold tracking-tight">Router</h3>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button size="sm" variant="outline" onClick={() => void toggleGateway()} disabled={busy}>
-            {gateway?.source === "managed" ? "重启网关" : "启动网关"}
+            {gateway?.source === "managed" ? "重启" : "启动"}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => void stopGateway()} disabled={busy}>
             停止网关
@@ -467,9 +477,13 @@ function AgentSection() {
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Badge tone={gateway?.status.mode === "ready" ? "success" : "outline"}>
-          {gateway ? `${routerModeLabel(gateway.status.mode)} · ${gateway.status.port}` : "未探测"}
-        </Badge>
+        <StatusIcon
+          tone={gateway ? (gateway.status.mode === "ready" ? "success" : "danger") : "neutral"}
+          label={
+            gateway ? `${routerModeLabel(gateway.status.mode)} · ${gateway.status.port}` : "未探测"
+          }
+          title={gateway?.status.detail ?? undefined}
+        />
         {gateway ? (
           <span className="min-w-0 break-all">
             {gateway.source === "attached" ? "使用外部实例 · " : ""}
@@ -568,22 +582,21 @@ function AgentSection() {
                         </Select>
                       </Field>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="destructive"
+                    <IconButton
+                      label="删除这个 provider"
+                      tone="danger"
                       onClick={() => removeProvider(provider.rowId)}
                     >
-                      删除
-                    </Button>
+                      <Trash2 size={14} strokeWidth={1.75} aria-hidden />
+                    </IconButton>
                   </div>
 
                   <div className="mt-3 grid gap-3 md:grid-cols-2">
                     <div>
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-muted-foreground">模型映射</span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
+                        <AddButton
+                          title="加一行：客户端模型名 → 上游模型名"
                           onClick={() =>
                             patchProvider(provider.rowId, {
                               modelRows: [
@@ -592,9 +605,7 @@ function AgentSection() {
                               ],
                             })
                           }
-                        >
-                          加一行
-                        </Button>
+                        />
                       </div>
                       {provider.modelRows.length === 0 ? (
                         <p className="mt-1 text-xs text-muted-foreground">
@@ -631,9 +642,8 @@ function AgentSection() {
                                   })
                                 }
                               />
-                              <Button
-                                size="sm"
-                                variant="ghost"
+                              <IconButton
+                                label="移除这一行"
                                 onClick={() =>
                                   patchProvider(provider.rowId, {
                                     modelRows: provider.modelRows.filter(
@@ -642,8 +652,8 @@ function AgentSection() {
                                   })
                                 }
                               >
-                                移除
-                              </Button>
+                                <X size={14} strokeWidth={1.75} aria-hidden />
+                              </IconButton>
                             </div>
                           ))}
                         </div>
@@ -689,8 +699,8 @@ function AgentSection() {
                 </div>
               );
             })}
-            <Button
-              size="sm"
+            <AddButton
+              title="添加 provider"
               variant="outline"
               onClick={() =>
                 setDraft((current) =>
@@ -702,9 +712,7 @@ function AgentSection() {
                     : current,
                 )
               }
-            >
-              添加 provider
-            </Button>
+            />
           </div>
 
           <div className="mt-6">
@@ -712,9 +720,7 @@ function AgentSection() {
               <div>
                 <h4 className="text-sm font-bold tracking-tight">Route Chain</h4>
               </div>
-              <Button size="sm" variant="ghost" onClick={addRoute}>
-                加一条
-              </Button>
+              <AddButton title="加一条路由" onClick={addRoute} />
             </div>
             {draft.routes.length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">还没有路由</p>
@@ -744,52 +750,30 @@ function AgentSection() {
                     </div>
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                       {route.chain.map((id, index) => (
-                        <span
+                        <Chip
                           key={`${route.rowId}-${id}-${index}`}
-                          className="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-xs"
+                          onMoveUp={() => moveChain(route.rowId, index, -1)}
+                          onMoveDown={() => moveChain(route.rowId, index, 1)}
+                          onRemove={() =>
+                            setDraft((current) =>
+                              current
+                                ? {
+                                    ...current,
+                                    routes: current.routes.map((item) =>
+                                      item.rowId === route.rowId
+                                        ? {
+                                            ...item,
+                                            chain: item.chain.filter((_, i) => i !== index),
+                                          }
+                                        : item,
+                                    ),
+                                  }
+                                : current,
+                            )
+                          }
                         >
-                          <span className="font-mono">{id}</span>
-                          <button
-                            type="button"
-                            className="px-0.5 text-muted-foreground hover:text-foreground"
-                            onClick={() => moveChain(route.rowId, index, -1)}
-                            aria-label="上移"
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            className="px-0.5 text-muted-foreground hover:text-foreground"
-                            onClick={() => moveChain(route.rowId, index, 1)}
-                            aria-label="下移"
-                          >
-                            ↓
-                          </button>
-                          <button
-                            type="button"
-                            className="px-0.5 text-muted-foreground hover:text-foreground"
-                            onClick={() =>
-                              setDraft((current) =>
-                                current
-                                  ? {
-                                      ...current,
-                                      routes: current.routes.map((item) =>
-                                        item.rowId === route.rowId
-                                          ? {
-                                              ...item,
-                                              chain: item.chain.filter((_, i) => i !== index),
-                                            }
-                                          : item,
-                                      ),
-                                    }
-                                  : current,
-                              )
-                            }
-                            aria-label="移除"
-                          >
-                            ×
-                          </button>
-                        </span>
+                          {id}
+                        </Chip>
                       ))}
                       <Select
                         aria-label="加入路由链"
@@ -822,9 +806,8 @@ function AgentSection() {
                           ))}
                       </Select>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                    <IconButton
+                      label="移除这条路由"
                       onClick={() =>
                         setDraft((current) =>
                           current
@@ -836,8 +819,8 @@ function AgentSection() {
                         )
                       }
                     >
-                      移除
-                    </Button>
+                      <X size={14} strokeWidth={1.75} aria-hidden />
+                    </IconButton>
                   </div>
                 ))}
               </div>

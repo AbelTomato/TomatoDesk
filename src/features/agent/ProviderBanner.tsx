@@ -7,24 +7,27 @@
  */
 
 import { useNavigation } from "../../app/useNavigation";
-import { Button } from "../../components/ui";
+import { Button, StatusIcon, type StatusTone } from "../../components/ui";
 import type { AgentProvider } from "../../lib/api";
 
-const statusLabels: Record<AgentProvider["probeStatus"], string> = {
-  unknown: "未探测",
-  ok: "可用",
-  missing: "未安装",
-  not_installed: "未下载",
-  failed: "启动失败",
-};
-
 /** 每种探测状态对应一个动作，别让用户对着「启动失败」猜是缺文件还是版本不对。 */
-const statusHints: Record<AgentProvider["probeStatus"], string> = {
-  unknown: "点「重新探测」",
-  ok: "可用",
-  missing: "去设置页填可执行文件路径，或改用 TomatoAgent",
-  not_installed: "按下面的提示在终端准备一次，完成后重新探测",
-  failed: "看后面的错误详情，常见是版本不兼容",
+const marks: Record<
+  AgentProvider["probeStatus"],
+  { tone: StatusTone; text: string; hint: string }
+> = {
+  unknown: { tone: "neutral", text: "未探测", hint: "点「重新探测」" },
+  ok: { tone: "success", text: "可用", hint: "已握手成功" },
+  missing: {
+    tone: "warning",
+    text: "未安装",
+    hint: "去设置页确认安装位置，或改用 TomatoAgent",
+  },
+  not_installed: {
+    tone: "warning",
+    text: "未下载",
+    hint: "首次使用要联网下载适配器（约 170MB），装好后重新探测",
+  },
+  failed: { tone: "danger", text: "启动失败", hint: "常见是版本不兼容，看后面的错误详情" },
 };
 
 interface ProviderBannerProps {
@@ -41,18 +44,22 @@ function ProviderBanner({ providers, probing, onProbe }: ProviderBannerProps) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <p className="font-medium">还没有可用的 Agent</p>
-          <p className="text-muted-foreground leading-6">
-            去设置页启用一个 Agent 并确认网关已启动。TomatoAgent 随安装包提供；Codex 需要本机装有
-            Node.js，首次使用还要联网下载适配器（约 170MB）。
-          </p>
-          <ul className="space-y-0.5 text-xs text-muted-foreground">
-            {providers.map((provider) => (
-              <li key={provider.id} className="font-mono">
-                {provider.label} · {statusLabels[provider.probeStatus]}
-                {provider.probeStatus === "ok" ? "" : ` · ${statusHints[provider.probeStatus]}`}
-                {provider.lastError ? ` · ${provider.lastError}` : ""}
-              </li>
-            ))}
+          <p className="text-muted-foreground leading-6">去设置页启用一个，并确认网关已启动。</p>
+          <ul className="space-y-0.5">
+            {providers.map((provider) => {
+              const mark = marks[provider.probeStatus];
+              return (
+                <li key={provider.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-mono text-xs text-muted-foreground">{provider.label}</span>
+                  <StatusIcon tone={mark.tone} label={mark.text} title={mark.hint} />
+                  {provider.lastError ? (
+                    <span className="text-xs leading-5 break-words text-warning">
+                      {provider.lastError}
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
         <div className="flex shrink-0 gap-2">

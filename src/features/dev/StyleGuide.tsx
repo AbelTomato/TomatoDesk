@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
+import { Trash2, X } from "lucide-react";
 
 import Markdown from "../../components/markdown/Markdown";
 import {
+  AddButton,
   Badge,
   Button,
+  Chip,
+  IconButton,
   Input,
   ListItem,
   ListItemMeta,
@@ -14,6 +18,7 @@ import {
   PanelTitle,
   Row,
   StateMark,
+  StatusIcon,
   Tabs,
   Textarea,
 } from "../../components/ui";
@@ -266,6 +271,41 @@ function StyleGuide() {
           <p className="mt-3 text-sm text-muted-foreground">
             2px 竖条 + 小号等宽文字，不做填充徽标；其他位置一律中性色。GitHub
             原生状态沿用其英文小写文案。
+          </p>
+        </Section>
+
+        <Section title="状态图标">
+          <div className="flex flex-wrap items-center gap-6">
+            <StatusIcon tone="success" label="可用" title="已握手成功" />
+            <StatusIcon tone="warning" label="未下载" title="首次使用要联网下载适配器" />
+            <StatusIcon tone="danger" label="握手失败" title="常见是版本不兼容" />
+            <StatusIcon tone="neutral" label="未探测" title="点「重新探测」" />
+          </div>
+          <p className="mt-3 text-sm text-muted-foreground">
+            勾 / 叹号 / 叉 / 空心圈 + 两字标签，长解释进
+            `title`。语义色只落在图标上，不上底色、不加边框。
+          </p>
+        </Section>
+
+        <Section title="行内操作">
+          <div className="flex flex-wrap items-center gap-3">
+            <AddButton title="加一行" onClick={() => {}} />
+            <AddButton label="加一行" variant="outline" onClick={() => {}} />
+            <IconButton label="移除这一行" onClick={() => {}}>
+              <X size={14} strokeWidth={1.75} aria-hidden />
+            </IconButton>
+            <IconButton label="删除这个 provider" tone="danger" onClick={() => {}}>
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden />
+            </IconButton>
+            <Chip onMoveUp={() => {}} onMoveDown={() => {}} onRemove={() => {}}>
+              provider-a
+            </Chip>
+            <Chip>provider-b</Chip>
+          </div>
+          <p className="mt-3 text-sm text-muted-foreground">
+            文字按钮让位给图标：追加用 `AddButton`（默认只有一个加号，需要文字时再传 `label`），
+            行内移除 / 删除用 `IconButton`（删除走 `tone="danger"`，颜色只在 hover 时出现），
+            可排序的引用用 `Chip`。
           </p>
         </Section>
 
