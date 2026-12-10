@@ -85,7 +85,7 @@ cargo test --features fixtures --test router_gateway
 - 可执行文件查找顺序：`TOMATODESK_ROUTER_BIN` → 主程序同级目录（含 `resources/`）→ `PATH` → 调试构建下的同级仓库产物 `../Tomato-Router/target/release/`。所以本地开发不必设环境变量。
 - 探测端口默认 8787；开发时用 `TOMATODESK_ROUTER_PORT` 改到 18787，避免碰到 Codex Desktop 正在用的实例。
 - 探测与就绪轮询的 HTTP 客户端一律 `no_proxy()`：reqwest 默认读 `HTTP_PROXY`，本机装了代理工具时会把发往 127.0.0.1 的请求也丢给代理，表现为「网关活着但探测超时」。
-- 托管模式**不传** `--parent-pid`：托管实例要活过 Desk，否则关掉 Desk 就断了 Codex Desktop（规范 §5.2 / D19）。
+- 托管模式传 `--parent-pid <Desk 的 pid>`：Desk 退出或崩溃时 Router 自己收掉（v1.0.2 起）。v1.0.0/1.0.1 故意不传，为的是 Desk 关掉后 Codex Desktop 仍能用 8787；代价是升级时安装包覆盖不了正在跑的 `tomato-router.exe`，1.0.1 的自动更新就卡在「无法打开要写入的文件」。要共用网关的用户自己起一个外部实例，Desk 探测到会附着，不抢也不杀（规范 §5.3 / D19）。
 - 上游密钥只进子进程环境：`router.toml` 里写 `api_key_env` 的变量名，值在 Credential Manager（键名 `router-key:<provider id>`）。变量名由 Desk 按 id 派生（`TOMATO_UPSTREAM_<ID>`），设置页不让人填；手工写的名字原样保留。密钥随保存一起写入，改 id 时凭据自动迁移，删 provider 时凭据一并清理。
 
 工程进度和验证记录见 `docs/execution-plans/` 与 `docs/development-logs/`。
@@ -256,13 +256,15 @@ Agent 必须用 **64 位** Python 3.12 构建。机器上同时装了 `Python312
 
 打包目录里（`D:\AbelTomato_Files\Developer\build-cache\tomatodesk\release\`）也是同一套布局，可以直接 `.\tomato-agent\tomato-agent.exe version` 验证产物可用。体积参考（2026-12-09 复测）：Router 9.19 MiB + agent 32.84 MiB（84 个文件），装后整目录 87 文件 / 65.01 MiB，NSIS 安装包 28.60 MiB。
 
-### 卸载钩子（`src-tauri/windows/hooks.nsh`）
+### 安装 / 卸载钩子（`src-tauri/windows/hooks.nsh`）
 
-网关按设计不随 Desk 退出（Codex Desktop 也连 8787），所以用户可能没关网关就卸载：`tomato-router.exe` 被占用，模板里的 `Delete` 会静默失败，留下一个 9 MB 孤儿。`bundle.windows.nsis.installerHooks` 把 `windows/hooks.nsh` 挂到 `NSIS_HOOK_PREUNINSTALL`：
+网关进程（`tomato-router.exe`）在升级与卸载时都会被占用：升级要覆盖它、卸载要删掉它，两个动作都会因为文件锁失败。`bundle.windows.nsis.installerHooks` 把 `windows/hooks.nsh` 同时挂到 `NSIS_HOOK_PREINSTALL` 与 `NSIS_HOOK_PREUNINSTALL`，两处都先收进程再动文件：
 
 1. Restart Manager 关停占用 `$INSTDIR\tomato-router.exe` 与 `$INSTDIR\tomato-agent\tomato-agent.exe` 的进程（系统能力，不用装 NSIS 插件）。
 2. 它靠 `WM_CLOSE`，对无窗口的控制台进程不一定生效，所以按「`Path` 落在 `$INSTDIR` 下」兜底强杀一次——**判据是路径不是进程名**，另一个安装目录里的同名 router 不会被误伤（已实测）。
-3. `Sleep 600` 等句柄释放，再让模板的 `Delete` 正常执行。
+3. `Sleep 600` 等句柄释放，再让模板的 `File` / `Delete` 正常执行。
+
+两处共用同一段逻辑，但函数要写两份：卸载段只能 `Call un.*`，直接共用一个 `Function` 会被判成 `Call must be used with function names starting with "un."`。函数体放在 `!macro STOP_BUNDLED_PROCESSES` 里，`StopBundledProcesses` 与 `un.StopBundledProcesses` 各插一次。
 
 调用方式必须是 `!insertmacro RestartManager_ShutdownFile`。标准 NSIS 库会用 ``!define X `!insertmacro ...` `` 给 `${}` 简写，`RestartManager.nsh` 没有这一层，写 `${RestartManager_ShutdownFile}` 会报 `Invalid command`。改完钩子先单独跑一遍 `makensis`：`%LOCALAPPDATA%\tauri\NSIS\makensis.exe /INPUTCHARSET UTF8 <release>\nsis\x64\installer.nsi`。
 
