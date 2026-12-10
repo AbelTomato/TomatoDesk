@@ -25,7 +25,14 @@ const scoped = [
   {
     pattern: /backdrop-blur/,
     note: "backdrop-blur 只用于浮层",
-    allow: ["src/components/ui/Panel.tsx"],
+    allow: [
+      // 视觉层：唯一的自研浮层容器。
+      "src/components/ui/Panel.tsx",
+      // 行为层（shadcn/Radix，见实施计划 P4）：逐个文件列，不按目录通配。
+      "src/components/primitives/dialog.tsx",
+      "src/components/primitives/alert-dialog.tsx",
+      "src/components/primitives/tooltip.tsx",
+    ],
   },
 ];
 

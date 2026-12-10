@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath, URL } from "node:url";
 import process from "node:process";
 import tailwindcss from "@tailwindcss/vite";
 const host = process.env.TAURI_DEV_HOST;
@@ -51,6 +52,13 @@ export default defineConfig(() => ({
     // Tauri's Windows WebView does not need HMR, but CSS modules still need style injection.
     ...(isWindows ? [windowsWebviewCompatibility] : []),
   ],
+
+  // 路径别名：必须与 tsconfig.json 的 compilerOptions.paths 保持一致。
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

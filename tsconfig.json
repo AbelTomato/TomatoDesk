@@ -14,6 +14,12 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
+    /* 路径别名：必须与 vite.config.ts 的 resolve.alias 保持一致。
+       TS 6 起 baseUrl 废弃，paths 直接相对 tsconfig 解析。 */
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+
     /* Linting */
     "strict": true,
     "noUnusedLocals": true,
