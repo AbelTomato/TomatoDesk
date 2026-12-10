@@ -1109,7 +1109,11 @@ fn inbox_input(
     title: &str,
     hour: u32,
 ) -> IngestInboxMessageInput {
-    let occurred_at = format!("2026-11-26T{hour:02}:00:00.000Z");
+    // 「昨天这个点」。写死日期会在 14 天试跑窗口滑过去之后变成定时炸弹。
+    let occurred_at = format!(
+        "{}{hour:02}:00:00.000Z",
+        (chrono::Utc::now() - chrono::Duration::days(1)).format("%Y-%m-%dT")
+    );
     IngestInboxMessageInput {
         external_id: external_id.into(),
         external_updated_at: Some(occurred_at.clone()),

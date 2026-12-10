@@ -1425,6 +1425,14 @@ fn only(id: &str) -> Vec<String> {
     vec![id.to_owned()]
 }
 
+/// 相对当前时间取整点。试跑窗口是 `now - 14 days`，写死日期会在两周后滑出窗口，
+/// 测试就从「通过」变成「定时炸弹」——2026-12-10 真的炸过一次。
+fn hours_ago(hours: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(hours))
+        .format("%Y-%m-%dT%H:%M:%S.000Z")
+        .to_string()
+}
+
 fn inbox_message(external_id: &str, title: &str, updated_at: &str) -> NewInboxMessage {
     NewInboxMessage {
         source_id: MANUAL_SOURCE_ID.into(),
@@ -2647,7 +2655,7 @@ fn rule_preview_splits_recent_matches_from_pending_ones() {
         .ingest(inbox_message(
             "preview-1",
             "Dependabot 升级了 serde",
-            "2026-11-26T01:00:00.000Z",
+            &hours_ago(1),
         ))
         .unwrap()
         .message;
@@ -2655,7 +2663,7 @@ fn rule_preview_splits_recent_matches_from_pending_ones() {
         .ingest(inbox_message(
             "preview-2",
             "Dependabot 升级了 vite",
-            "2026-11-26T02:00:00.000Z",
+            &hours_ago(2),
         ))
         .unwrap()
         .message;
@@ -2663,7 +2671,7 @@ fn rule_preview_splits_recent_matches_from_pending_ones() {
         .ingest(inbox_message(
             "preview-3",
             "Renovate 升级了 react",
-            "2026-11-26T03:00:00.000Z",
+            &hours_ago(3),
         ))
         .unwrap();
     // 14 天以前的命中不计入试跑窗口：历史积压不应该把数字放大。
@@ -2671,7 +2679,7 @@ fn rule_preview_splits_recent_matches_from_pending_ones() {
         .ingest(inbox_message(
             "preview-4",
             "Dependabot 升级了 tokio",
-            "2026-10-01T00:00:00.000Z",
+            &hours_ago(24 * 20),
         ))
         .unwrap();
     messages.dismiss(&dismissed.id).unwrap();
