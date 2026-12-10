@@ -373,13 +373,24 @@ impl GatewayRuntime {
         let bin =
             router::resolve_binary().ok_or_else(|| "找不到 tomato-router 可执行文件".to_owned())?;
         let envs = provider_keys(config);
-        // 不传 `--parent-pid`：托管实例要活过 Desk（规范 §5.3 / D19）。
-        router::spawn(&bin, &self.config_path, port, &envs, None)
-            .await
-            .map_err(|error| match error {
-                SpawnFailure::BinaryMissing(detail) => format!("找不到 tomato-router：{detail}"),
-                other => other.message(),
-            })
+        // 绑父进程：Desk 退出（含崩溃）时 Router 自己收掉。
+        //
+        // v1.0.0 故意不传，为的是 Desk 关掉后 Codex Desktop 仍能用 8787；代价是升级时
+        // 安装包覆盖不了正在跑的 `tomato-router.exe`——1.0.1 的自动更新就卡在
+        // 「无法打开要写入的文件」。v1.0.2 起改回绑定：要共用网关的用户自己起一个
+        // 外部实例，Desk 探测到就附着，不抢也不杀。
+        router::spawn(
+            &bin,
+            &self.config_path,
+            port,
+            &envs,
+            Some(std::process::id()),
+        )
+        .await
+        .map_err(|error| match error {
+            SpawnFailure::BinaryMissing(detail) => format!("找不到 tomato-router：{detail}"),
+            other => other.message(),
+        })
     }
 }
 

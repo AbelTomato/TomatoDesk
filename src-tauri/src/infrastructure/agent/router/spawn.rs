@@ -2,10 +2,11 @@
 //!
 //! 三条与规范直接相关的取舍，写在这里免得以后被"优化"掉：
 //!
-//! 1. **不传 `--parent-pid`。** 规范 §5.2 第 4 条说父进程绑定"只在托管模式使用"，
-//!    但 §5.3 要求托管实例在 Desk 退出时**不关停**（Codex Desktop 也在用 8787）。
-//!    两者不可能同时成立：`--parent-pid` 一到 Desk 退出就带走 Router，Desktop 立刻断流。
-//!    以 §5.3 与出口判据为准，默认不传；参数保留给显式要求"随 Desk 退出"的场景。
+//! 1. **绑父进程。** 托管实例传 `--parent-pid`，Desk 退出或崩溃时 Router 自己收掉。
+//!    v1.0.0 故意不传，为的是 Desk 关掉后 Codex Desktop 仍能用 8787；代价是升级时
+//!    安装包覆盖不了正在跑的 `tomato-router.exe`——1.0.1 的自动更新就卡在
+//!    「无法打开要写入的文件」。v1.0.2 起改回绑定；要共用网关的用户自己起一个外部
+//!    实例，Desk 探测到会附着，不抢也不杀。
 //! 2. **密钥只进子进程环境。** `router.toml` 里只有 `api_key_env` 的变量名，
 //!    值从 Credential Manager 取出后通过 `env` 注入，不落盘。
 //! 3. **stderr 必须排空。** 管道写满 64KB 后 Router 会阻塞在日志上，
@@ -66,7 +67,8 @@ impl SpawnFailure {
 
 /// 一个由 Desk 拉起的 Router 实例。
 ///
-/// 刻意**不实现** `Drop` 里 kill：Desk 退出时它必须继续活着（Codex Desktop 在用）。
+/// 刻意**不实现** `Drop` 里 kill：生命周期交给 `--parent-pid`，Desk 退出后 Router
+/// 自己收尾。Drop 里补一刀只会和它的优雅退出抢时序，留下半关的连接。
 pub struct ManagedRouter {
     pub port: u16,
     pub pid: Option<u32>,
@@ -161,18 +163,14 @@ pub fn resolve_binary() -> Option<PathBuf> {
 /// 拉起 Router 并等它就绪。
 ///
 /// `envs` 是 `(变量名, 值)`：上游密钥由调用方从 Credential Manager 取出后传进来。
-pub async fn spawn(
-    bin: &Path,
+/// 拼装 Router 的命令行。单独抽出来是为了能断言 `--parent-pid` 真的传了——
+/// 1.0.1 的升级事故正是「Router 不随 Desk 退出、安装包覆盖不了锁住的 exe」。
+fn configure(
+    command: &mut tokio::process::Command,
     config: &Path,
     port: u16,
-    envs: &[(String, String)],
     parent_pid: Option<u32>,
-) -> Result<ManagedRouter, SpawnFailure> {
-    if !usable(bin) {
-        return Err(SpawnFailure::BinaryMissing(bin.display().to_string()));
-    }
-
-    let mut command = tokio::process::Command::new(bin);
+) {
     command
         .arg("--config")
         .arg(config)
@@ -185,6 +183,21 @@ pub async fn spawn(
     if let Some(parent_pid) = parent_pid {
         command.arg("--parent-pid").arg(parent_pid.to_string());
     }
+}
+
+pub async fn spawn(
+    bin: &Path,
+    config: &Path,
+    port: u16,
+    envs: &[(String, String)],
+    parent_pid: Option<u32>,
+) -> Result<ManagedRouter, SpawnFailure> {
+    if !usable(bin) {
+        return Err(SpawnFailure::BinaryMissing(bin.display().to_string()));
+    }
+
+    let mut command = tokio::process::Command::new(bin);
+    configure(&mut command, config, port, parent_pid);
     for (name, value) in envs {
         command.env(name, value);
     }
@@ -321,6 +334,44 @@ mod tests {
         assert!(usable(&placeholder));
         assert!(!usable(&root.join("missing.exe")), "不存在的路径不可用");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_spawn_binds_the_desk_pid() {
+        let mut command = tokio::process::Command::new("tomato-router.exe");
+        configure(&mut command, Path::new("router.toml"), 8787, Some(4242));
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--config",
+                "router.toml",
+                "--listen",
+                "127.0.0.1:8787",
+                "--parent-pid",
+                "4242",
+            ],
+            "托管模式必须把 Desk 的 pid 交给 Router，否则它会在 Desk 退出后继续占着 exe"
+        );
+    }
+
+    #[test]
+    fn external_spawn_omits_parent_pid() {
+        let mut command = tokio::process::Command::new("tomato-router.exe");
+        configure(&mut command, Path::new("router.toml"), 8787, None);
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !args.iter().any(|arg| arg == "--parent-pid"),
+            "没有父进程可绑时不该硬塞一个 pid"
+        );
     }
 
     #[test]
