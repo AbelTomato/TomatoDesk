@@ -14,7 +14,7 @@ import { Trash2 } from "lucide-react";
 
 import { useConfirm } from "../../app/confirm";
 import { useToolbarSlot } from "../../app/useToolbar";
-import { Badge, Button, Row, Select } from "../../components/ui";
+import { Button, Row, Select, StatusIcon, type StatusTone } from "../../components/ui";
 import {
   ensureAgentGateway,
   getAgentRouterConfig,
@@ -37,6 +37,14 @@ import { useAgentStream } from "./useAgentStream";
 
 /** 只在本次应用运行中探测一次：每次切回对话页都起进程探测没有必要。 */
 let bootstrapped = false;
+
+/** 网关徽标的中性/描边档位在图标里没有对应语义，统一按「没结论」处理。 */
+const TONES: Record<"outline" | "success" | "warning" | "destructive", StatusTone> = {
+  outline: "neutral",
+  success: "success",
+  warning: "warning",
+  destructive: "danger",
+};
 
 function ChatPage() {
   useAgentStream();
@@ -150,9 +158,7 @@ function ChatPage() {
     return (
       <div className="flex items-center gap-2">
         {badge ? (
-          <Badge tone={badge.tone} title={badge.hint}>
-            {badge.label}
-          </Badge>
+          <StatusIcon tone={TONES[badge.tone]} label={badge.label} title={badge.hint} />
         ) : null}
         {badge?.action === "start" ? (
           <Button
@@ -165,34 +171,26 @@ function ChatPage() {
           </Button>
         ) : null}
         {providers ? (
-          <Badge tone={providers.tone} title={providers.hint}>
-            {providers.label}
-          </Badge>
+          <StatusIcon tone={TONES[providers.tone]} label={providers.label} title={providers.hint} />
         ) : null}
-        {/* 只有一条可用渠道时不摆下拉：它没有第二个选项，摆着只会让人以为需要选。
-            多于一条时仍然显式可选，用户要能看见「我现在用的是哪个」。 */}
-        {providerOptions.length > 1 ? (
-          <Select
-            aria-label="新会话使用的 Agent"
-            title="新会话使用的 Agent（只影响新建会话）"
-            className="max-w-36"
-            value={choice.providerId ?? ""}
-            onChange={(event) =>
-              setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
-            }
-          >
-            <option value="">自动选择 Agent</option>
-            {providerOptions.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.label}
-              </option>
-            ))}
-          </Select>
-        ) : providerOptions.length === 1 ? (
-          <Badge tone="outline" title="新会话使用的 Agent">
-            {providerOptions[0].label}
-          </Badge>
-        ) : null}
+        {/* Agent 始终可选：只有一项时也显示，用户要能看见「我现在用的是哪个」。 */}
+        <Select
+          aria-label="新会话使用的 Agent"
+          title="新会话使用的 Agent（只影响新建会话）"
+          className="max-w-36"
+          value={choice.providerId ?? ""}
+          disabled={providerOptions.length === 0}
+          onChange={(event) =>
+            setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
+          }
+        >
+          <option value="">{providerOptions.length === 0 ? "Unavaliable" : "Auto"}</option>
+          {providerOptions.map((provider) => (
+            <option key={provider.id} value={provider.id}>
+              {provider.label}
+            </option>
+          ))}
+        </Select>
         <Select
           aria-label="新会话使用的模型"
           title="新会话使用的模型（只影响新建会话）"
