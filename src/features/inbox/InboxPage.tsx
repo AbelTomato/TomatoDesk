@@ -18,7 +18,6 @@ import {
   undoInboxAction,
   type ApplyInboxActionInput,
   type InboxAction,
-  type InboxActionResult,
   type InboxCounts,
   type InboxMessage,
   type InboxReadBackStatus,
@@ -38,8 +37,13 @@ import InboxMessageDetail from "./InboxMessageDetail";
 import InboxSourceRail from "./InboxSourceRail";
 import InboxToolbar from "./InboxToolbar";
 import {
+  applyLocally,
+  classifyResult,
+  resolveBulkIntent,
+  undoPayloadFromMessage,
+} from "./inboxActions";
+import {
   emptySelection,
-  isEmpty,
   selectScope,
   selectVisible,
   toggle,
@@ -48,8 +52,6 @@ import {
 import { actionDoneLabels, actionLabels, inboxTabOrder, latestSyncedAt, tabLabels } from "./shared";
 
 const PAGE_SIZE = 50;
-/** 超过这个条数才为「转为待办」弹确认框：小批量误点还能自己取消，大批量很难。 */
-const TASK_CONFIRM_THRESHOLD = 20;
 /** 撤销窗口：够按一次，也不至于让人以为它一直在。 */
 const UNDO_WINDOW_MS = 8000;
 
@@ -474,44 +476,6 @@ function InboxPage({
     }
   }
 
-  /** 乐观更新：只改真正变了的行，再按当前筛选决定留还是走。 */
-  function applyLocally(action: InboxAction, result: InboxActionResult) {
-    const touched = new Set(result.appliedIds);
-    const taskByMessage = new Map(
-      result.appliedIds.map((id, index) => [id, result.taskIds[index] ?? null]),
-    );
-    const now = new Date().toISOString();
-    setMessages((current) =>
-      current
-        .map((message) => {
-          if (!touched.has(message.id)) return message;
-          switch (action) {
-            case "read":
-              return { ...message, readAt: message.readAt ?? now };
-            case "unread":
-              return { ...message, readAt: null };
-            case "dismiss":
-              // 忽略隐含已读，和后端保持一致，避免计数刷新前列表还显示未读点。
-              return {
-                ...message,
-                readAt: message.readAt ?? now,
-                triagedAt: now,
-                triageOutcome: "dismissed" as const,
-                triageRefId: null,
-              };
-            case "task":
-              return {
-                ...message,
-                triagedAt: now,
-                triageOutcome: "task" as const,
-                triageRefId: taskByMessage.get(message.id) ?? null,
-              };
-          }
-        })
-        .filter(matchesFilters),
-    );
-  }
-
   function exitSelecting() {
     setSelecting(false);
     setSelection(emptySelection);
@@ -525,15 +489,17 @@ function InboxPage({
     setBulkBusy(true);
     setError(null);
     try {
-      const result = await applyInboxAction({ action, ...input });
-      if (result.staleCount !== null) {
-        setConfirm({ kind: "stale", action, expected: result.staleCount });
+      const outcome = classifyResult(await applyInboxAction({ action, ...input }));
+      if (outcome.kind === "stale") {
+        setConfirm({ kind: "stale", action, expected: outcome.expected });
         return;
       }
-      applyLocally(action, result);
-      setScopeTotal((current) => Math.max(0, current - result.appliedIds.length));
-      if (result.appliedIds.length > 0) {
-        setUndo({ action, ids: result.appliedIds, taskIds: result.taskIds });
+      setMessages((current) =>
+        applyLocally(current, action, outcome, new Date().toISOString(), matchesFilters),
+      );
+      setScopeTotal((current) => Math.max(0, current - outcome.ids.length));
+      if (outcome.ids.length > 0) {
+        setUndo({ action, ids: outcome.ids, taskIds: outcome.taskIds });
       }
       setConfirm(null);
       exitSelecting();
@@ -550,19 +516,19 @@ function InboxPage({
   }
 
   function handleBulkAction(action: InboxAction) {
-    if (isEmpty(selection)) return;
-    if (selection.mode === "scope") {
-      void submitAction(action, {
-        scope: currentScope,
-        expectedCount: selection.total,
-      });
-      return;
+    const intent = resolveBulkIntent(selection, action);
+    switch (intent.kind) {
+      case "noop":
+        return;
+      case "scope":
+        void submitAction(action, { scope: currentScope, expectedCount: intent.expectedCount });
+        return;
+      case "confirm":
+        setConfirm({ kind: "task", ids: intent.ids });
+        return;
+      case "ids":
+        void submitAction(action, { ids: intent.ids });
     }
-    if (action === "task" && selection.ids.length > TASK_CONFIRM_THRESHOLD) {
-      setConfirm({ kind: "task", ids: selection.ids });
-      return;
-    }
-    void submitAction(action, { ids: selection.ids });
   }
 
   async function runUndo(state: UndoState) {
@@ -584,17 +550,16 @@ function InboxPage({
 
   /** 详情页的撤销：只有一条，动作由处理结果反推。 */
   async function undoSelected() {
-    if (!selectedMessage?.triageOutcome || mutating) return;
-    const action: InboxAction = selectedMessage.triageOutcome === "task" ? "task" : "dismiss";
-    const taskIds =
-      action === "task" && selectedMessage.triageRefId ? [selectedMessage.triageRefId] : [];
+    if (!selectedMessage || mutating) return;
+    const payload = undoPayloadFromMessage(selectedMessage);
+    if (!payload) return;
     setMutating(true);
     setError(null);
     try {
-      await undoInboxAction({ action, ids: [selectedMessage.id], taskIds });
+      await undoInboxAction(payload);
       await load();
       notifyInboxChanged();
-      if (action === "task") notifyTasksChanged();
+      if (payload.action === "task") notifyTasksChanged();
     } catch (undoError) {
       setError(undoError instanceof Error ? undoError.message : "撤销失败，请重试。");
     } finally {
