@@ -3,6 +3,14 @@ import type { CaptureKind, CaptureSummary, LabelSource, TagRef, TagWithCount } f
 const TAG_FILTER_LIMIT = 10;
 const CAPTURE_TAG_PREVIEW_LIMIT = 3;
 
+/** 首屏与翻页的批量大小。 */
+export const CAPTURE_PAGE_SIZE = 50;
+/** 搜索走 FTS，不分页，只给一个上限。 */
+export const CAPTURE_SEARCH_LIMIT = 100;
+
+export type ArchivedFilter = "active" | "archived" | "all";
+export type KindFilter = "all" | CaptureKind;
+
 export interface CaptureDraftValues {
   title: string;
   summary: string;
