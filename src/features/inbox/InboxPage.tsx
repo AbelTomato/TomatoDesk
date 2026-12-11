@@ -2,16 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  ListItem,
-  ListItemMeta,
-  ListItemTitle,
-  Row,
-  Tabs,
-} from "../../components/ui";
+import { Button, ConfirmDialog } from "../../components/ui";
 import {
   applyInboxAction,
   countInboxMessages,
@@ -42,29 +33,19 @@ import { formatRelative } from "../../lib/format";
 import { openExternal } from "../../lib/openExternal";
 import { nextAfterRemoval } from "../../lib/selection";
 import BulkActionBar from "./BulkActionBar";
+import InboxList from "./InboxList";
 import InboxMessageDetail from "./InboxMessageDetail";
+import InboxSourceRail from "./InboxSourceRail";
+import InboxToolbar from "./InboxToolbar";
 import {
   emptySelection,
   isEmpty,
-  isSelected,
   selectScope,
   selectVisible,
-  summary as describeSelection,
   toggle,
   type InboxSelection,
 } from "./inboxSelection";
-import {
-  actionDoneLabels,
-  actionLabels,
-  categoryOptions,
-  describeCategory,
-  emptyHints,
-  inboxTabOrder,
-  latestSyncedAt,
-  sourceKindLabels,
-  tabLabels,
-  triageLabels,
-} from "./shared";
+import { actionDoneLabels, actionLabels, inboxTabOrder, latestSyncedAt, tabLabels } from "./shared";
 
 const PAGE_SIZE = 50;
 /** 超过这个条数才为「转为待办」弹确认框：小批量误点还能自己取消，大批量很难。 */
@@ -375,7 +356,6 @@ function InboxPage({
     : null;
   // 同步时间取所有启用来源里最新的一次，GitHub 与多个邮箱账户共用同一个位置。
   const lastSyncedAt = latestSyncedAt(sources);
-  const failingSources = sources.filter((source) => source.enabled && source.lastError);
 
   useToolbarSlot({
     title: "收件箱",
@@ -635,18 +615,25 @@ function InboxPage({
     count: tabCounts[tab],
   }));
 
-  const empty = unreadOnly
-    ? {
-        title: "没有未读消息",
-        hint: "取消「只看未读」可以看到当前筛选下的全部消息。",
-      }
-    : emptyHints[filter];
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="px-5 pt-4 sm:px-7">
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {import.meta.env.DEV && !previewMode ? (
+      <InboxToolbar
+        tabs={tabs}
+        filter={filter}
+        onFilterChange={setFilter}
+        unreadOnly={unreadOnly}
+        onToggleUnread={() => setUnreadOnly((current) => !current)}
+        category={category}
+        onCategoryChange={setCategory}
+        sources={sources}
+        sourceId={sourceId}
+        onSourceChange={setSourceId}
+        selecting={selecting}
+        canSelect={messages.length > 0}
+        onToggleSelecting={() => (selecting ? exitSelecting() : setSelecting(true))}
+        onRefresh={() => void load()}
+        devAction={
+          import.meta.env.DEV && !previewMode ? (
             <Button
               variant="ghost"
               size="sm"
@@ -655,71 +642,9 @@ function InboxPage({
             >
               {ingesting ? "写入中…" : "造一条示例消息"}
             </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={messages.length === 0}
-            aria-pressed={selecting}
-            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
-          >
-            {selecting ? "退出选择" : "选择"}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => void load()}>
-            刷新
-          </Button>
-        </div>
-
-        <div className="mt-3">
-          <Tabs
-            items={tabs}
-            value={filter}
-            onChange={(id) => setFilter(id as InboxTab)}
-            trailing={
-              <>
-                <button
-                  type="button"
-                  aria-pressed={unreadOnly}
-                  className={
-                    unreadOnly
-                      ? "h-7 rounded-md border border-input bg-input/20 px-2 font-mono text-xs text-foreground"
-                      : "h-7 rounded-md border border-transparent px-2 font-mono text-xs text-muted-foreground hover:text-foreground"
-                  }
-                  onClick={() => setUnreadOnly((current) => !current)}
-                >
-                  只看未读
-                </button>
-                <select
-                  className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value)}
-                >
-                  <option value="all">全部类型</option>
-                  {categoryOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 lg:hidden"
-                  value={sourceId ?? "all"}
-                  onChange={(event) =>
-                    setSourceId(event.target.value === "all" ? null : event.target.value)
-                  }
-                >
-                  <option value="all">全部来源</option>
-                  {sources.map((source) => (
-                    <option key={source.id} value={source.id}>
-                      {source.name}
-                    </option>
-                  ))}
-                </select>
-              </>
-            }
-          />
-        </div>
-      </header>
+          ) : null
+        }
+      />
 
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 callout callout-error border-b border-border px-5 py-2.5 text-sm text-destructive sm:px-7">
@@ -776,164 +701,38 @@ function InboxPage({
       ) : null}
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[13rem_minmax(17rem,0.95fr)_minmax(21rem,1.05fr)]">
-        <aside
-          className="hidden min-h-0 overflow-y-auto border-r border-border px-3 py-3 lg:block"
-          aria-label="消息源"
-        >
-          <p className="px-3 py-1 font-mono text-xs text-muted-foreground">消息源</p>
-          <Row active={sourceId === null} onClick={() => setSourceId(null)}>
-            全部来源
-          </Row>
-          {sources.map((source) => (
-            <Row
-              key={source.id}
-              active={sourceId === source.id}
-              onClick={() => setSourceId(source.id)}
-              // 邮箱来源用地址当名字，悬停给出完整地址。
-              title={source.name}
-              trailing={
-                // 地址本身已经说明是邮箱，省下这段宽度让域名完整显示。
-                source.kind === "email" ? null : (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {sourceKindLabels[source.kind]}
-                  </span>
-                )
-              }
-            >
-              {/* 邮箱来源的 name 就是地址，用等宽小号才放得下完整域名。 */}
-              {source.kind === "email" ? (
-                <span className="font-mono text-xs">{source.name}</span>
-              ) : (
-                source.name
-              )}
-            </Row>
-          ))}
-          {failingSources.map((source) => (
-            <p key={source.id} className="mt-2 px-3 text-xs leading-5 text-destructive">
-              {source.name} 同步失败：{source.lastError}
-            </p>
-          ))}
-          {readBack && readBack.blocked > 0 ? (
-            <p className="mt-2 px-3 text-xs leading-5 text-warning">
-              {readBack.blocked} 条已读没同步出去，到设置页确认授权后可重试。
-            </p>
-          ) : null}
-        </aside>
+        <InboxSourceRail
+          sources={sources}
+          sourceId={sourceId}
+          onSelectSource={setSourceId}
+          readBack={readBack}
+        />
 
-        <section
-          className={
-            selecting
-              ? "min-h-72 overflow-y-auto border-b border-border pb-20 lg:border-r lg:border-b-0"
-              : "min-h-72 overflow-y-auto border-b border-border lg:border-r lg:border-b-0"
+        <InboxList
+          messages={messages}
+          selectedId={selectedId}
+          filter={filter}
+          unreadOnly={unreadOnly}
+          selecting={selecting}
+          selection={selection}
+          loading={loading}
+          loadingMore={loadingMore}
+          hasMore={hasMore}
+          error={error}
+          onSelectMessage={(message) => void selectMessage(message)}
+          onToggleSelection={(messageId) =>
+            setSelection(
+              toggle(
+                selection,
+                messageId,
+                messages.map((item) => item.id),
+              ),
+            )
           }
-          aria-label="消息列表"
-          aria-busy={loading}
-        >
-          {selecting ? (
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2">
-              <span className="font-mono text-xs text-muted-foreground">
-                {describeSelection(selection)}
-              </span>
-              <div className="flex items-center gap-3">
-                <button
-                  className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
-                  type="button"
-                  onClick={() => setSelection(selectVisible(messages.map((item) => item.id)))}
-                >
-                  全选本页
-                </button>
-                <button
-                  className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
-                  type="button"
-                  onClick={() => setSelection(emptySelection)}
-                >
-                  清空
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {loading ? (
-            <div className="divide-y divide-border" role="status" aria-label="正在加载">
-              {Array.from({ length: 6 }).map((_, index) => (
-                <div key={index} className="space-y-2 px-4 py-3" aria-hidden>
-                  <div className="h-3.5 w-4/5 animate-pulse rounded bg-muted" />
-                  <div className="h-3 w-2/3 animate-pulse rounded bg-muted/70" />
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {!loading && !error && messages.length === 0 ? (
-            <div className="px-4 py-10 text-center">
-              <p className="text-sm text-foreground">{empty.title}</p>
-              <p className="mt-1 text-sm leading-6 text-muted-foreground">{empty.hint}</p>
-            </div>
-          ) : null}
-
-          <div key={filter} className="divide-y divide-border animate-content-in">
-            {messages.map((message) => (
-              <ListItem
-                key={message.id}
-                active={message.id === selectedId}
-                flush
-                className="px-4 py-3"
-                aria-current={message.id === selectedId ? "true" : undefined}
-                onClick={() =>
-                  selecting
-                    ? setSelection(
-                        toggle(
-                          selection,
-                          message.id,
-                          messages.map((item) => item.id),
-                        ),
-                      )
-                    : void selectMessage(message)
-                }
-              >
-                <span className="flex items-start gap-2">
-                  {selecting ? (
-                    <SelectionMark selected={isSelected(selection, message.id)} />
-                  ) : message.readAt ? null : (
-                    <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-link" />
-                  )}
-                  <ListItemTitle clamp={2}>{message.title}</ListItemTitle>
-                </span>
-                {message.summary ? (
-                  <p className="line-clamp-1 text-sm text-muted-foreground">{message.summary}</p>
-                ) : null}
-                <ListItemMeta>
-                  <span>{describeCategory(message.category)}</span>
-                  {message.actor ? <span>{message.actor}</span> : null}
-                  {message.triageOutcome && filter === "all" ? (
-                    <>
-                      <Badge tone="neutral">{triageLabels[message.triageOutcome]}</Badge>
-                      {/* 规则处理的消息要能看出来，不然会像凭空消失。 */}
-                      {message.triageBy === "rule" ? <Badge tone="outline">规则</Badge> : null}
-                    </>
-                  ) : null}
-                  <time className="ml-auto" dateTime={message.occurredAt}>
-                    {formatRelative(message.occurredAt)}
-                  </time>
-                </ListItemMeta>
-              </ListItem>
-            ))}
-          </div>
-
-          {!loading && !error ? (
-            <div className="flex justify-center px-4 py-4">
-              {loadingMore ? (
-                <span className="font-mono text-xs text-muted-foreground">正在加载更多…</span>
-              ) : hasMore ? (
-                <Button variant="outline" size="sm" onClick={() => void loadMore()}>
-                  加载更多
-                </Button>
-              ) : messages.length > 0 ? (
-                <span className="font-mono text-xs text-muted-foreground">已显示全部</span>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
+          onSelectVisible={() => setSelection(selectVisible(messages.map((item) => item.id)))}
+          onClearSelection={() => setSelection(emptySelection)}
+          onLoadMore={() => void loadMore()}
+        />
 
         <InboxMessageDetail
           message={selectedMessage}
@@ -1001,20 +800,6 @@ function InboxPage({
         </ConfirmDialog>
       ) : null}
     </div>
-  );
-}
-
-/** 选择态的勾选框：填充表示已选，不用字符，避免字号进到 10px 以下。 */
-function SelectionMark({ selected }: { selected: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={
-        selected
-          ? "mt-1 size-3.5 shrink-0 rounded-sm border border-link bg-link"
-          : "mt-1 size-3.5 shrink-0 rounded-sm border border-input"
-      }
-    />
   );
 }
 
