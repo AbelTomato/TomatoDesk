@@ -1,27 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import {
   archiveCapture,
   archiveCaptures,
-  countCaptures,
   deleteCaptures,
-  getCapture,
-  listCapturesPage,
-  listTags,
-  listTagsWithCounts,
   openCaptureLogin,
   restoreCapture,
   retryCaptureEnrich,
-  searchCaptures,
   type Capture,
-  type CaptureCounts,
-  type CaptureSort,
-  type CaptureSummary,
   type Tag,
-  type TagWithCount,
 } from "../../lib/api";
 import { useNavigation } from "../../app/useNavigation";
 import { useToolbarSlot } from "../../app/useToolbar";
@@ -33,17 +22,11 @@ import CapturePane from "./CapturePane";
 import CapturesFilterBar from "./CapturesFilterBar";
 import TagRail from "./TagRail";
 import { useCaptureTags } from "./useCaptureTags";
+import { useCapturesQuery } from "./useCapturesQuery";
 import {
-  CAPTURE_PAGE_SIZE,
-  CAPTURE_SEARCH_LIMIT,
   selectLoadedCaptures,
-  sortTagCounts,
   toggleCaptureSelection as toggleCaptureSelectionState,
-  type ArchivedFilter,
-  type KindFilter,
 } from "./shared";
-
-const emptyCounts: CaptureCounts = { all: 0, active: 0, archived: 0 };
 
 interface CapturesPageProps {
   /** 走查入口 `?view=captures&tag=<id>` 带进来的初始筛选；之后由页面自持。 */
@@ -55,151 +38,54 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
   /** 详情是不是打开着由导航栈表达；打开时详情作为覆盖层压在这两栏之上。 */
   const { route, push, back } = useNavigation();
   const detailId = route.kind === "capture" ? route.captureId : null;
-  const [captures, setCaptures] = useState<CaptureSummary[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [tagCounts, setTagCounts] = useState<TagWithCount[]>([]);
-  const [counts, setCounts] = useState<CaptureCounts>(emptyCounts);
+
+  const {
+    captures,
+    setCaptures,
+    tags,
+    tagCounts,
+    counts,
+    tagIds,
+    setTagIds,
+    tagFiltersExpanded,
+    setTagFiltersExpanded,
+    query,
+    setQuery,
+    archivedFilter,
+    setArchivedFilter,
+    kindFilter,
+    setKindFilter,
+    sortOrder,
+    setSortOrder,
+    searching,
+    selectedTagIds,
+    filterInput,
+    initialLoading,
+    loadingMore,
+    hasMore,
+    error,
+    setError,
+    visibleCaptures,
+    railTotal,
+    archivedTabs,
+    loadFirstPage,
+    loadMore,
+    refreshCounts,
+    refreshTagCounts,
+  } = useCapturesQuery({ initialTagIds });
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tagFiltersExpanded, setTagFiltersExpanded] = useState(false);
   const [selectedCaptureIds, setSelectedCaptureIds] = useState<Set<string>>(() => new Set());
   /** 批量删除需要就地二次确认：按钮文案换成「删除 N 条？」后才会真的删。 */
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [tagIds, setTagIds] = useState<string[]>(() => initialTagIds ?? []);
-  const [query, setQuery] = useState("");
-  const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>("active");
-  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
-  const [sortOrder, setSortOrder] = useState<CaptureSort>("updated");
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   /** 正在请求后台补全标题，避免连点重复开窗口。 */
   const [enrichBusy, setEnrichBusy] = useState(false);
-  const requestId = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const captureListRef = useRef<HTMLElement | null>(null);
   const selectionAnchorId = useRef<string | null>(null);
-  /** 当前列表里的 id：后台补全只更新已经看得见的那一行，避免整页重载丢掉翻页进度。 */
-  const loadedIdsRef = useRef<Set<string>>(new Set());
-
-  const searching = query.trim().length > 0;
-  const selectedTagIds = useMemo(() => new Set(tagIds), [tagIds]);
-
-  const filterInput = useMemo(
-    () => ({
-      archived: archivedFilter === "all" ? null : archivedFilter === "archived",
-      kind: kindFilter === "all" ? null : kindFilter,
-      sort: sortOrder,
-      tagIds,
-    }),
-    [archivedFilter, kindFilter, sortOrder, tagIds],
-  );
-
-  const refreshCounts = useCallback(async (kind: KindFilter) => {
-    try {
-      setCounts(await countCaptures(kind === "all" ? undefined : kind));
-    } catch {
-      // 计数失败不影响列表，保留上一次的角标即可。
-    }
-  }, []);
-
-  const refreshTagCounts = useCallback(async () => {
-    try {
-      setTagCounts(sortTagCounts(await listTagsWithCounts()));
-    } catch {
-      // 标签计数失败不影响列表筛选，保留上一次结果。
-    }
-  }, []);
-
-  /** 首屏只取 50 条；搜索走 FTS，最多 100 条且不分页。 */
-  const loadFirstPage = useCallback(async () => {
-    const currentRequest = ++requestId.current;
-    const keyword = query.trim();
-    setInitialLoading(true);
-    setError(null);
-    try {
-      const [nextTags, nextTagCounts, nextCounts] = await Promise.all([
-        listTags(),
-        listTagsWithCounts(),
-        countCaptures(kindFilter === "all" ? undefined : kindFilter),
-      ]);
-      if (currentRequest !== requestId.current) return;
-      setTags(nextTags);
-      setTagCounts(sortTagCounts(nextTagCounts));
-      setCounts(nextCounts);
-
-      if (keyword) {
-        const results = await searchCaptures(keyword);
-        if (currentRequest !== requestId.current) return;
-        setCaptures(results.slice(0, CAPTURE_SEARCH_LIMIT));
-        setCursor(null);
-        setHasMore(false);
-      } else {
-        const page = await listCapturesPage({ ...filterInput, limit: CAPTURE_PAGE_SIZE });
-        if (currentRequest !== requestId.current) return;
-        setCaptures(page.captures);
-        setCursor(page.nextCursor);
-        setHasMore(page.hasMore);
-      }
-    } catch (loadError) {
-      if (currentRequest !== requestId.current) return;
-      setCaptures([]);
-      setCursor(null);
-      setHasMore(false);
-      setError(loadError instanceof Error ? loadError.message : "加载随记失败，请重试。");
-    } finally {
-      if (currentRequest === requestId.current) setInitialLoading(false);
-    }
-  }, [filterInput, kindFilter, query]);
-
-  const loadMore = useCallback(async () => {
-    if (!hasMore || loadingMore || initialLoading || searching || !cursor) return;
-    const currentRequest = requestId.current;
-    setLoadingMore(true);
-    try {
-      const page = await listCapturesPage({ ...filterInput, cursor, limit: CAPTURE_PAGE_SIZE });
-      if (currentRequest !== requestId.current) return;
-      setCaptures((current) => {
-        const seen = new Set(current.map((capture) => capture.id));
-        return [...current, ...page.captures.filter((capture) => !seen.has(capture.id))];
-      });
-      setCursor(page.nextCursor);
-      setHasMore(page.hasMore);
-    } catch (loadError) {
-      if (currentRequest !== requestId.current) return;
-      setError(loadError instanceof Error ? loadError.message : "加载更多失败，请重试。");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [cursor, filterInput, hasMore, initialLoading, loadingMore, searching]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void loadFirstPage(), 220);
-    return () => window.clearTimeout(timer);
-  }, [loadFirstPage]);
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    const listener = getCurrentWindow().listen("quick-capture-completed", () => {
-      if (!disposed) void loadFirstPage();
-    });
-    void listener.then((stop) => {
-      if (disposed) stop();
-    });
-    return () => {
-      disposed = true;
-      void listener.then((stop) => stop()).catch(() => {});
-    };
-  }, [loadFirstPage]);
-
-  useEffect(() => {
-    loadedIdsRef.current = new Set(captures.map((capture) => capture.id));
-  }, [captures]);
 
   useEffect(() => {
     setSelectedCaptureIds(new Set());
@@ -210,35 +96,6 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
   useEffect(() => {
     setConfirmingDelete(false);
   }, [selectedCaptureIds]);
-
-  // 链接抓取结束后替换那一行：成功与失败都只刷新单行，避免整页重载丢掉翻页进度。
-  useEffect(() => {
-    if (!isTauri() || searching) return;
-    let disposed = false;
-    const refreshRow = (id: string) => {
-      if (disposed || !loadedIdsRef.current.has(id)) return;
-      void getCapture(id)
-        .then((updated) => {
-          if (disposed) return;
-          setCaptures((current) =>
-            current.map((capture) => (capture.id === id ? { ...capture, ...updated } : capture)),
-          );
-        })
-        .catch(() => {
-          // 单行刷新失败不值得打扰用户，下次刷新列表还会拿到最新值。
-        });
-    };
-    const listeners = Promise.all([
-      getCurrentWindow().listen<string>("capture-enriched", (event) => refreshRow(event.payload)),
-      getCurrentWindow().listen<string>("capture-enrich-failed", (event) =>
-        refreshRow(event.payload),
-      ),
-    ]).then((stops) => () => stops.forEach((stop) => stop()));
-    return () => {
-      disposed = true;
-      void listeners.then((stop) => stop()).catch(() => {});
-    };
-  }, [searching]);
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -290,32 +147,20 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       if (tagIds.length > 0) void loadFirstPage();
       else void refreshTagCounts();
     },
-    [loadFirstPage, refreshTagCounts, tagIds.length],
+    [loadFirstPage, refreshTagCounts, tagIds.length, setCaptures],
   );
 
-  const handleCaptureTagsError = useCallback((message: string | null) => {
-    setError(message);
-  }, []);
+  const handleCaptureTagsError = useCallback(
+    (message: string | null) => {
+      setError(message);
+    },
+    [setError],
+  );
 
   const captureTags = useCaptureTags(selectedId, {
     onSaved: handleCaptureTagsSaved,
     onError: handleCaptureTagsError,
   });
-
-  const visibleCaptures = useMemo(() => {
-    // 搜索不分页，由前端沿用归档、类型与标签筛选；普通列表条件已在 SQL 中完成。
-    const bySearchFilters = searching
-      ? captures
-          .filter((capture) => {
-            if (archivedFilter === "all") return true;
-            return Boolean(capture.archivedAt) === (archivedFilter === "archived");
-          })
-          .filter((capture) => kindFilter === "all" || capture.kind === kindFilter)
-      : captures;
-    return bySearchFilters.filter((capture) =>
-      tagIds.every((tagId) => capture.tags.some((tag) => tag.id === tagId)),
-    );
-  }, [archivedFilter, captures, kindFilter, searching, tagIds]);
 
   useEffect(() => {
     function selectAllLoaded(event: KeyboardEvent) {
@@ -364,7 +209,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
             )
           : current.filter((capture) => capture.id !== updated.id),
       );
-      void refreshCounts(kindFilter);
+      void refreshCounts();
       notifyCapturesChanged();
     } catch (updateError) {
       setError(updateError instanceof Error ? updateError.message : "更新归档状态失败，请重试。");
@@ -397,7 +242,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       );
       setSelectedCaptureIds(new Set());
       selectionAnchorId.current = null;
-      void refreshCounts(kindFilter);
+      void refreshCounts();
       notifyCapturesChanged();
     } catch (updateError) {
       setError(
@@ -434,7 +279,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
         setSelectedId(next?.id ?? null);
         if (detailId) back();
       }
-      void refreshCounts(kindFilter);
+      void refreshCounts();
       void refreshTagCounts();
       notifyCapturesChanged();
     } catch (deleteError) {
@@ -466,7 +311,7 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       // 删掉的正是当前详情：后退一层回到列表，不要停在一条已经不存在的记录上。
       if (detailId) back();
       setSelectedId(next?.id ?? null);
-      void refreshCounts(kindFilter);
+      void refreshCounts();
       void refreshTagCounts();
       notifyCapturesChanged();
     } catch (deleteError) {
@@ -547,23 +392,6 @@ function CapturesPage({ initialTagIds }: CapturesPageProps) {
       setError(loginError instanceof Error ? loginError.message : "打开登录窗口失败，请重试。");
     }
   }
-
-  /** 子栏「全部」跟着归档与类型筛选走，和左侧列表看到的总数保持一致。 */
-  const railTotal =
-    archivedFilter === "all"
-      ? counts.all
-      : archivedFilter === "archived"
-        ? counts.archived
-        : counts.active;
-
-  const archivedTabs = useMemo(
-    () => [
-      { id: "active", label: "未归档", count: counts.active },
-      { id: "archived", label: "已归档", count: counts.archived },
-      { id: "all", label: "全部", count: counts.all },
-    ],
-    [counts],
-  );
 
   useToolbarSlot({ title: "随记", meta: `未归档 ${counts.active} / 共 ${counts.all}` });
 
