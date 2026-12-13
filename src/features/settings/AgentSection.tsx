@@ -15,6 +15,7 @@ import {
 import { routerModeLabel } from "../agent/routerStatus";
 import ProviderCard from "./ProviderCard";
 import RouteChainEditor from "./RouteChainEditor";
+import Section from "./Section";
 import {
   collectKeyMutations,
   emptyProvider,
@@ -355,64 +356,93 @@ function AgentSection() {
 
       {draft ? (
         <>
+          {/* 两块描边面板把「上游」与「路由」分开：之前只靠一个 h4 分隔，看不出
+              哪些东西属于哪一栏，保存又是全局的。 */}
           <div className="mt-5 space-y-3">
-            {draft.providers.map((provider) => (
-              <ProviderCard
-                key={provider.rowId}
-                provider={provider}
-                // 改过 id 也要认得出「这个 provider 有密钥」：凭据还挂在旧 id 上，
-                // 但保存时会被搬过来，界面不该在这期间显示成「没有密钥」。
-                hasKey={
-                  keyProviders.includes(provider.id) ||
-                  (provider.originalId !== "" && keyProviders.includes(provider.originalId))
-                }
-                onPatch={(patch) => patchProvider(provider.rowId, patch)}
-                onRemove={() => removeProvider(provider.rowId)}
-              />
-            ))}
-            <AddButton
-              title="添加 provider"
-              variant="outline"
-              onClick={() =>
-                setDraft((current) =>
-                  current
-                    ? {
-                        ...current,
-                        providers: [...current.providers, emptyProvider(current.providers.length)],
-                      }
-                    : current,
-                )
+            <Section
+              title="Provider"
+              description="上游地址与密钥，一个 provider 暴露一组模型"
+              count={`${draft.providers.length} 个`}
+              action={
+                <AddButton
+                  title="添加 provider"
+                  variant="outline"
+                  onClick={() =>
+                    setDraft((current) =>
+                      current
+                        ? {
+                            ...current,
+                            providers: [
+                              ...current.providers,
+                              emptyProvider(current.providers.length),
+                            ],
+                          }
+                        : current,
+                    )
+                  }
+                />
               }
-            />
+              bordered
+            >
+              {draft.providers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">还没有 provider</p>
+              ) : (
+                <div className="space-y-3">
+                  {draft.providers.map((provider) => (
+                    <ProviderCard
+                      key={provider.rowId}
+                      provider={provider}
+                      // 改过 id 也要认得出「这个 provider 有密钥」：凭据还挂在旧 id 上，
+                      // 但保存时会被搬过来，界面不该在这期间显示成「没有密钥」。
+                      hasKey={
+                        keyProviders.includes(provider.id) ||
+                        (provider.originalId !== "" && keyProviders.includes(provider.originalId))
+                      }
+                      onPatch={(patch) => patchProvider(provider.rowId, patch)}
+                      onRemove={() => removeProvider(provider.rowId)}
+                    />
+                  ))}
+                </div>
+              )}
+            </Section>
+
+            <Section
+              title="Router Chain"
+              description="模型名 → provider 链，按顺序尝试"
+              count={`${draft.routes.length} 条路由`}
+              action={<AddButton title="加一条路由" variant="outline" onClick={addRoute} />}
+              bordered
+            >
+              <RouteChainEditor
+                routes={draft.routes}
+                providerIds={providerIds}
+                onChangeRoute={changeRoute}
+                onRemoveRoute={removeRoute}
+              />
+
+              {/* orphan 提示留在 Router Chain 面板里：问题就是「没被任何链引用」，
+                  修法也在这一栏，不该跨栏指路。 */}
+              {orphanProviders.length > 0 ? (
+                <div className="mt-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
+                  <p className="text-sm text-warning">
+                    这些 provider 没有被任何路由的链引用，它们的模型不会出现在对话页：
+                  </p>
+                  <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                    {orphanProviders.map((id) => (
+                      <li key={id} className="font-mono">
+                        {id}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    把这些 id 加进某条链即可生效；备用上游可以忽略这条。
+                  </p>
+                </div>
+              ) : null}
+            </Section>
           </div>
 
-          <RouteChainEditor
-            routes={draft.routes}
-            providerIds={providerIds}
-            onAddRoute={addRoute}
-            onChangeRoute={changeRoute}
-            onRemoveRoute={removeRoute}
-          />
-
-          {orphanProviders.length > 0 ? (
-            <div className="mt-4 rounded-lg border border-warning/40 bg-warning/10 p-3">
-              <p className="text-sm text-warning">
-                这些 provider 没有被任何路由的链引用，它们的模型不会出现在对话页：
-              </p>
-              <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-                {orphanProviders.map((id) => (
-                  <li key={id} className="font-mono">
-                    {id}
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-1 text-xs text-muted-foreground">
-                要让它生效，去上面的「Route Chain」把 id 加进某条链。备用上游可以忽略这条。
-              </p>
-            </div>
-          ) : null}
-
-          <div className="mt-5 flex items-center gap-2">
+          <div className="mt-5 flex flex-wrap items-center gap-2">
             <Button onClick={() => void save()} disabled={busy || parseError !== null}>
               {busy ? "保存中…" : "保存"}
             </Button>
@@ -422,6 +452,8 @@ function AgentSection() {
             <Button variant="ghost" onClick={() => void load()} disabled={busy}>
               放弃修改
             </Button>
+            {/* 分栏容易让人以为能分开存，这里说清楚是一次写两栏。 */}
+            <span className="text-xs text-muted-foreground">一次保存同时写入两个面板</span>
             <span className="text-xs text-muted-foreground">
               {path ? (hash ? "已加载现有配置" : "将新建配置文件") : ""}
             </span>

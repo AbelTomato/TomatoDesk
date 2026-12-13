@@ -1,6 +1,6 @@
 # 实施计划：对话页侧栏折叠体验与设置页信息密度
 
-- 状态：P1、P2 已完成，P3–P4 待执行
+- 状态：P1–P3 已完成，P4 待执行
 - 创建日期：2026-12-13
 - 最后更新：2026-12-13
 - 负责人：—
@@ -67,15 +67,15 @@
 
 ### P3 Router 分栏（提交 `refactor(settings)`）
 
-10. [ ] `Section` 增加可选 `bordered` / `count` / `action` 组合：`bordered` 时渲染 `rounded-xl border border-border p-4`，`count` 渲染成标题右侧的 `font-mono text-xs`。默认值保持现状，其余 section 零改动。
-11. [ ] `AgentSection` 拆成两块面板：
+10. [x] `Section` 增加可选 `bordered` / `count` / `action` 组合：`bordered` 时渲染 `rounded-xl border border-border p-4`，`count` 渲染成标题右侧的 `font-mono text-xs`。默认值保持现状，其余 section 零改动。
+11. [x] `AgentSection` 拆成两块面板：
     - 顶部共享区不变：`Router` 标题、启动/停止、状态（模式/端口/detail/路径）、消息与解析错误；
     - 面板 A「Provider」：说明「上游地址与密钥，一个 provider 暴露一组模型」、计数「N 个」、动作「添加 provider」；
     - 面板 B「Router Chain」：说明「模型名 → provider 链，按顺序尝试」、计数「N 条路由」、动作「加一条路由」；
     - 底部共享区不变：保存 / 打开配置文件 / 放弃修改 + 原始 TOML。
-12. [ ] orphan 提示从两栏之间挪进面板 B 底部（问题就是「没被任何链引用」，修法就在 B），文案由「去上面的 Route Chain」改为「把这些 id 加进某条链」。
-13. [ ] 保存按钮旁补一句「一次保存同时写入两个面板」，避免分栏让人以为能分开存。
-14. [ ] 不做左右两栏：`ProviderCard` 内部的 `xl:grid-cols-12` 在窄列里会挤坏，要放宽 `max-w-3xl` 并重排栅格，收益只是少滚一屏。
+12. [x] orphan 提示从两栏之间挪进面板 B 底部（问题就是「没被任何链引用」，修法就在 B），文案由「去上面的 Route Chain」改为「把这些 id 加进某条链」。
+13. [x] 保存按钮旁补一句「一次保存同时写入两个面板」，避免分栏让人以为能分开存。
+14. [x] 不做左右两栏：`ProviderCard` 内部的 `xl:grid-cols-12` 在窄列里会挤坏，要放宽 `max-w-3xl` 并重排栅格，收益只是少滚一屏。
 
 ### P4 文档与日志
 
@@ -128,3 +128,4 @@
 - 2026-12-13：计划创建，待执行。
 - 2026-12-13：P1 完成。侧栏改常驻挂载 + 200ms 宽度过渡，新增 `SidebarRail` 浮动栏（`top-[3px]` 与侧栏头部折叠按钮实测同高，中心均在 62px），顶栏撤掉侧栏与新对话入口，`MessageList` 加 `railInset`，`index.css` 补 `--animate-drawer-in`。`pnpm lint` / `test` / `build` / `check:design` / `format:check` 与 `git diff --check` 全绿；无后端时用 `?view=agent` + 无头 Edge 走查了展开、收起、过渡中间帧、窄屏抽屉四种状态。`design-language.md` 已补浮动栏配方与页面结构一句；带框面板配方留到 P3 一起写。
 - 2026-12-13：P2 完成。新增 `syncRuns.ts`（`summarizeRuns` / `sortRuns`）与 8 条单测；同步记录改为摘要行 + 默认 3 条（非成功优先）+ `<details>` 展开，展开列表 `max-h-56` 内部滚动。为走查「超过 3 条」的形态，`fixtures.ts` 的 `syncRuns` 从 3 条扩到 12 条（含 2 条失败）。`?preview&view=settings` 实测：默认 3 条且两条失败都在、`查看全部 12 条` 折叠、展开后列表 224px 高、内部可滚。
+- 2026-12-13：P3 完成。`Section` 增加可选 `bordered` / `count`（默认关闭，其余 section 零改动）；`AgentSection` 的 Provider 与 Router Chain 拆成两块描边面板，各自带说明、计数与追加动作，orphan 提示移进 Router Chain 并改为「把这些 id 加进某条链」，保存按钮旁注明「一次保存同时写入两个面板」。`RouteChainEditor` 去掉自带的 h4 与加号，改由面板提供。用注入 IPC mock 的无头 Edge 实测：两栏计数为「3 个 / 2 条路由」、orphan 提示落在 Router Chain 面板内、900px 下 `scrollWidth == clientWidth` 无横向溢出。

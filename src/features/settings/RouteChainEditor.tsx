@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 
-import { AddButton, Chip, IconButton, Input, Select } from "../../components/ui";
+import { Chip, IconButton, Input, Select } from "../../components/ui";
 import type { RouteDraft } from "./routerDraft";
 
 /**
@@ -8,12 +8,14 @@ import type { RouteDraft } from "./routerDraft";
  *
  * 链本身是数组，顺序就是尝试顺序，所以只有「上移 / 下移」没有拖拽——
  * 键盘和触屏都能按到，且不需要为一个 3 行的小列表引入拖拽依赖。
+ *
+ * 标题、计数与「加一条路由」由外层 `Section` 面板提供：追加动作要和它加的东西
+ * 在同一块描边面板里，编辑器自己不再重复一遍 h4。
  */
 interface RouteChainEditorProps {
   routes: RouteDraft[];
   /** 候选项：所有 provider 的 id，含尚未保存的新建项。 */
   providerIds: string[];
-  onAddRoute: () => void;
   onChangeRoute: (rowId: string, patch: Partial<RouteDraft>) => void;
   onRemoveRoute: (rowId: string) => void;
 }
@@ -21,7 +23,6 @@ interface RouteChainEditorProps {
 function RouteChainEditor({
   routes,
   providerIds,
-  onAddRoute,
   onChangeRoute,
   onRemoveRoute,
 }: RouteChainEditorProps) {
@@ -36,17 +37,11 @@ function RouteChainEditor({
   };
 
   return (
-    <div className="mt-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h4 className="text-sm font-bold tracking-tight">Route Chain</h4>
-        </div>
-        <AddButton title="加一条路由" onClick={onAddRoute} />
-      </div>
+    <div>
       {routes.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">还没有路由</p>
+        <p className="text-xs text-muted-foreground">还没有路由</p>
       ) : (
-        <div className="mt-2 space-y-2">
+        <div className="space-y-2">
           {routes.map((route) => (
             <div key={route.rowId} className="flex flex-wrap items-center gap-2">
               <div className="w-48">
