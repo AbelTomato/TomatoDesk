@@ -9,12 +9,15 @@
  * 改已有会话。ACP 会话是长进程，换 Agent 或模型必须重建 session，那是 v1.1 的事。
  *
  * 会话侧栏有两种形态，**任何宽度下「新建对话」入口都恰好一个**：
- * - `lg` 以上是常驻栏，可折叠（折叠后入口搬到顶栏）；
- * - `lg` 以下是抽屉，默认收起，从顶栏打开。
+ * - `lg` 以上是常驻栏，可折叠；折叠后常驻挂载、宽度收到 0，入口交给内容区左上角的
+ *   浮动栏（`SidebarRail`），与侧栏头部那颗折叠按钮落在同一视野的相邻位置；
+ * - `lg` 以下是抽屉，默认收起，同样从浮动栏打开。
+ *
+ * 侧栏始终挂载：宽度过渡期间内层固定 `w-56`，只裁切不挤压，列表行文字不会逐帧重排。
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PanelLeft, PanelLeftClose, Trash2 } from "lucide-react";
+import { PanelLeftClose, Trash2 } from "lucide-react";
 
 import { useConfirm } from "../../app/confirm";
 import { useToolbarSlot } from "../../app/useToolbar";
@@ -45,6 +48,7 @@ import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
 import { describeProviders, describeRouter, modelsFromConfig } from "./routerStatus";
+import SidebarRail from "./SidebarRail";
 import { useAgentState } from "./useAgentStore";
 import { useAgentStream } from "./useAgentStream";
 
@@ -258,17 +262,15 @@ function ChatPage() {
     [confirm],
   );
 
+  /**
+   * 顶栏只放网关状态与两个选择器。侧栏入口不在这里：收起态的入口是内容区左上角的
+   * 浮动栏，跟侧栏头部的折叠按钮挨在一起，同一个动作不用隔着整个窗口找两次。
+   */
   const actions = useMemo(() => {
     const badge = gateway ? describeRouter(gateway) : null;
     const providers = gateway ? describeProviders(gateway) : null;
     return (
       <div className="flex items-center gap-2">
-        {/* 侧栏收起时顶栏才有这两个：入口跟着侧栏走，任何宽度下都只有一个。 */}
-        {sidebarOpen ? null : (
-          <IconButton label="展开会话列表" onClick={openSidebar}>
-            <PanelLeft size={16} strokeWidth={1.75} aria-hidden />
-          </IconButton>
-        )}
         {badge ? (
           <StatusIcon tone={TONES[badge.tone]} label={badge.label} title={badge.hint} />
         ) : null}
@@ -320,20 +322,9 @@ function ChatPage() {
             </option>
           ))}
         </Select>
-        {sidebarOpen ? null : <AddButton title="新对话" onClick={createConversation} />}
       </div>
     );
-  }, [
-    gateway,
-    startingGateway,
-    providerOptions,
-    modelOptions,
-    choice,
-    sidebarOpen,
-    openSidebar,
-    startGateway,
-    createConversation,
-  ]);
+  }, [gateway, startingGateway, providerOptions, modelOptions, choice, startGateway]);
 
   useToolbarSlot({
     title: "对话",
@@ -350,6 +341,54 @@ function ChatPage() {
     }
   }
 
+  /**
+   * 侧栏内容。常驻栏与抽屉共用同一份结构，只有外层的定位与动画不同。
+   * 头部那颗折叠按钮的中心在距顶 22px 处，浮动栏的 `top-1` 也对齐到这里。
+   */
+  const sidebarBody = (
+    <>
+      <div className="flex items-center justify-between gap-2 py-2 pr-2 pl-3">
+        <span className="text-xs font-medium text-muted-foreground">会话</span>
+        <div className="flex items-center gap-1">
+          <AddButton title="新对话" onClick={createConversation} />
+          <IconButton label={wide ? "收起会话列表" : "关闭会话列表"} onClick={collapseSidebar}>
+            <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden />
+          </IconButton>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {state.conversations.map((conversation) => (
+          <div key={conversation.id} className="group/item relative">
+            <Row
+              active={conversation.id === state.activeId}
+              onClick={() => selectConversation(conversation.id)}
+              trailing={
+                // 悬停时让位给删除按钮：时间挪走比压在按钮下面干净。
+                <span className="font-mono text-xs text-muted-foreground transition-opacity group-hover/item:opacity-0">
+                  {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
+                </span>
+              }
+            >
+              {conversation.title}
+            </Row>
+            <button
+              type="button"
+              aria-label={`删除会话：${conversation.title}`}
+              title="删除会话"
+              className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none"
+              onClick={() => void removeConversation(conversation.id, conversation.title)}
+            >
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden />
+            </button>
+          </div>
+        ))}
+        {state.conversations.length === 0 && !state.loading ? (
+          <p className="px-3 py-2 text-xs text-muted-foreground">还没有会话。</p>
+        ) : null}
+      </div>
+    </>
+  );
+
   return (
     <div className="relative flex min-h-0 flex-1">
       {/* 抽屉的遮罩：点空白处收起。常驻栏不挡内容，也就不需要遮罩。 */}
@@ -361,56 +400,28 @@ function ChatPage() {
         />
       ) : null}
 
-      {sidebarOpen ? (
+      {wide ? (
+        // 常驻栏始终挂载：宽度 0 ↔ 14rem 过渡，收起后只是被裁掉，展开时列表不用重建。
         <aside
           aria-label="会话列表"
+          aria-hidden={sidebarOpen ? undefined : true}
+          inert={!sidebarOpen}
           className={cn(
-            "flex w-56 shrink-0 flex-col border-r border-border",
-            // 窄屏是浮在内容上的抽屉：脱离文档流，收起时不会把消息区挤一下。
-            wide
-              ? null
-              : "absolute inset-y-0 left-0 z-30 animate-content-in bg-background shadow-xl",
+            "flex shrink-0 flex-col overflow-hidden transition-[width] duration-200 ease-layer",
+            // 收起时连右边线一起撤掉，否则会留一条 1px 竖线。
+            sidebarOpen ? "w-56 border-r border-border" : "w-0",
           )}
         >
-          <div className="flex items-center justify-between gap-2 py-2 pr-2 pl-3">
-            <span className="text-xs font-medium text-muted-foreground">会话</span>
-            <div className="flex items-center gap-1">
-              <AddButton title="新对话" onClick={createConversation} />
-              <IconButton label={wide ? "收起会话列表" : "关闭会话列表"} onClick={collapseSidebar}>
-                <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden />
-              </IconButton>
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {state.conversations.map((conversation) => (
-              <div key={conversation.id} className="group/item relative">
-                <Row
-                  active={conversation.id === state.activeId}
-                  onClick={() => selectConversation(conversation.id)}
-                  trailing={
-                    // 悬停时让位给删除按钮：时间挪走比压在按钮下面干净。
-                    <span className="font-mono text-xs text-muted-foreground transition-opacity group-hover/item:opacity-0">
-                      {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
-                    </span>
-                  }
-                >
-                  {conversation.title}
-                </Row>
-                <button
-                  type="button"
-                  aria-label={`删除会话：${conversation.title}`}
-                  title="删除会话"
-                  className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none"
-                  onClick={() => void removeConversation(conversation.id, conversation.title)}
-                >
-                  <Trash2 size={14} strokeWidth={1.75} aria-hidden />
-                </button>
-              </div>
-            ))}
-            {state.conversations.length === 0 && !state.loading ? (
-              <p className="px-3 py-2 text-xs text-muted-foreground">还没有会话。</p>
-            ) : null}
-          </div>
+          {/* 内层固定 w-56：宽度过渡期间只裁切不挤压，列表行文字不会逐帧重排。 */}
+          <div className="flex min-h-0 w-56 flex-1 flex-col">{sidebarBody}</div>
+        </aside>
+      ) : drawerOpen ? (
+        // 窄屏抽屉：浮在内容上，只做进入动画，关闭仍瞬时卸载。
+        <aside
+          aria-label="会话列表"
+          className="animate-drawer-in absolute inset-y-0 left-0 z-30 flex w-56 flex-col border-r border-border bg-background shadow-xl"
+        >
+          {sidebarBody}
         </aside>
       ) : null}
 
@@ -429,11 +440,17 @@ function ChatPage() {
           </div>
         ) : null}
 
-        <MessageList
-          messages={state.messages}
-          canLoadOlder={state.messages.length >= MESSAGE_WINDOW}
-          onLoadOlder={() => void agentStore.loadOlder()}
-        />
+        {/* 浮动栏锚在消息区顶部：有 banner 时被顶下去，而不是盖住 banner。 */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <SidebarRail open={sidebarOpen} onExpand={openSidebar} onNew={createConversation} />
+
+          <MessageList
+            messages={state.messages}
+            canLoadOlder={state.messages.length >= MESSAGE_WINDOW}
+            onLoadOlder={() => void agentStore.loadOlder()}
+            railInset={!sidebarOpen}
+          />
+        </div>
 
         <Composer
           disabled={!usable || !state.activeId}

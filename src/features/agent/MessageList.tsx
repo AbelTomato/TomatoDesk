@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState, type UIEvent } from "react";
 
-import { Button } from "../../components/ui";
+import { Button, cn } from "../../components/ui";
 import type { AgentMessageView } from "./agentStore";
 import MessageItem from "./MessageItem";
 
@@ -14,9 +14,14 @@ interface MessageListProps {
   messages: AgentMessageView[];
   onLoadOlder: () => void;
   canLoadOlder: boolean;
+  /**
+   * 侧栏收起时左侧要留出浮动栏的位置。
+   * 窄屏内容区放不下居中列时，消息文字不会从浮动栏底下穿过去。
+   */
+  railInset?: boolean;
 }
 
-function MessageList({ messages, onLoadOlder, canLoadOlder }: MessageListProps) {
+function MessageList({ messages, onLoadOlder, canLoadOlder, railInset = false }: MessageListProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
 
@@ -40,7 +45,11 @@ function MessageList({ messages, onLoadOlder, canLoadOlder }: MessageListProps) 
       <div
         ref={containerRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-5 py-5 sm:px-7"
+        className={cn(
+          // 左边距跟侧栏同速过渡：展开侧栏时文字回流与宽度变化是同一个动作。
+          "h-full overflow-y-auto py-5 transition-[padding] duration-200 ease-layer",
+          railInset ? "pr-5 pl-12 sm:pr-7" : "px-5 sm:px-7",
+        )}
       >
         {canLoadOlder ? (
           <div className="mb-4 flex justify-center">

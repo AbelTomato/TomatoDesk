@@ -101,25 +101,26 @@ font-family: "JetBrains Mono Variable", "LXGW WenKai", ui-monospace, monospace;
 
 组件都在 `src/components/ui/`，页面只组合、不拼类名。
 
-| 组件            | 用法与样式                                                                                                                                                                                                             |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Button`        | 变体 `default`（近白/近黑底）/ `outline`（`border-input bg-input/20`）/ `ghost` / `destructive`（红字，hover 才上底色）。尺寸 `sm h-7` / `md h-8` / `lg h-9` / `icon size-8` / `icon-sm size-7`。按下 `translate-y-px` |
-| `Input`         | `h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm`，聚焦 `ring-3 ring-ring/50`                                                                                                                         |
-| `Textarea`      | 同上，`min-h-20 resize-y py-1.5 leading-6`；需要更高用 `rows`，不要叠 `min-h-*`                                                                                                                                        |
-| `Panel`         | `rounded-xl border border-border bg-card`；`blur` 打开时才是 `bg-card/72 ring-1 backdrop-blur-xl`                                                                                                                      |
-| `Badge`         | 小号等宽大写：`rounded bg-muted px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider`；`success/warning/destructive` 只换文字色，不加底色                                                                          |
-| `IconButton`    | 图标按钮：`sm` 28px（横条、表单行）/ `xs` 20px（标签、输入行内）；`label` 必填，同时作为 `aria-label` 与 `title`；`tone="danger"` 只在 hover 透出红色                                                                  |
-| `AddButton`     | 加号按钮：默认只有图标（`icon-sm` 28px 见方），需要文字时传 `label` 退回 `sm`；`ghost` 行内追加 / `outline` 块级追加                                                                                                   |
-| `Chip`          | 描边等宽小标签，带可选的上移 / 下移 / 移除（20px 图标按钮）；只读时用 `Badge`                                                                                                                                          |
-| `Row`           | 导航行：`h-9 rounded-md px-3`，hover `bg-accent/60`，激活蓝字 + 左侧 2px 竖条                                                                                                                                          |
-| `ListItem`      | 列表行：`flex-col gap-1.5`，`flush` 去掉圆角配合 `divide-y`，激活 `bg-accent/60` + 左侧 2px 竖条                                                                                                                       |
-| `ListItemTitle` | `text-sm font-medium`，`clamp` 控制 1/2 行                                                                                                                                                                             |
-| `ListItemMeta`  | `flex flex-wrap gap-x-3 font-mono text-xs text-muted-foreground`                                                                                                                                                       |
-| `StateMark`     | 2px 竖条 + 小号等宽文字，`tone` 取 `open/merged/closed/neutral`                                                                                                                                                        |
-| `StatusIcon`    | 状态图标 + 两字标签：`success` 勾 / `warning` 叹号 / `danger` 叉 / `neutral` 空心圈；长解释进 `title`，不占行                                                                                                          |
-| `Tabs`          | `border-b` + 激活项 2px 蓝色下划线，计数用 `font-mono text-xs`；`trailing` 放右侧补充信息                                                                                                                              |
-| `.callout`      | 提示条：中性底 + 左侧 2px 强调条，配 `callout-info/success/warning/error` 改竖线颜色                                                                                                                                   |
-| `Markdown`      | GitHub 风格正文：组件在 `src/components/markdown/`，排版走 `.markdown`；只用于 PR / Issue 正文与评论，标题与摘要不渲染                                                                                                 |
+| 组件            | 用法与样式                                                                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Button`        | 变体 `default`（近白/近黑底）/ `outline`（`border-input bg-input/20`）/ `ghost` / `destructive`（红字，hover 才上底色）。尺寸 `sm h-7` / `md h-8` / `lg h-9` / `icon size-8` / `icon-sm size-7`。按下 `translate-y-px`                     |
+| `Input`         | `h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm`，聚焦 `ring-3 ring-ring/50`                                                                                                                                             |
+| `Textarea`      | 同上，`min-h-20 resize-y py-1.5 leading-6`；需要更高用 `rows`，不要叠 `min-h-*`                                                                                                                                                            |
+| `Panel`         | `rounded-xl border border-border bg-card`；`blur` 打开时才是 `bg-card/72 ring-1 backdrop-blur-xl`                                                                                                                                          |
+| `Badge`         | 小号等宽大写：`rounded bg-muted px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider`；`success/warning/destructive` 只换文字色，不加底色                                                                                              |
+| `IconButton`    | 图标按钮：`sm` 28px（横条、表单行）/ `xs` 20px（标签、输入行内）；`label` 必填，同时作为 `aria-label` 与 `title`；`tone="danger"` 只在 hover 透出红色                                                                                      |
+| `AddButton`     | 加号按钮：默认只有图标（`icon-sm` 28px 见方），需要文字时传 `label` 退回 `sm`；`ghost` 行内追加 / `outline` 块级追加                                                                                                                       |
+| `SidebarRail`   | 对话页侧栏收起后的浮动入口栏：`absolute top-[3px] left-2` 竖排两个 28px 图标按钮（展开会话列表 / 新对话），`rounded-lg border border-border bg-background p-1`，不投影、不模糊；展开时淡出并 `inert`，首颗按钮与侧栏头部的折叠按钮同一行高 |
+| `Chip`          | 描边等宽小标签，带可选的上移 / 下移 / 移除（20px 图标按钮）；只读时用 `Badge`                                                                                                                                                              |
+| `Row`           | 导航行：`h-9 rounded-md px-3`，hover `bg-accent/60`，激活蓝字 + 左侧 2px 竖条                                                                                                                                                              |
+| `ListItem`      | 列表行：`flex-col gap-1.5`，`flush` 去掉圆角配合 `divide-y`，激活 `bg-accent/60` + 左侧 2px 竖条                                                                                                                                           |
+| `ListItemTitle` | `text-sm font-medium`，`clamp` 控制 1/2 行                                                                                                                                                                                                 |
+| `ListItemMeta`  | `flex flex-wrap gap-x-3 font-mono text-xs text-muted-foreground`                                                                                                                                                                           |
+| `StateMark`     | 2px 竖条 + 小号等宽文字，`tone` 取 `open/merged/closed/neutral`                                                                                                                                                                            |
+| `StatusIcon`    | 状态图标 + 两字标签：`success` 勾 / `warning` 叹号 / `danger` 叉 / `neutral` 空心圈；长解释进 `title`，不占行                                                                                                                              |
+| `Tabs`          | `border-b` + 激活项 2px 蓝色下划线，计数用 `font-mono text-xs`；`trailing` 放右侧补充信息                                                                                                                                                  |
+| `.callout`      | 提示条：中性底 + 左侧 2px 强调条，配 `callout-info/success/warning/error` 改竖线颜色                                                                                                                                                       |
+| `Markdown`      | GitHub 风格正文：组件在 `src/components/markdown/`，排版走 `.markdown`；只用于 PR / Issue 正文与评论，标题与摘要不渲染                                                                                                                     |
 
 ### 图标优先
 
@@ -176,6 +177,7 @@ PR / Issue 详情页的正文与评论走 `src/components/markdown/Markdown.tsx`
 - 页头不再使用英文眉标（Inbox / GitHub / Search / Settings），标题直接用中文。
 - 计数、同步时间等信息放在标题右侧或列表行内，用 mono 小号。
 - 空态：一行说明 + 一行补充，居中，不加边框卡片。
+- 对话页的会话侧栏可折叠：收起后入口不搬到顶栏，而是由内容区左上角的 `SidebarRail` 承担「展开会话列表」与「新对话」，与侧栏头部的折叠按钮落在同一行高。侧栏常驻挂载、宽度 200ms 过渡，收起时 `inert` 退出 Tab 序。
 
 ### 滚动由内容区自己负责
 

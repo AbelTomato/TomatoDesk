@@ -144,6 +144,7 @@
   --animate-layer-in: layer-in var(--motion-duration-layer) var(--motion-ease-layer) both;
   --animate-view-in: view-in var(--motion-duration-view) var(--motion-ease-view) both;
   --animate-content-in: content-in var(--motion-duration-content) var(--motion-ease-view) both;
+  --animate-drawer-in: drawer-in var(--motion-duration-layer) var(--motion-ease-layer) both;
 
   --breakpoint-xs: 30rem;
   --spacing-panel: 22rem;
@@ -178,6 +179,16 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+/* 窄屏抽屉从左侧滑入。只做位移，遮罩自己淡入，两者叠起来才不会糊成一团。 */
+@keyframes drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
   }
 }
 
