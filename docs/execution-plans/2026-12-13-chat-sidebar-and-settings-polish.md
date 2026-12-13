@@ -1,6 +1,6 @@
 # 实施计划：对话页侧栏折叠体验与设置页信息密度
 
-- 状态：P1–P3 已完成，P4 待执行
+- 状态：已完成（P1–P4）
 - 创建日期：2026-12-13
 - 最后更新：2026-12-13
 - 负责人：—
@@ -79,8 +79,8 @@
 
 ### P4 文档与日志
 
-15. [ ] `docs/design/design-language.md`：组件表补浮动栏与带框面板的配方；「页面结构」补一句「对话页侧栏收起后由浮动栏承担入口」。
-16. [ ] 当天的 `docs/development-logs/2026-12-13.md` 追加记录，本计划状态行与步骤勾选同步更新。
+15. [x] `docs/design/design-language.md`：组件表补浮动栏与带框面板的配方；「页面结构」补一句「对话页侧栏收起后由浮动栏承担入口」。
+16. [x] 当天的 `docs/development-logs/2026-12-13.md` 追加记录，本计划状态行与步骤勾选同步更新。
 
 ## 涉及文件与模块
 
@@ -118,10 +118,10 @@
 
 ## 完成标准
 
-- [ ] 对话页展开/收起按钮位于同一视野的相邻位置，宽度过渡与抽屉滑入动画可见。
-- [ ] 同步记录区块高度不再随记录条数增长。
-- [ ] Router 区两个面板边界清晰，orphan 提示位置与文案与新结构一致。
-- [ ] 全量检查命令通过，设计文档与开发日志已补齐。
+- [x] 对话页展开/收起按钮位于同一视野的相邻位置，宽度过渡与抽屉滑入动画可见。
+- [x] 同步记录区块高度不再随记录条数增长。
+- [x] Router 区两个面板边界清晰，orphan 提示位置与文案与新结构一致。
+- [x] 全量检查命令通过，设计文档与开发日志已补齐。
 
 ## 进度记录
 
@@ -129,3 +129,4 @@
 - 2026-12-13：P1 完成。侧栏改常驻挂载 + 200ms 宽度过渡，新增 `SidebarRail` 浮动栏（`top-[3px]` 与侧栏头部折叠按钮实测同高，中心均在 62px），顶栏撤掉侧栏与新对话入口，`MessageList` 加 `railInset`，`index.css` 补 `--animate-drawer-in`。`pnpm lint` / `test` / `build` / `check:design` / `format:check` 与 `git diff --check` 全绿；无后端时用 `?view=agent` + 无头 Edge 走查了展开、收起、过渡中间帧、窄屏抽屉四种状态。`design-language.md` 已补浮动栏配方与页面结构一句；带框面板配方留到 P3 一起写。
 - 2026-12-13：P2 完成。新增 `syncRuns.ts`（`summarizeRuns` / `sortRuns`）与 8 条单测；同步记录改为摘要行 + 默认 3 条（非成功优先）+ `<details>` 展开，展开列表 `max-h-56` 内部滚动。为走查「超过 3 条」的形态，`fixtures.ts` 的 `syncRuns` 从 3 条扩到 12 条（含 2 条失败）。`?preview&view=settings` 实测：默认 3 条且两条失败都在、`查看全部 12 条` 折叠、展开后列表 224px 高、内部可滚。
 - 2026-12-13：P3 完成。`Section` 增加可选 `bordered` / `count`（默认关闭，其余 section 零改动）；`AgentSection` 的 Provider 与 Router Chain 拆成两块描边面板，各自带说明、计数与追加动作，orphan 提示移进 Router Chain 并改为「把这些 id 加进某条链」，保存按钮旁注明「一次保存同时写入两个面板」。`RouteChainEditor` 去掉自带的 h4 与加号，改由面板提供。用注入 IPC mock 的无头 Edge 实测：两栏计数为「3 个 / 2 条路由」、orphan 提示落在 Router Chain 面板内、900px 下 `scrollWidth == clientWidth` 无横向溢出。
+- 2026-12-13：P4 完成。`design-language.md` 的组件表已补 `SidebarRail` 与 `Section bordered` 两条配方，「页面结构」补了侧栏浮动栏与 section 内分栏两句；开发日志按 P1/P2/P3/P4 四段记录；计划状态与全部步骤勾选已同步。
