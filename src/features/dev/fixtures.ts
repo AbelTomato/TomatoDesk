@@ -1352,6 +1352,25 @@ const syncRuns: GithubSyncRun[] = [
     status: "failed",
     error: "GitHub API 返回 403：rate limit exceeded。",
   },
+  // 走查「摘要行 + 3 条 + 查看全部」需要超过 3 条记录，失败记录还得多到能占满名额。
+  ...[
+    { id: "run-4", at: daysAgo(2), status: "succeeded" as const, error: null },
+    { id: "run-5", at: daysAgo(2), status: "succeeded" as const, error: null },
+    { id: "run-6", at: daysAgo(3), status: "failed" as const, error: "网络超时，未取到响应。" },
+    { id: "run-7", at: daysAgo(3), status: "succeeded" as const, error: null },
+    { id: "run-8", at: daysAgo(4), status: "succeeded" as const, error: null },
+    { id: "run-9", at: daysAgo(5), status: "succeeded" as const, error: null },
+    { id: "run-10", at: daysAgo(6), status: "succeeded" as const, error: null },
+    { id: "run-11", at: daysAgo(7), status: "succeeded" as const, error: null },
+    { id: "run-12", at: daysAgo(8), status: "succeeded" as const, error: null },
+  ].map((entry) => ({
+    id: entry.id,
+    source: "github",
+    startedAt: entry.at,
+    finishedAt: entry.at,
+    status: entry.status,
+    error: entry.error,
+  })),
 ];
 
 const pageFor = (input: CapturePageInput): CapturePage => {

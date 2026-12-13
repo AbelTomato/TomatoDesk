@@ -1,6 +1,6 @@
 # 实施计划：对话页侧栏折叠体验与设置页信息密度
 
-- 状态：P1 已完成，P2–P4 待执行
+- 状态：P1、P2 已完成，P3–P4 待执行
 - 创建日期：2026-12-13
 - 最后更新：2026-12-13
 - 负责人：—
@@ -56,14 +56,14 @@
 
 ### P2 同步记录（提交 `fix(settings)`）
 
-7. [ ] 新增 `features/settings/syncRuns.ts`：`summarizeRuns(runs, limit = 3)` 返回 `{ latest, total, visible, hiddenCount, failed }`。
+7. [x] 新增 `features/settings/syncRuns.ts`：`summarizeRuns(runs, limit = 3)` 返回 `{ latest, total, visible, hiddenCount, failed }`。
    - `visible` = 最近 `limit` 条非成功记录（`failed` / `running`）∪ 最近 `limit` 条成功记录，按时间倒序合并去重；`failed` 为真时优先展示非成功记录。
    - 纯函数 + 单测：空数组、全成功、含失败、超过 20 条、同时间戳排序各一条。仓库没有 jsdom，沿用 `routerDraft.test.ts` / `inboxActions.test.ts` 的路子。
-8. [ ] `GithubTokenSection` 的同步记录改为：
+8. [x] `GithubTokenSection` 的同步记录改为：
    - 头部摘要行：`最近一次：成功 · 12-13 18:02` + 右侧 `共 20 条`，状态词沿用现有成功/失败/进行中配色；
    - 默认渲染 `visible`；其余收进 `<details>`，summary 写「查看全部 N 条」；
    - 展开后的列表自身 `max-h-56 overflow-y-auto`，无论多少条都不再拉长页面。
-9. [ ] 保留原有 `runs.length === 0` 的空态文案。
+9. [x] 保留原有 `runs.length === 0` 的空态文案。
 
 ### P3 Router 分栏（提交 `refactor(settings)`）
 
@@ -127,3 +127,4 @@
 
 - 2026-12-13：计划创建，待执行。
 - 2026-12-13：P1 完成。侧栏改常驻挂载 + 200ms 宽度过渡，新增 `SidebarRail` 浮动栏（`top-[3px]` 与侧栏头部折叠按钮实测同高，中心均在 62px），顶栏撤掉侧栏与新对话入口，`MessageList` 加 `railInset`，`index.css` 补 `--animate-drawer-in`。`pnpm lint` / `test` / `build` / `check:design` / `format:check` 与 `git diff --check` 全绿；无后端时用 `?view=agent` + 无头 Edge 走查了展开、收起、过渡中间帧、窄屏抽屉四种状态。`design-language.md` 已补浮动栏配方与页面结构一句；带框面板配方留到 P3 一起写。
+- 2026-12-13：P2 完成。新增 `syncRuns.ts`（`summarizeRuns` / `sortRuns`）与 8 条单测；同步记录改为摘要行 + 默认 3 条（非成功优先）+ `<details>` 展开，展开列表 `max-h-56` 内部滚动。为走查「超过 3 条」的形态，`fixtures.ts` 的 `syncRuns` 从 3 条扩到 12 条（含 2 条失败）。`?preview&view=settings` 实测：默认 3 条且两条失败都在、`查看全部 12 条` 折叠、展开后列表 224px 高、内部可滚。
