@@ -2,7 +2,7 @@
 
 - 状态：已完成（P1–P4）
 - 创建日期：2026-12-13
-- 最后更新：2026-12-13
+- 最后更新：2026-12-14
 - 负责人：—
 
 ## 目标
@@ -56,9 +56,9 @@
 
 ### P2 同步记录（提交 `fix(settings)`）
 
-7. [x] 新增 `features/settings/syncRuns.ts`：`summarizeRuns(runs, limit = 3)` 返回 `{ latest, total, visible, hiddenCount, failed }`。
-   - `visible` = 最近 `limit` 条非成功记录（`failed` / `running`）∪ 最近 `limit` 条成功记录，按时间倒序合并去重；`failed` 为真时优先展示非成功记录。
-   - 纯函数 + 单测：空数组、全成功、含失败、超过 20 条、同时间戳排序各一条。仓库没有 jsdom，沿用 `routerDraft.test.ts` / `inboxActions.test.ts` 的路子。
+7. [x] 新增 `features/settings/syncRuns.ts`：`summarizeRuns(runs, limit = 3)` 返回 `{ latest, total, visible, hidden, hiddenCount, failed }`。
+   - `visible` = 最近 `limit` 条非成功记录（`failed` / `running`）先占名额，剩余名额用最近的成功记录补齐，总数不超过 `limit`；`hidden` 为其余记录。`latest` 是最近一条（不论状态），`failed` 表示存在非成功记录。实现口径优先于最初草案的「各取 limit 条再合并」。
+   - 纯函数 + 单测：空数组、全成功、含较旧失败、全部失败、20 条、自定义 limit、同时间戳稳定性、脏时间戳共 8 条。仓库没有 jsdom，沿用 `routerDraft.test.ts` / `inboxActions.test.ts` 的路子。
 8. [x] `GithubTokenSection` 的同步记录改为：
    - 头部摘要行：`最近一次：成功 · 12-13 18:02` + 右侧 `共 20 条`，状态词沿用现有成功/失败/进行中配色；
    - 默认渲染 `visible`；其余收进 `<details>`，summary 写「查看全部 N 条」；
@@ -105,7 +105,7 @@
 - 设置页人工验收（`?preview&view=settings`）：
   - 同步记录默认 3 条，`<details>` 展开后整块高度不超过 `max-h-56`；失败记录始终可见。
   - Router 两块面板边界清晰，orphan 提示出现在 Router Chain 面板内。
-- P3 是纯结构重排：改动前后各导一次 `?preview&view=settings` 的 DOM，比对字段顺序与类名序列，确认只有容器与标题结构变化（沿用拆 `InboxPage` 时的办法）。
+- P3 是纯结构重排：原计划是改动前后各导一次 `?preview&view=settings` 的 DOM 做比对，但该预览下 Router 区没有 agent fixtures（直接显示 `IPC request failed`，面板渲染不出来），实际改为用无头 Edge 注入 `__TAURI_INTERNALS__.invoke` mock（3 provider / 2 route 的配置）后检查真实 DOM：两栏计数、orphan 位置、保存提示与 900px 下无横向溢出。
 - 系统开启「减少动态效果」时：宽度、抽屉、浮动栏均无过渡（`index.css` 末尾已全局压到 0.01ms）。
 
 ## 风险与回滚
@@ -130,3 +130,4 @@
 - 2026-12-13：P2 完成。新增 `syncRuns.ts`（`summarizeRuns` / `sortRuns`）与 8 条单测；同步记录改为摘要行 + 默认 3 条（非成功优先）+ `<details>` 展开，展开列表 `max-h-56` 内部滚动。为走查「超过 3 条」的形态，`fixtures.ts` 的 `syncRuns` 从 3 条扩到 12 条（含 2 条失败）。`?preview&view=settings` 实测：默认 3 条且两条失败都在、`查看全部 12 条` 折叠、展开后列表 224px 高、内部可滚。
 - 2026-12-13：P3 完成。`Section` 增加可选 `bordered` / `count`（默认关闭，其余 section 零改动）；`AgentSection` 的 Provider 与 Router Chain 拆成两块描边面板，各自带说明、计数与追加动作，orphan 提示移进 Router Chain 并改为「把这些 id 加进某条链」，保存按钮旁注明「一次保存同时写入两个面板」。`RouteChainEditor` 去掉自带的 h4 与加号，改由面板提供。用注入 IPC mock 的无头 Edge 实测：两栏计数为「3 个 / 2 条路由」、orphan 提示落在 Router Chain 面板内、900px 下 `scrollWidth == clientWidth` 无横向溢出。
 - 2026-12-13：P4 完成。`design-language.md` 的组件表已补 `SidebarRail` 与 `Section bordered` 两条配方，「页面结构」补了侧栏浮动栏与 section 内分栏两句；开发日志按 P1/P2/P3/P4 四段记录；计划状态与全部步骤勾选已同步。
+- 2026-12-14：收尾对账。步骤 7 的 `summarizeRuns` 规则与验证方式里的 P3 走查手段按实现改写（原描述是最初草案，与落地代码不一致）；未实测项仍是长会话下的宽度过渡帧率（需真实 Tauri 窗口）。提交记录：`c00d39a` 计划、`379158e` P1、`e685660` P2、`bb62ae1` P3、`4260dd7` P4，随 v1.1.1 发布。
