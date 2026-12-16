@@ -2,7 +2,7 @@
 
 - 状态：已完成（本地打包半程与 Codex driver 真机验收均通过；CI 半程由 runbook T5/T6 完成，dry run 47872186749 全绿；发布收尾见 runbook T11–T13）
 - 创建日期：2026-12-02
-- 最后更新：2026-12-09
+- 最后更新：2026-12-16
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M5 展开）
 - 前置：M4 已完成（TomatoAgent 为默认 harness，探测 `ok`，端到端跑通）；Router 0.2.0 可托管/附着
 - 规范依据：`agent-integration.md` §4.2–§4.4、§11、§12；`agent-acp-contract.md` §9
@@ -235,14 +235,14 @@ requires_openai_auth = false
 
 ## 完成标准
 
-- [ ] 干净机器装完即可聊天，无需装 Python、无需手工装 Router。
-- [ ] TomatoAgent 探测 `ok` 且为默认；Codex 可启用、可出字；两者切换不需要重启应用。
-- [ ] 接入 Codex 未改 `domain` / `application` 的分层（只加 `drivers/codex.rs` 与描述符）。
-- [ ] 关掉 Desk 后 Codex Desktop 仍可用；`~/.codex` 未被写入。
-- [ ] 安装包增量在 60–100MB 内，体积/文件数/首启时间有记录。
-- [ ] 三条负向用例与五类错误文案都有可读结果。
-- [ ] 0.9.3 → 1.0.0 自动更新链路验证通过。
-- [ ] 版本、tag、release notes、`docs/development.md`、上级计划与代码一致。
+- [ ] 干净机器装完即可聊天，无需装 Python、无需手工装 Router。（T12a 干净机首装无执行记录）
+- [x] TomatoAgent 探测 `ok` 且为默认；Codex 可启用、可出字；两者切换不需要重启应用。
+- [x] 接入 Codex 未改 `domain` / `application` 的分层（只加 `drivers/codex.rs` 与描述符）。
+- [ ] 关掉 Desk 后 Codex Desktop 仍可用；`~/.codex` 未被写入。（Desk 退出即断网关，Codex Desktop 需自起外部 Router 实例，未满足）
+- [ ] 安装包增量在 60–100MB 内，体积/文件数/首启时间有记录。（实测安装包 30.81 MB，依赖 Router 9.19 MB + Agent 30.48 MB，与 60–100 MB 口径不一致，未勾选）
+- [x] 三条负向用例与五类错误文案都有可读结果。（runbook T4，2026-12-07）
+- [ ] 0.9.3 → 1.0.0 自动更新链路验证通过。（T12b 未执行）
+- [x] 版本、tag、release notes、`docs/development.md`、上级计划与代码一致。
 
 ## 进度记录
 

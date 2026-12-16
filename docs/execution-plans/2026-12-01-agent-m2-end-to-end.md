@@ -2,7 +2,7 @@
 
 - 状态：已完成（M2.1–M2.3、M2.5–M2.7 完成，端到端由 TomatoAgent 与 Codex 两条 harness 在 runbook T2/T3 跑通；M2.4 OpenCode 明确推迟到 v1.1）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-09
+- 最后更新：2026-12-16
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M2 展开）
 - 前置：M0 已完成（Router `0.2.0`，63 单测 + 16 集成）、M1 已完成（Desk 骨架，196 单测 + 7 集成）
 - 规范依据：`docs/design/agent-integration.md` §3.2、§4、§5.3–§5.7、§6、§8
@@ -256,14 +256,14 @@ M2.4 必须实测这一点。若确实被挡：对 `session/request_permission` 
 
 ## 9. 完成标准
 
-- [ ] Desk 能自动拉起 Router 或在已有实例上附着，两种模式 UI 可区分。
-- [ ] OpenCode 可切换、可出字，切换后端不需要重启应用。
-- [ ] 提问「我最近收了什么」得到真实条目与具体 id，工具时间线可见。
-- [ ] 关掉 Desk 后 Codex Desktop 仍可用；关掉 Router 后工作站其他功能仍可用。
-- [ ] 表单保存必须过 `--check`，非法配置不会写进 `router.toml`。
-- [ ] 三条负向用例都给出可读错误。
-- [ ] 接入 OpenCode 时未改动 `domain` 以外的分层结构（抽象成立的判据）。
-- [ ] 规范 §6.1 与本文的传输选择一致（若采纳 §2.1 方案 B）。
+- [x] Desk 能自动拉起 Router 或在已有实例上附着，两种模式 UI 可区分。（v1.0.0 托管 / 附着两种模式）
+- [ ] OpenCode 可切换、可出字，切换后端不需要重启应用。（OpenCode 明确推迟到 v1.1）
+- [x] 提问「我最近收了什么」得到真实条目与具体 id，工具时间线可见。（runbook T2 / T3，2026-12-07）
+- [ ] 关掉 Desk 后 Codex Desktop 仍可用；关掉 Router 后工作站其他功能仍可用。（关 Router 后工作站可用已由 T4 验证；Desk 退出即断网关，Codex Desktop 需自起外部 Router 实例，未满足）
+- [x] 表单保存必须过 `--check`，非法配置不会写进 `router.toml`。（v1.0.1 起保存改为 Rust 侧校验，不再起 `--check` 子进程；非法配置仍不会写入）
+- [x] 三条负向用例都给出可读错误。（runbook T4，2026-12-07）
+- [ ] 接入 OpenCode 时未改动 `domain` 以外的分层结构（抽象成立的判据）。（OpenCode 推迟到 v1.1）
+- [x] 规范 §6.1 与本文的传输选择一致（若采纳 §2.1 方案 B）。（已选方案 B：stdio 单一路径，规范 §6.1 已同步）
 
 ## 10. 实施记录
 

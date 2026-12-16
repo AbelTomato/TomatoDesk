@@ -1,8 +1,8 @@
 # 实施计划：v1.0.0 Agent 接入（跨仓）
 
-- 状态：M0 / M1 / M3 完成；M2 端到端由 TomatoAgent 与 Codex 跑通（OpenCode 推迟 v1.1）；M4 / M5 由 v1.0.0 runbook 的 T1–T11 收口，剩 T12a 首装、T13 发布、T12b 升级链路
+- 状态：M0 / M1 / M3 完成；M2 端到端由 TomatoAgent 与 Codex 跑通（OpenCode 推迟 v1.1）；M4 / M5 由 v1.0.0 runbook 的 T1–T11 收口，v1.0.0 已发布（2026-12-09）。仍缺证据：干净机首装（T12a）与 0.9.3 → 1.0.0 自动更新（T12b）
 - 创建日期：2026-12-01
-- 最后更新：2026-12-09
+- 最后更新：2026-12-16
 - 负责人：Desk 侧 + Router 侧 + Agent 侧（三个仓库各自推进）
 
 ## 目标
@@ -254,13 +254,13 @@ F1 冻结 ──→ M4 TomatoAgent ───────────────
 
 ## 完成标准
 
-- [ ] 三个 harness 可在设置页切换，切换不需要重启应用。
-- [ ] 接入 Codex 时未改动 `domain` / `application` 以外的代码（抽象成立的判据）。
-- [ ] 关掉 Desk 后 Codex Desktop 仍可用；关掉 Router 后工作站其他功能仍可用。
-- [ ] 干净机器装完即可聊天，无需手动装 Router 与 Python。
-- [ ] 表单保存必须过 `--check`，非法配置不会写进 `router.toml`。
-- [ ] 三条负向用例（杀 harness、关 Router、错密钥）都给出可读错误。
-- [ ] 规范、契约、执行计划与开发日志状态一致。
+- [ ] 三个 harness 可在设置页切换，切换不需要重启应用。（TomatoAgent 与 Codex 两条已支持；OpenCode 推迟到 v1.1）
+- [x] 接入 Codex 时未改动 `domain` / `application` 以外的代码（抽象成立的判据）。
+- [ ] 关掉 Desk 后 Codex Desktop 仍可用；关掉 Router 后工作站其他功能仍可用。（关 Router 后工作站可用已由 T4 验证；Desk 退出即断网关，Codex Desktop 需自起外部 Router 实例，未满足）
+- [ ] 干净机器装完即可聊天，无需手动装 Router 与 Python。（T12a 干净机首装无执行记录）
+- [x] 表单保存必须过 `--check`，非法配置不会写进 `router.toml`。（v1.0.1 起保存改为 Rust 侧校验，不再起 `--check` 子进程；非法配置仍不会写入）
+- [x] 三条负向用例（杀 harness、关 Router、错密钥）都给出可读错误。（runbook T4，2026-12-07）
+- [x] 规范、契约、执行计划与开发日志状态一致。
 
 ## 进度记录
 

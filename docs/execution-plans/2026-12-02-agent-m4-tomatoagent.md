@@ -2,7 +2,7 @@
 
 - 状态：已完成（M4.1–M4.5 全部收口；GUI 手工验收在 runbook T3 完成，M4-18/19/21 已回填）
 - 创建日期：2026-12-02
-- 最后更新：2026-12-09
+- 最后更新：2026-12-16
 - 上级计划：`docs/execution-plans/2026-12-01-agent-chat.md`（M4 展开，Desk 侧）
 - 前置：M3 已完成（十个工具 + 快照 + 设置页 + `mcp_stdio` 集成测试）；TomatoAgent 侧 M4 已交付（`backend/dist/tomato-agent/` onedir，契约 §10 十条通过）
 - 规范依据：`agent-integration.md` §4.2–§4.5、§8；`agent-acp-contract.md` §2、§3、§8、§9、§10
@@ -250,14 +250,14 @@ pub async fn spawn(command: &str, args: &[String], cwd: &Path, env: &[(String, S
 
 ## 完成标准
 
-- [ ] `tomato-agent` 描述符存在且探测 `ok`，是默认 harness。
-- [ ] 新建会话选它可完成一轮问答，工具时间线出现真实调用，回答带真实 id。
-- [ ] 缺 model / 网关未起 / 命令不存在三种情形都给出可读文案，且不出现「模型没响应」这类误导。
-- [ ] `ensure_session` 与 `probe_one` 都只调 `drivers::plan`，`application` 层无 `match harness`。
-- [ ] `fake` 描述符只在 `--features fixtures` 下写入，发布构建首次启动只写 `tomato-agent`。
-- [ ] 契约 §10 的 5/6/8/10 在 Desk 真实链路复跑通过。
-- [ ] 后端单测 / 集成 / clippy / fmt 与前端 lint / tsc / test / build / format 全绿。
-- [ ] 上级计划、`docs/development.md`、开发日志与代码状态一致。
+- [x] `tomato-agent` 描述符存在且探测 `ok`，是默认 harness。
+- [x] 新建会话选它可完成一轮问答，工具时间线出现真实调用，回答带真实 id。
+- [x] 缺 model / 网关未起 / 命令不存在三种情形都给出可读文案，且不出现「模型没响应」这类误导。
+- [x] `ensure_session` 与 `probe_one` 都只调 `drivers::plan`，`application` 层无 `match harness`。
+- [x] `fake` 描述符只在 `--features fixtures` 下写入，发布构建首次启动只写 `tomato-agent`。
+- [x] 契约 §10 的 5/6/8/10 在 Desk 真实链路复跑通过。
+- [x] 后端单测 / 集成 / clippy / fmt 与前端 lint / tsc / test / build / format 全绿。
+- [x] 上级计划、`docs/development.md`、开发日志与代码状态一致。
 
 ## 进度记录
 
