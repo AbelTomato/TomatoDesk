@@ -21,7 +21,7 @@ use crate::{
     domain::agent::{
         AgentEvent, Conversation, ConversationSummary, DataScopes, HarnessKind, McpInjection,
         Message, MessagePartKind, MessageRole, MessageStatus, NewConversation, NewMessage,
-        PlanEntry, ProbeStatus, Provider, ProviderEndpoint, ProviderEnv, ProviderKind,
+        PlanEntry, ProbeStatus, Provider, ProviderEndpoint, ProviderEnv, ProviderKind, TitleSource,
     },
     infrastructure::{
         agent::{
@@ -36,7 +36,11 @@ use crate::{
     },
 };
 
-use super::{gateway::GatewayRuntime, stream::StreamHub};
+use super::{
+    gateway::GatewayRuntime,
+    stream::StreamHub,
+    title::{TitleModel, TitleService},
+};
 
 /// M1 的假 harness 标识。只在 `--features fixtures` 下写入，历史会话仍可能指向它。
 pub const DEFAULT_PROVIDER_ID: &str = "fake";
@@ -194,6 +198,10 @@ pub struct AgentRuntime {
     /// 网关运行时。驱动层靠它拿端口、令牌与模型列表；不注入时只有
     /// `custom` harness 起得来——TomatoAgent 会在组装阶段报「网关未就绪」。
     gateway: Option<Arc<GatewayRuntime>>,
+    /// 标题总结模型入口（测试注入）；为 `None` 时走网关。
+    title_model: Option<Arc<dyn TitleModel>>,
+    /// 标题生成服务。网关或模型注入后重建，保证持有最新配置。
+    titles: Arc<TitleService>,
     turn_timeouts: TurnTimeouts,
     client_version: &'static str,
 }
@@ -218,6 +226,7 @@ const PROBE_DIR_NAME: &str = "probe";
 
 impl AgentRuntime {
     pub fn new(database: Database, hub: StreamHub, sandbox_root: PathBuf) -> Self {
+        let titles = Arc::new(TitleService::new(database.clone(), hub.clone()));
         Self {
             database,
             hub,
@@ -225,6 +234,8 @@ impl AgentRuntime {
             sandbox_root,
             mcp_database: None,
             gateway: None,
+            title_model: None,
+            titles,
             turn_timeouts: TurnTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION"),
         }
@@ -233,7 +244,26 @@ impl AgentRuntime {
     /// 接上网关：`TOMATODESK_LLM_*` 三个必填从它取。
     pub fn with_gateway(mut self, gateway: Arc<GatewayRuntime>) -> Self {
         self.gateway = Some(gateway);
+        self.rebuild_titles();
         self
+    }
+
+    /// 注入标题总结模型。集成测试用它避开真实网关；生产不调用。
+    pub fn with_title_model(mut self, model: Arc<dyn TitleModel>) -> Self {
+        self.title_model = Some(model);
+        self.rebuild_titles();
+        self
+    }
+
+    fn rebuild_titles(&mut self) {
+        let mut titles = TitleService::new(self.database.clone(), self.hub.clone());
+        if let Some(gateway) = &self.gateway {
+            titles = titles.with_gateway(Arc::clone(gateway));
+        }
+        if let Some(model) = &self.title_model {
+            titles = titles.with_model(Arc::clone(model));
+        }
+        self.titles = Arc::new(titles);
     }
 
     /// 覆盖静默预算。集成测试用毫秒级的值跑「卡住」的两条路径，不必真等 45 秒。
@@ -623,12 +653,68 @@ impl AgentRuntime {
         // 命令层已经跑在 Tauri 的 tokio runtime 上，这里直接 spawn；
         // 用 `tokio::spawn` 而不是 `tauri::async_runtime::spawn` 是为了让集成测试能驱动它。
         tokio::spawn(async move {
-            runtime
-                .run_turn(conversation_id, message_id, text, history)
+            let completed = runtime
+                .run_turn(conversation_id.clone(), message_id.clone(), text, history)
                 .await;
+            if completed && runtime.should_summarize_title(&conversation_id, &message_id) {
+                runtime.titles.spawn_auto(conversation_id);
+            }
         });
 
         Ok(assistant)
+    }
+
+    /// 首轮成功收尾后才自动总结一次标题：当前消息是会话里第一条完整完成的助手回复，
+    /// 且标题仍是首条消息截断的占位。
+    ///
+    /// 收尾后再判断而不是发送时判断：首轮失败或取消时不会走到这里，重试成功的那条
+    /// 才是第一条完成的回复，同样会触发；第二轮以后永远不是第一条，不会重复总结。
+    fn should_summarize_title(&self, conversation_id: &str, message_id: &str) -> bool {
+        let Ok(Some(conversation)) = self.database.agent_conversations().get(conversation_id)
+        else {
+            return false;
+        };
+        if conversation.title_source != TitleSource::FirstMessage {
+            return false;
+        }
+        matches!(
+            self.database
+                .agent_messages()
+                .first_completed_reply_id(conversation_id),
+            Ok(Some(first)) if first == message_id
+        )
+    }
+
+    /// 手动重命名：写入 `manual` 来源，返回更新后的摘要。
+    pub fn rename_conversation(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<ConversationSummary, AgentError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(AgentError::Invalid("标题不能为空".into()));
+        }
+        self.database
+            .agent_conversations()
+            .rename_title(conversation_id, title)?
+            .ok_or(AgentError::NotFound("agent conversation"))
+    }
+
+    /// 手动重新生成标题：允许覆盖手动标题；失败或正在生成时返回 `None`。
+    pub async fn regenerate_title(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationSummary>, AgentError> {
+        if self
+            .database
+            .agent_conversations()
+            .get(conversation_id)?
+            .is_none()
+        {
+            return Err(AgentError::NotFound("agent conversation"));
+        }
+        Ok(self.titles.regenerate(conversation_id).await)
     }
 
     /// 取消：两段式。先发通知等 `cancelled`，超时才杀进程。
@@ -1136,17 +1222,17 @@ impl AgentRuntime {
     /// `history` 是本条消息之前的内容，只在「刚起的 harness 进程」上使用：
     /// 进程活着时上下文在 harness 那边，再塞一遍等于让模型看两遍同一段对话。
     async fn run_turn(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         conversation_id: String,
         message_id: String,
         text: String,
         history: Vec<Message>,
-    ) {
+    ) -> bool {
         let session = match self.ensure_session(&conversation_id).await {
             Ok(session) => session,
             Err(error) => {
                 self.fail_turn(&conversation_id, &message_id, &error);
-                return;
+                return false;
             }
         };
 
@@ -1191,13 +1277,14 @@ impl AgentRuntime {
         let content = active.map(|turn| turn.text).unwrap_or_default();
         let cancelled = session.cancel_requested.load(Ordering::SeqCst);
 
-        match result {
+        let completed_normally = match result {
             Ok(stop_reason) => {
                 let status = if stop_reason == "cancelled" {
                     MessageStatus::Interrupted
                 } else {
                     MessageStatus::Complete
                 };
+                let completed = status == MessageStatus::Complete;
                 let _ = self.database.agent_messages().finalize(
                     &message_id,
                     status,
@@ -1210,6 +1297,7 @@ impl AgentRuntime {
                     message_id,
                     stop_reason,
                 });
+                completed
             }
             Err(error) => {
                 // 用户取消后强杀进程会得到 `Exited`：这是「已停止」，不是「失败」。
@@ -1254,10 +1342,12 @@ impl AgentRuntime {
                         stop_reason: "cancelled".to_owned(),
                     });
                 }
+                false
             }
-        }
+        };
 
         session.turn_finished.notify_waiters();
+        completed_normally
     }
 
     fn fail_turn(&self, conversation_id: &str, message_id: &str, error: &AgentError) {

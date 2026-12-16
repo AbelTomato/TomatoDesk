@@ -152,6 +152,70 @@ impl AgentMessageRepository {
         })
     }
 
+    /// 首轮问答：最早一条用户消息，加上它之后第一条有正文的助手回复。
+    ///
+    /// 不用 `recent`：重试会把新消息排在后面，取窗口可能拿到第二轮；标题总结只看
+    /// 首轮。失败且没有正文的助手消息跳过；取消留下的半截回复让位给重试成功的完整
+    /// 回复，只有确实没有完整回复时才退而用半截回复。
+    pub fn first_turn(&self, conversation_id: &str) -> DbResult<Vec<Message>> {
+        self.database.with_connection(|connection| {
+            let user = connection
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_FIELDS} FROM agent_messages
+                         WHERE conversation_id = ?1 AND role = 'user'
+                         ORDER BY seq ASC LIMIT 1"
+                    ),
+                    [conversation_id],
+                    raw_message,
+                )
+                .optional()?;
+            let Some(user) = user else {
+                return Ok(Vec::new());
+            };
+            let user = decode_message(user)?;
+            let assistant = connection
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_FIELDS} FROM agent_messages
+                         WHERE conversation_id = ?1 AND role = 'assistant' AND seq > ?2
+                           AND status IN ('complete', 'interrupted')
+                           AND length(trim(content)) > 0
+                         ORDER BY CASE status WHEN 'complete' THEN 0 ELSE 1 END, seq ASC
+                         LIMIT 1"
+                    ),
+                    params![conversation_id, user.seq],
+                    raw_message,
+                )
+                .optional()?;
+            let mut messages = vec![user];
+            if let Some(assistant) = assistant {
+                messages.push(decode_message(assistant)?);
+            }
+            Ok(messages)
+        })
+    }
+
+    /// 会话里第一条「完整完成且有正文」的助手回复 id。
+    ///
+    /// 自动标题总结只认这一条：首轮失败或取消后重试成功的那条也算；后续轮次的
+    /// 回复永远不是第一条，所以不会重复触发。
+    pub fn first_completed_reply_id(&self, conversation_id: &str) -> DbResult<Option<String>> {
+        self.database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT id FROM agent_messages
+                     WHERE conversation_id = ?1 AND role = 'assistant' AND status = 'complete'
+                       AND length(trim(content)) > 0
+                     ORDER BY seq ASC LIMIT 1",
+                    [conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(Into::into)
+        })
+    }
+
     /// 启动时把残留的 `streaming` 改成 `interrupted`，返回改动条数。
     ///
     /// 多这一次写，换掉「永远转圈的幽灵消息」。
@@ -426,6 +490,131 @@ mod tests {
         assert_eq!(window[0].content, "第 3 条");
         assert_eq!(window[1].content, "第 4 条");
         assert!(window[0].seq < window[1].seq, "返回顺序必须是升序");
+    }
+
+    #[test]
+    fn first_turn_skips_failed_reply_and_ignores_later_turns() {
+        let database = Database::in_memory().expect("db");
+        let conversation_id = seed_conversation(&database);
+        let mut first_user = message(&conversation_id, MessageRole::User, MessageStatus::Complete);
+        first_user.content = "第一问".into();
+        database.agent_messages().create(first_user).expect("user");
+        let failed = database
+            .agent_messages()
+            .create(message(
+                &conversation_id,
+                MessageRole::Assistant,
+                MessageStatus::Failed,
+            ))
+            .expect("failed");
+        database
+            .agent_messages()
+            .finalize(&failed.id, MessageStatus::Failed, "", None, Some("failed"))
+            .expect("finalize failed");
+        let mut retry_reply = message(
+            &conversation_id,
+            MessageRole::Assistant,
+            MessageStatus::Complete,
+        );
+        retry_reply.content = "第一轮的回答".into();
+        let retry_reply = database
+            .agent_messages()
+            .create(retry_reply)
+            .expect("reply");
+        let mut second_user = message(&conversation_id, MessageRole::User, MessageStatus::Complete);
+        second_user.content = "第二问".into();
+        database
+            .agent_messages()
+            .create(second_user)
+            .expect("second user");
+        let mut second_reply = message(
+            &conversation_id,
+            MessageRole::Assistant,
+            MessageStatus::Complete,
+        );
+        second_reply.content = "第二轮的答案".into();
+        database
+            .agent_messages()
+            .create(second_reply)
+            .expect("second reply");
+
+        let first = database
+            .agent_messages()
+            .first_turn(&conversation_id)
+            .expect("first turn");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].content, "第一问");
+        assert_eq!(first[1].content, "第一轮的回答");
+        // 自动总结只认第一条完成的回复：重试成功的那条；第二轮不参与。
+        assert_eq!(
+            database
+                .agent_messages()
+                .first_completed_reply_id(&conversation_id)
+                .expect("first completed reply")
+                .as_deref(),
+            Some(retry_reply.id.as_str())
+        );
+    }
+
+    #[test]
+    fn first_turn_prefers_complete_reply_over_interrupted_partial() {
+        let database = Database::in_memory().expect("db");
+        let conversation_id = seed_conversation(&database);
+        let mut user = message(&conversation_id, MessageRole::User, MessageStatus::Complete);
+        user.content = "讲一段长话".into();
+        database.agent_messages().create(user).expect("user");
+        let partial = database
+            .agent_messages()
+            .create(message(
+                &conversation_id,
+                MessageRole::Assistant,
+                MessageStatus::Interrupted,
+            ))
+            .expect("partial");
+        database
+            .agent_messages()
+            .finalize(
+                &partial.id,
+                MessageStatus::Interrupted,
+                "半截回复",
+                Some("cancelled"),
+                None,
+            )
+            .expect("finalize partial");
+        assert_eq!(
+            database
+                .agent_messages()
+                .first_completed_reply_id(&conversation_id)
+                .expect("first completed reply"),
+            None,
+            "取消留下的半截回复不算完成"
+        );
+
+        let mut retry = message(
+            &conversation_id,
+            MessageRole::Assistant,
+            MessageStatus::Complete,
+        );
+        retry.content = "完整的回答".into();
+        let retry = database
+            .agent_messages()
+            .create(retry)
+            .expect("retry reply");
+
+        let first = database
+            .agent_messages()
+            .first_turn(&conversation_id)
+            .expect("first turn");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[1].content, "完整的回答");
+        assert_eq!(
+            database
+                .agent_messages()
+                .first_completed_reply_id(&conversation_id)
+                .expect("first completed reply")
+                .as_deref(),
+            Some(retry.id.as_str())
+        );
     }
 
     #[test]

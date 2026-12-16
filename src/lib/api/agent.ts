@@ -34,11 +34,16 @@ export interface AgentMessage {
   parts: AgentMessagePart[];
 }
 
+/** 会话标题来源：首条消息截断、模型总结、手动重命名。 */
+export type AgentTitleSource = "first_message" | "generated" | "manual";
+
 export interface AgentConversationSummary {
   id: string;
   providerId: string;
   model: string;
   title: string;
+  /** 决定刷新列表时谁覆盖谁：manual > generated > first_message。 */
+  titleSource: AgentTitleSource;
   lastMessageAt: string | null;
   createdAt: string;
 }
@@ -123,6 +128,12 @@ export type AgentEvent =
       errorCode: string;
       message: string;
     }
+  | {
+      type: "title_updated";
+      conversationId: string;
+      title: string;
+      titleSource: AgentTitleSource;
+    }
   | { type: "session_closed"; conversationId: string; reason: string };
 
 export interface AgentStreamBatch {
@@ -169,6 +180,21 @@ export function cancelAgentTurn(conversationId: string): Promise<void> {
 /** 删会话：停进程、删消息、删沙箱目录。不可撤销。 */
 export function deleteAgentConversation(conversationId: string): Promise<void> {
   return call("delete_agent_conversation", { input: { conversationId } });
+}
+
+/** 手动重命名会话：写入 manual 来源，自动标题总结不再覆盖它。 */
+export function renameAgentConversation(
+  conversationId: string,
+  title: string,
+): Promise<AgentConversationSummary> {
+  return call("rename_agent_conversation", { input: { conversationId, title } });
+}
+
+/** 手动重新生成标题；失败或正在生成时返回 null，调用方保留原标题。 */
+export function regenerateAgentConversationTitle(
+  conversationId: string,
+): Promise<AgentConversationSummary | null> {
+  return call("regenerate_agent_conversation_title", { input: { conversationId } });
 }
 
 /** 探测 harness：能起进程并握手成功才算 `ok`。 */

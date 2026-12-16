@@ -953,6 +953,8 @@ const MAX_MODEL_LENGTH: usize = 128;
 const MAX_PROVIDER_ID_LENGTH: usize = 64;
 const MAX_BASE_URL_LENGTH: usize = 2_048;
 const MAX_ROUTES: usize = 64;
+/// 手动标题上限。比自动标题（24 字）宽松，允许用户写更完整的说明。
+const MAX_AGENT_TITLE_LENGTH: usize = 80;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1155,5 +1157,21 @@ pub struct AgentConversationInput {
 impl AgentConversationInput {
     pub(super) fn validate(self) -> CommandResult<String> {
         required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameAgentConversationInput {
+    pub conversation_id: String,
+    pub title: String,
+}
+
+impl RenameAgentConversationInput {
+    pub(super) fn validate(self) -> CommandResult<(String, String)> {
+        Ok((
+            required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)?,
+            required_text("title", self.title, MAX_AGENT_TITLE_LENGTH)?,
+        ))
     }
 }

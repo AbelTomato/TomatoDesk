@@ -8,9 +8,9 @@ use crate::{
             CountInboxMessagesInput, CreateCaptureInput, CreateTagInput, CreateTaskInput,
             DeleteCapturesInput, IdInput, InboxRuleFilterInput, InboxScopeInput,
             IngestInboxMessageInput, ListCapturesPageInput, ListInboxMessagesInput,
-            ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput, RenameTagInput,
-            SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput, UndoInboxActionInput,
-            UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
+            ListRepoThreadsInput, ListTasksPageInput, MergeTagsInput, RenameAgentConversationInput,
+            RenameTagInput, SaveInboxRuleInput, SearchCapturesInput, SetCaptureTagsInput,
+            UndoInboxActionInput, UpdateCaptureInput, UpdateRepoMetaInput, UpdateTaskInput,
         },
         error::CommandErrorCode,
         inbox, repos, tags, tasks,
@@ -1838,5 +1838,37 @@ fn inbox_rules_triage_new_messages_and_can_be_switched_off() {
             .unwrap_err()
             .code,
         CommandErrorCode::NotFound
+    );
+}
+
+#[test]
+fn rename_agent_conversation_input_trims_and_validates_title() {
+    let input = super::dto::parse_input::<RenameAgentConversationInput>(Some(json!({
+        "conversationId": " c1 ",
+        "title": "  我的会话  "
+    })))
+    .unwrap();
+    let (id, title) = input.validate().unwrap();
+    assert_eq!(id, "c1");
+    assert_eq!(title, "我的会话");
+
+    let empty = super::dto::parse_input::<RenameAgentConversationInput>(Some(json!({
+        "conversationId": "c1",
+        "title": "   "
+    })))
+    .unwrap();
+    assert_eq!(
+        empty.validate().unwrap_err().code,
+        CommandErrorCode::Validation
+    );
+
+    let long = super::dto::parse_input::<RenameAgentConversationInput>(Some(json!({
+        "conversationId": "c1",
+        "title": "字".repeat(81)
+    })))
+    .unwrap();
+    assert_eq!(
+        long.validate().unwrap_err().code,
+        CommandErrorCode::Validation
     );
 }

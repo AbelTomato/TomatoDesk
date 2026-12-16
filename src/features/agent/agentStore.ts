@@ -11,6 +11,8 @@ import {
   getAgentMessages,
   listAgentConversations,
   probeAgentProviders,
+  regenerateAgentConversationTitle,
+  renameAgentConversation,
   sendAgentMessage,
 } from "../../lib/api";
 import { createAgentStore, type AgentGateway } from "./agentStoreCore";
@@ -22,6 +24,8 @@ const gateway: AgentGateway = {
   send: (conversationId, text) => sendAgentMessage(conversationId, text),
   cancel: (conversationId) => cancelAgentTurn(conversationId),
   deleteConversation: (conversationId) => deleteAgentConversation(conversationId),
+  renameConversation: (conversationId, title) => renameAgentConversation(conversationId, title),
+  regenerateTitle: (conversationId) => regenerateAgentConversationTitle(conversationId),
   probe: () => probeAgentProviders(),
 };
 

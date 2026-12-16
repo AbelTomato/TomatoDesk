@@ -8,19 +8,21 @@
 //! 只是把 `opencode acp` 换成了 `fake-acp-agent`——这正是 M1 的意义。
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use tomatodesk_lib::{
     application::agent::{
-        AgentRuntime, EventSink, StreamHub, TurnTimeouts, context::SNAPSHOT_VERSION,
+        AgentRuntime, EventSink, StreamHub, TitleModel, TurnTimeouts, context::SNAPSHOT_VERSION,
     },
     domain::agent::{
         AgentEvent, HarnessKind, McpInjection, MessagePartKind, MessageStatus, ProbeStatus,
-        Provider, ProviderEndpoint, ProviderKind, StreamBatch,
+        Provider, ProviderEndpoint, ProviderKind, StreamBatch, TitleSource,
     },
-    infrastructure::db::Database,
+    infrastructure::{agent::router::ChatMessage, db::Database},
 };
 
 const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_fake-acp-agent");
@@ -72,15 +74,23 @@ struct Harness {
 
 impl Harness {
     fn new(args: &[&str]) -> Self {
-        Self::build(args, None)
+        Self::build(args, None, None)
     }
 
     /// 静默预算调到毫秒级：两条「卡住」用例不该真等 45 秒。
     fn with_timeouts(args: &[&str], timeouts: TurnTimeouts) -> Self {
-        Self::build(args, Some(timeouts))
+        Self::build(args, Some(timeouts), None)
     }
 
-    fn build(args: &[&str], timeouts: Option<TurnTimeouts>) -> Self {
+    fn with_title_model(args: &[&str], model: Arc<dyn TitleModel>) -> Self {
+        Self::build(args, None, Some(model))
+    }
+
+    fn build(
+        args: &[&str],
+        timeouts: Option<TurnTimeouts>,
+        title_model: Option<Arc<dyn TitleModel>>,
+    ) -> Self {
         let database = Database::in_memory().expect("database");
         let provider = Provider {
             id: PROVIDER_ID.to_owned(),
@@ -113,12 +123,17 @@ impl Harness {
         let hub = StreamHub::start_in_current_runtime(sink.clone());
         let sandbox_root =
             std::env::temp_dir().join(format!("tomatodesk-agent-sandbox-{}", uuid::Uuid::new_v4()));
-        let runtime = Arc::new(match timeouts {
+        let runtime = match timeouts {
             Some(timeouts) => {
                 AgentRuntime::new(database.clone(), hub, sandbox_root).with_turn_timeouts(timeouts)
             }
             None => AgentRuntime::new(database.clone(), hub, sandbox_root),
-        });
+        };
+        let runtime = match title_model {
+            Some(model) => runtime.with_title_model(model),
+            None => runtime,
+        };
+        let runtime = Arc::new(runtime);
         let conversation = runtime
             .create_conversation(Some(PROVIDER_ID), None)
             .expect("conversation should be created");
@@ -403,6 +418,153 @@ async fn stderr_flood_does_not_block_handshake() {
 
     let stored = harness.message(&assistant.id);
     assert_eq!(stored.status, MessageStatus::Complete);
+
+    harness.runtime.shutdown().await;
+}
+
+struct FixedTitleModel {
+    reply: String,
+}
+
+impl TitleModel for FixedTitleModel {
+    fn complete<'a>(
+        &'a self,
+        _model: &'a str,
+        _messages: &'a [ChatMessage],
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+        let reply = self.reply.clone();
+        Box::pin(async move { Ok(reply) })
+    }
+}
+
+/// 首轮完成后自动总结一次标题，并发出 title.updated；第二轮不再触发。
+#[tokio::test]
+async fn first_turn_generates_title_once() {
+    let harness = Harness::with_title_model(
+        &["--delay-ms", "1"],
+        Arc::new(FixedTitleModel {
+            reply: "「自动总结的标题」".into(),
+        }),
+    );
+    harness
+        .runtime
+        .send(&harness.conversation_id, "我最近收了什么".into())
+        .await
+        .expect("send should be accepted");
+
+    let titled = harness
+        .wait_for(
+            |harness| {
+                harness
+                    .sink
+                    .has_event(|event| matches!(event, AgentEvent::TitleUpdated { .. }))
+            },
+            Duration::from_secs(20),
+        )
+        .await;
+    assert!(titled, "首轮完成后应发出 title.updated");
+
+    let summary = harness
+        .database
+        .agent_conversations()
+        .summary(&harness.conversation_id)
+        .expect("summary")
+        .expect("conversation");
+    assert_eq!(summary.title, "自动总结的标题");
+    assert_eq!(summary.title_source, TitleSource::Generated);
+
+    let second = harness
+        .runtime
+        .send(&harness.conversation_id, "再问一句".into())
+        .await
+        .expect("second send");
+    let second_completed = harness
+        .wait_for(
+            |harness| {
+                harness.sink.has_event(|event| {
+                    matches!(event, AgentEvent::TurnCompleted { message_id, .. } if message_id == &second.id)
+                })
+            },
+            Duration::from_secs(20),
+        )
+        .await;
+    assert!(second_completed);
+    // 给后台标题任务一点时间（不应有任务被触发）。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let summary = harness
+        .database
+        .agent_conversations()
+        .summary(&harness.conversation_id)
+        .expect("summary")
+        .expect("conversation");
+    assert_eq!(summary.title, "自动总结的标题");
+
+    harness.runtime.shutdown().await;
+}
+
+/// 首轮被取消后重试成功：重试的那条才是第一条完成的回复，仍应自动总结一次标题。
+#[tokio::test]
+async fn retry_after_cancelled_first_turn_generates_title() {
+    let harness = Harness::with_title_model(
+        &["--delay-ms", "5"],
+        Arc::new(FixedTitleModel {
+            reply: "「重试后的标题」".into(),
+        }),
+    );
+    let first = harness
+        .runtime
+        .send(&harness.conversation_id, "讲一段长话".into())
+        .await
+        .expect("send should be accepted");
+    let started = harness
+        .wait_for(
+            |harness| harness.sink.text().chars().count() >= 8,
+            Duration::from_secs(20),
+        )
+        .await;
+    assert!(started, "应先收到若干字再取消");
+
+    harness
+        .runtime
+        .cancel(&harness.conversation_id)
+        .await
+        .expect("cancel should settle");
+    assert_eq!(
+        harness.message(&first.id).status,
+        MessageStatus::Interrupted
+    );
+    assert!(
+        !harness
+            .sink
+            .has_event(|event| matches!(event, AgentEvent::TitleUpdated { .. })),
+        "取消不触发标题总结"
+    );
+
+    harness
+        .runtime
+        .send(&harness.conversation_id, "讲一段长话".into())
+        .await
+        .expect("retry should be accepted");
+    let titled = harness
+        .wait_for(
+            |harness| {
+                harness
+                    .sink
+                    .has_event(|event| matches!(event, AgentEvent::TitleUpdated { .. }))
+            },
+            Duration::from_secs(20),
+        )
+        .await;
+    assert!(titled, "重试成功后应发出 title.updated");
+
+    let summary = harness
+        .database
+        .agent_conversations()
+        .summary(&harness.conversation_id)
+        .expect("summary")
+        .expect("conversation");
+    assert_eq!(summary.title, "重试后的标题");
+    assert_eq!(summary.title_source, TitleSource::Generated);
 
     harness.runtime.shutdown().await;
 }

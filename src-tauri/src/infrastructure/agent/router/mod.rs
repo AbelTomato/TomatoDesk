@@ -7,10 +7,12 @@
 //! 归 Desk 写；附着时归用户（Router 控制台）。混着来会出现「Desk 里改了没生效」，
 //! 所以调用方必须先定模式，再决定是否允许编辑。
 
+mod chat;
 mod config;
 mod probe;
 mod spawn;
 
+pub use chat::{ChatMessage, chat_completion};
 pub use config::{ProviderSection, RouteSection, RouterConfig, ServerSection, WireApi};
 pub use probe::{
     DEFAULT_PORT, ProviderHealth, RouterMode, RouterStatus, admin_reload, probe, read_providers,

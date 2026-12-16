@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::conversation::TitleSource;
+
 /// 归一化事件：各 harness 的差异在 ACP driver 里抹平，上层只认这一套。
 ///
 /// 变体名序列化成 snake_case，与 `session/update` 的 `sessionUpdate` 取值对齐；
@@ -69,6 +71,13 @@ pub enum AgentEvent {
         error_code: String,
         message: String,
     },
+    /// 会话标题已更新（模型总结或手动操作），前端据此更新侧栏与顶栏。
+    #[serde(rename_all = "camelCase")]
+    TitleUpdated {
+        conversation_id: String,
+        title: String,
+        title_source: TitleSource,
+    },
     /// 会话底层进程没了（崩溃或主动回收），前端据此停掉转圈。
     #[serde(rename_all = "camelCase")]
     SessionClosed {
@@ -109,6 +118,9 @@ impl AgentEvent {
             | Self::TurnFailed {
                 conversation_id, ..
             }
+            | Self::TitleUpdated {
+                conversation_id, ..
+            }
             | Self::SessionClosed {
                 conversation_id, ..
             } => conversation_id,
@@ -117,7 +129,9 @@ impl AgentEvent {
 
     pub fn message_id(&self) -> Option<&str> {
         match self {
-            Self::SessionReady { .. } | Self::SessionClosed { .. } => None,
+            Self::SessionReady { .. } | Self::SessionClosed { .. } | Self::TitleUpdated { .. } => {
+                None
+            }
             Self::TextDelta { message_id, .. }
             | Self::ReasoningDelta { message_id, .. }
             | Self::ToolCall { message_id, .. }

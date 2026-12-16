@@ -9,7 +9,7 @@ mod message;
 mod provider;
 mod scope;
 
-pub use conversation::{Conversation, ConversationSummary, NewConversation};
+pub use conversation::{Conversation, ConversationSummary, NewConversation, TitleSource};
 pub use event::{AGENT_STREAM_EVENT, AgentEvent, PlanEntry, StreamBatch, StreamPart};
 pub use message::{Message, MessagePart, MessagePartKind, MessageRole, MessageStatus, NewMessage};
 pub use provider::{

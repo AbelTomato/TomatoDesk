@@ -29,6 +29,7 @@ const conversation: AgentConversationSummary = {
   providerId: "fake",
   model: "",
   title: "新对话",
+  titleSource: "first_message",
   lastMessageAt: null,
   createdAt: "2026-12-01T00:00:00.000Z",
 };
@@ -62,6 +63,12 @@ function gateway(overrides: Partial<AgentGateway> = {}): AgentGateway {
     send: async () => message(),
     cancel: async () => {},
     deleteConversation: async () => {},
+    renameConversation: async (_id, title) => ({
+      ...conversation,
+      title,
+      titleSource: "manual",
+    }),
+    regenerateTitle: async () => null,
     probe: async () => [provider("ok")],
     ...overrides,
   };
@@ -233,5 +240,182 @@ describe("agentStore", () => {
     await store.deleteConversation("c1");
 
     expect(store.getSnapshot().activeId).toBe("c2");
+  });
+
+  it("title_updated 对后台会话也生效", async () => {
+    const second: AgentConversationSummary = { ...conversation, id: "c2", title: "旧标题" };
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [conversation, second] }),
+    );
+    await store.bootstrap();
+
+    store.applyBatch(
+      batch({
+        conversationId: "c2",
+        messageId: null,
+        events: [
+          {
+            type: "title_updated",
+            conversationId: "c2",
+            title: "自动生成的标题",
+            titleSource: "generated",
+          },
+        ],
+      }),
+    );
+
+    const updated = store.getSnapshot().conversations.find((item) => item.id === "c2");
+    expect(updated?.title).toBe("自动生成的标题");
+    expect(updated?.titleSource).toBe("generated");
+  });
+
+  it("后到的自动标题事件不覆盖本地手动标题", async () => {
+    const store = createAgentStore(
+      gateway({
+        listConversations: async () => [
+          { ...conversation, title: "手动标题", titleSource: "manual" },
+        ],
+      }),
+    );
+    await store.bootstrap();
+
+    store.applyBatch(
+      batch({
+        events: [
+          {
+            type: "title_updated",
+            conversationId: "c1",
+            title: "自动标题",
+            titleSource: "generated",
+          },
+        ],
+      }),
+    );
+
+    expect(store.getSnapshot().conversations[0].title).toBe("手动标题");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("manual");
+  });
+
+  it("手动重命名会去掉首尾空白并更新列表", async () => {
+    const renameConversation = vi.fn(async (_id: string, title: string) => ({
+      ...conversation,
+      title,
+      titleSource: "manual" as const,
+    }));
+    const store = createAgentStore(gateway({ renameConversation }));
+    await store.bootstrap();
+
+    await expect(store.renameConversation("c1", "  我的会话  ")).resolves.toBe(true);
+
+    expect(renameConversation).toHaveBeenCalledWith("c1", "我的会话");
+    expect(store.getSnapshot().conversations[0].title).toBe("我的会话");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("manual");
+  });
+
+  it("重新生成标题期间标记会话并在完成后更新", async () => {
+    let resolve!: (value: AgentConversationSummary | null) => void;
+    const regenerateTitle = vi.fn(
+      () =>
+        new Promise<AgentConversationSummary | null>((next) => {
+          resolve = next;
+        }),
+    );
+    const store = createAgentStore(gateway({ regenerateTitle }));
+    await store.bootstrap();
+
+    const pending = store.regenerateTitle("c1");
+    expect(store.getSnapshot().regeneratingId).toBe("c1");
+
+    resolve({ ...conversation, title: "生成的标题", titleSource: "generated" });
+    await expect(pending).resolves.toBe(true);
+
+    expect(store.getSnapshot().regeneratingId).toBeNull();
+    expect(store.getSnapshot().conversations[0].title).toBe("生成的标题");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("generated");
+  });
+
+  it("重新生成失败时保留原标题并结束加载态", async () => {
+    const store = createAgentStore(gateway({ regenerateTitle: async () => null }));
+    await store.bootstrap();
+
+    await expect(store.regenerateTitle("c1")).resolves.toBe(false);
+
+    expect(store.getSnapshot().regeneratingId).toBeNull();
+    expect(store.getSnapshot().conversations[0].title).toBe("新对话");
+  });
+
+  it("列表刷新不会把已生成的标题覆盖回旧标题", async () => {
+    const listConversations = vi.fn(async () => [conversation]);
+    const store = createAgentStore(gateway({ listConversations }));
+    await store.bootstrap();
+
+    store.applyBatch(
+      batch({
+        events: [
+          {
+            type: "title_updated",
+            conversationId: "c1",
+            title: "生成的标题",
+            titleSource: "generated",
+          },
+        ],
+      }),
+    );
+    await store.send("再问一句");
+    await vi.waitFor(() => expect(listConversations).toHaveBeenCalledTimes(2));
+
+    expect(store.getSnapshot().conversations[0].title).toBe("生成的标题");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("generated");
+  });
+
+  it("列表刷新时同等级标题以服务端为准", async () => {
+    const local: AgentConversationSummary = {
+      ...conversation,
+      title: "本地旧标题",
+      titleSource: "generated",
+    };
+    const remote: AgentConversationSummary = {
+      ...conversation,
+      title: "服务端新标题",
+      titleSource: "generated",
+    };
+    let calls = 0;
+    const listConversations = vi.fn(async () => (calls++ === 0 ? [local] : [remote]));
+    const store = createAgentStore(gateway({ listConversations }));
+    await store.bootstrap();
+
+    await store.send("再问一句");
+    await vi.waitFor(() => expect(listConversations).toHaveBeenCalledTimes(2));
+
+    expect(store.getSnapshot().conversations[0].title).toBe("服务端新标题");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("generated");
+  });
+
+  it("重命名失败时保留原标题并写入错误", async () => {
+    const renameConversation = vi.fn(async () => {
+      throw new Error("标题不能为空");
+    });
+    const store = createAgentStore(gateway({ renameConversation }));
+    await store.bootstrap();
+
+    await expect(store.renameConversation("c1", "我的会话")).resolves.toBe(false);
+
+    expect(store.getSnapshot().conversations[0].title).toBe("新对话");
+    expect(store.getSnapshot().conversations[0].titleSource).toBe("first_message");
+    expect(store.getSnapshot().error).toBe("标题不能为空");
+  });
+
+  it("重新生成抛错时保留原标题、结束加载态并写入错误", async () => {
+    const regenerateTitle = vi.fn(async () => {
+      throw new Error("网关未就绪");
+    });
+    const store = createAgentStore(gateway({ regenerateTitle }));
+    await store.bootstrap();
+
+    await expect(store.regenerateTitle("c1")).resolves.toBe(false);
+
+    expect(store.getSnapshot().regeneratingId).toBeNull();
+    expect(store.getSnapshot().conversations[0].title).toBe("新对话");
+    expect(store.getSnapshot().error).toBe("网关未就绪");
   });
 });

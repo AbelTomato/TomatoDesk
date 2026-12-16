@@ -13,8 +13,8 @@ use crate::{
 use super::{
     dto::{
         AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
-        GatewayReloadOutcome, RouterProviderKeyInput, SaveRouterConfigInput, SendAgentMessageInput,
-        parse_input,
+        GatewayReloadOutcome, RenameAgentConversationInput, RouterProviderKeyInput,
+        SaveRouterConfigInput, SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -74,6 +74,29 @@ pub(super) async fn delete_agent_conversation_in(
     let conversation_id = input.validate()?;
     runtime
         .delete_conversation(&conversation_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// 手动重命名会话：写入 `manual` 来源，自动标题总结不会覆盖它。
+pub(super) fn rename_agent_conversation_in(
+    runtime: &AgentRuntime,
+    input: RenameAgentConversationInput,
+) -> CommandResult<ConversationSummary> {
+    let (conversation_id, title) = input.validate()?;
+    runtime
+        .rename_conversation(&conversation_id, &title)
+        .map_err(Into::into)
+}
+
+/// 手动重新生成标题：允许覆盖手动标题；失败或正在生成时返回 `null`。
+pub(super) async fn regenerate_agent_conversation_title_in(
+    runtime: &AgentRuntime,
+    input: AgentConversationInput,
+) -> CommandResult<Option<ConversationSummary>> {
+    let conversation_id = input.validate()?;
+    runtime
+        .regenerate_title(&conversation_id)
         .await
         .map_err(Into::into)
 }
@@ -138,6 +161,23 @@ pub async fn delete_agent_conversation(
 ) -> CommandResult<()> {
     let runtime = Arc::clone(runtime.inner());
     delete_agent_conversation_in(&runtime, parse_input(input)?).await
+}
+
+#[tauri::command]
+pub fn rename_agent_conversation(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<ConversationSummary> {
+    rename_agent_conversation_in(&runtime, parse_input(input)?)
+}
+
+#[tauri::command]
+pub async fn regenerate_agent_conversation_title(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<Option<ConversationSummary>> {
+    let runtime = Arc::clone(runtime.inner());
+    regenerate_agent_conversation_title_in(&runtime, parse_input(input)?).await
 }
 
 #[tauri::command]

@@ -125,6 +125,8 @@ pub fn run() {
             commands::send_agent_message,
             commands::cancel_agent_turn,
             commands::delete_agent_conversation,
+            commands::rename_agent_conversation,
+            commands::regenerate_agent_conversation_title,
             commands::probe_agent_providers,
             commands::list_agent_providers,
             commands::get_agent_router_status,

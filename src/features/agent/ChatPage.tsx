@@ -16,8 +16,8 @@
  * 侧栏始终挂载：宽度过渡期间内层固定 `w-56`，只裁切不挤压，列表行文字不会逐帧重排。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { PanelLeftClose, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pencil, PanelLeftClose, RefreshCw, Trash2 } from "lucide-react";
 
 import { useConfirm } from "../../app/confirm";
 import { useToolbarSlot } from "../../app/useToolbar";
@@ -105,6 +105,55 @@ const TONES: Record<"outline" | "success" | "warning" | "destructive", StatusTon
   destructive: "danger",
 };
 
+/** 侧栏行内重命名：Enter 或失焦保存，Esc 取消；空标题按取消处理。 */
+function RenameInput({
+  initial,
+  onCommit,
+  onCancel,
+}: {
+  initial: string;
+  onCommit: (title: string) => void;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const cancelled = useRef(false);
+
+  function commit() {
+    if (cancelled.current) return;
+    const next = draft.trim();
+    if (!next || next === initial) {
+      onCancel();
+      return;
+    }
+    onCommit(next);
+  }
+
+  return (
+    <div className="flex h-9 items-center rounded-md bg-accent/60 px-2">
+      <input
+        autoFocus
+        aria-label="会话标题"
+        value={draft}
+        maxLength={80}
+        onChange={(event) => setDraft(event.target.value)}
+        onFocus={(event) => event.currentTarget.select()}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            cancelled.current = true;
+            onCancel();
+          }
+        }}
+        className="h-7 w-full min-w-0 rounded border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+      />
+    </div>
+  );
+}
+
 function ChatPage() {
   useAgentStream();
   const state = useAgentState();
@@ -123,7 +172,17 @@ function ChatPage() {
   );
   /** 窄屏抽屉。抽屉是浮层，不是「侧栏开着」，所以不写存档。 */
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /** 正在行内重命名的会话 id。 */
+  const [editingId, setEditingId] = useState<string | null>(null);
+  /** 手动重新生成标题失败的轻提示；几秒后自动消失。 */
+  const [titleNotice, setTitleNotice] = useState<string | null>(null);
   const sidebarOpen = wide ? docked : drawerOpen;
+
+  useEffect(() => {
+    if (!titleNotice) return;
+    const timer = window.setTimeout(() => setTitleNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [titleNotice]);
 
   useEffect(() => {
     if (!wide) return;
@@ -262,6 +321,18 @@ function ChatPage() {
     [confirm],
   );
 
+  /** 行内重命名提交：先收起输入框，失败由 store 写入错误提示并保留原标题。 */
+  const renameConversation = useCallback(async (id: string, title: string) => {
+    setEditingId(null);
+    await agentStore.renameConversation(id, title);
+  }, []);
+
+  /** 手动重新生成标题：失败保留原标题并给一句轻提示。 */
+  const regenerateTitle = useCallback(async (id: string) => {
+    const ok = await agentStore.regenerateTitle(id);
+    if (!ok) setTitleNotice("暂时无法生成，已保留原标题");
+  }, []);
+
   /**
    * 顶栏只放网关状态与两个选择器。侧栏入口不在这里：收起态的入口是内容区左上角的
    * 浮动栏，跟侧栏头部的折叠按钮挨在一起，同一个动作不用隔着整个窗口找两次。
@@ -356,30 +427,73 @@ function ChatPage() {
           </IconButton>
         </div>
       </div>
+      {titleNotice ? (
+        <p role="status" className="px-3 pb-1 text-xs text-muted-foreground">
+          {titleNotice}
+        </p>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {state.conversations.map((conversation) => (
           <div key={conversation.id} className="group/item relative">
-            <Row
-              active={conversation.id === state.activeId}
-              onClick={() => selectConversation(conversation.id)}
-              trailing={
-                // 悬停时让位给删除按钮：时间挪走比压在按钮下面干净。
-                <span className="font-mono text-xs text-muted-foreground transition-opacity group-hover/item:opacity-0">
-                  {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
-                </span>
-              }
-            >
-              {conversation.title}
-            </Row>
-            <button
-              type="button"
-              aria-label={`删除会话：${conversation.title}`}
-              title="删除会话"
-              className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none"
-              onClick={() => void removeConversation(conversation.id, conversation.title)}
-            >
-              <Trash2 size={14} strokeWidth={1.75} aria-hidden />
-            </button>
+            {editingId === conversation.id ? (
+              <RenameInput
+                initial={conversation.title}
+                onCommit={(title) => void renameConversation(conversation.id, title)}
+                onCancel={() => setEditingId(null)}
+              />
+            ) : (
+              <>
+                <Row
+                  active={conversation.id === state.activeId}
+                  onClick={() => selectConversation(conversation.id)}
+                  trailing={
+                    // 悬停时让位给操作按钮：时间挪走比压在按钮下面干净。
+                    <span className="font-mono text-xs text-muted-foreground transition-opacity group-hover/item:opacity-0">
+                      {formatRelative(conversation.lastMessageAt ?? conversation.createdAt)}
+                    </span>
+                  }
+                >
+                  {conversation.title}
+                </Row>
+                <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover/item:opacity-100 focus-within:opacity-100">
+                  <button
+                    type="button"
+                    aria-label={`重新生成标题：${conversation.title}`}
+                    title="重新生成标题"
+                    disabled={state.regeneratingId !== null}
+                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+                    onClick={() => void regenerateTitle(conversation.id)}
+                  >
+                    <RefreshCw
+                      size={14}
+                      strokeWidth={1.75}
+                      aria-hidden
+                      className={
+                        state.regeneratingId === conversation.id ? "animate-spin" : undefined
+                      }
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`重命名会话：${conversation.title}`}
+                    title="重命名"
+                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none"
+                    onClick={() => setEditingId(conversation.id)}
+                  >
+                    <Pencil size={14} strokeWidth={1.75} aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除会话：${conversation.title}`}
+                    title="删除会话"
+                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none"
+                    onClick={() => void removeConversation(conversation.id, conversation.title)}
+                  >
+                    <Trash2 size={14} strokeWidth={1.75} aria-hidden />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         ))}
         {state.conversations.length === 0 && !state.loading ? (

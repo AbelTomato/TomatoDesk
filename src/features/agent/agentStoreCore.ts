@@ -18,6 +18,7 @@ import type {
   AgentProvider,
   AgentStreamBatch,
   AgentStreamPart,
+  AgentTitleSource,
 } from "../../lib/api";
 
 /** 长会话只渲染最近 80 条，向上滚动再按需扩大窗口。 */
@@ -36,6 +37,8 @@ export interface AgentGateway {
   send(conversationId: string, text: string): Promise<AgentMessage>;
   cancel(conversationId: string): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
+  renameConversation(conversationId: string, title: string): Promise<AgentConversationSummary>;
+  regenerateTitle(conversationId: string): Promise<AgentConversationSummary | null>;
   probe(): Promise<AgentProvider[]>;
 }
 
@@ -63,6 +66,8 @@ export interface AgentState {
   error: string | null;
   /** 正在生成的消息 id；没有生成时为 null。 */
   streamingId: string | null;
+  /** 正在重新生成标题的会话 id；没有时为 null。 */
+  regeneratingId: string | null;
 }
 
 export interface AgentStore {
@@ -79,6 +84,10 @@ export interface AgentStore {
   cancel(): Promise<void>;
   /** 删会话：消息与沙箱目录一起收掉，不可撤销。 */
   deleteConversation(id: string): Promise<void>;
+  /** 手动重命名；成功返回 true。 */
+  renameConversation(id: string, title: string): Promise<boolean>;
+  /** 手动重新生成标题；成功返回 true，失败保留原标题。 */
+  regenerateTitle(id: string): Promise<boolean>;
   retry(messageId: string): Promise<void>;
   applyBatch(batch: AgentStreamBatch): void;
 }
@@ -91,6 +100,7 @@ const initialState: AgentState = {
   loading: true,
   error: null,
   streamingId: null,
+  regeneratingId: null,
 };
 
 /** harness 可用：至少有一个描述符探测通过。 */
@@ -168,6 +178,67 @@ function statusFromStopReason(stopReason: string): AgentMessageStatus {
   return stopReason === "cancelled" ? "interrupted" : "complete";
 }
 
+const TITLE_SOURCE_RANK: Record<AgentTitleSource, number> = {
+  first_message: 0,
+  generated: 1,
+  manual: 2,
+};
+
+/**
+ * 刷新列表时保留本地更新的标题：慢响应可能把刚生成的标题覆盖回截断标题。
+ * 同等级以服务端为准（重命名后的权威值）。
+ */
+function mergeConversationList(
+  local: AgentConversationSummary[],
+  remote: AgentConversationSummary[],
+): AgentConversationSummary[] {
+  const byId = new Map(local.map((item) => [item.id, item]));
+  return remote.map((item) => {
+    const existing = byId.get(item.id);
+    if (!existing) return item;
+    if (TITLE_SOURCE_RANK[existing.titleSource] > TITLE_SOURCE_RANK[item.titleSource]) {
+      return { ...item, title: existing.title, titleSource: existing.titleSource };
+    }
+    return item;
+  });
+}
+
+function replaceConversation(
+  conversations: AgentConversationSummary[],
+  updated: AgentConversationSummary,
+): AgentConversationSummary[] {
+  let found = false;
+  const next = conversations.map((item) => {
+    if (item.id !== updated.id) return item;
+    found = true;
+    return updated;
+  });
+  return found ? next : [updated, ...conversations];
+}
+
+/** 从批次里挑出 `title_updated` 更新列表；后台会话的标题也要生效。 */
+function applyTitleUpdates(
+  conversations: AgentConversationSummary[],
+  events: AgentStreamBatch["events"],
+): { conversations: AgentConversationSummary[]; changed: boolean } {
+  let next = conversations;
+  let changed = false;
+  for (const event of events) {
+    if (event.type !== "title_updated") continue;
+    const index = next.findIndex((item) => item.id === event.conversationId);
+    if (index === -1) continue;
+    const current = next[index];
+    // 本地刚手动重命名过：后到的自动生成事件不能把它盖回去。
+    if (current.titleSource === "manual" && event.titleSource !== "manual") continue;
+    if (current.title === event.title && current.titleSource === event.titleSource) continue;
+    next = next.map((item, position) =>
+      position === index ? { ...item, title: event.title, titleSource: event.titleSource } : item,
+    );
+    changed = true;
+  }
+  return { conversations: next, changed };
+}
+
 export function createAgentStore(gateway: AgentGateway): AgentStore {
   let state: AgentState = initialState;
   let limit = MESSAGE_WINDOW;
@@ -187,8 +258,9 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
   async function refreshConversations(): Promise<AgentConversationSummary[]> {
     try {
       const conversations = await gateway.listConversations();
-      setState({ conversations });
-      return conversations;
+      const merged = mergeConversationList(state.conversations, conversations);
+      setState({ conversations: merged });
+      return merged;
     } catch {
       // 列表刷新失败不影响当前对话，保留旧列表。
       return state.conversations;
@@ -338,6 +410,41 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       }
     },
 
+    async renameConversation(id, title) {
+      const trimmed = title.trim();
+      if (!trimmed) return false;
+      try {
+        const updated = await gateway.renameConversation(id, trimmed);
+        setState({
+          conversations: replaceConversation(state.conversations, updated),
+          error: null,
+        });
+        return true;
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "重命名失败" });
+        return false;
+      }
+    },
+
+    async regenerateTitle(id) {
+      if (state.regeneratingId !== null) return false;
+      setState({ regeneratingId: id });
+      try {
+        const updated = await gateway.regenerateTitle(id);
+        if (!updated) return false;
+        setState({
+          conversations: replaceConversation(state.conversations, updated),
+          error: null,
+        });
+        return true;
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "生成标题失败" });
+        return false;
+      } finally {
+        setState({ regeneratingId: null });
+      }
+    },
+
     async retry(messageId) {
       const index = state.messages.findIndex((message) => message.id === messageId);
       if (index <= 0) return;
@@ -354,8 +461,15 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
      * 分开写会多渲染一次，也会让状态短暂不一致。
      */
     applyBatch(batch) {
-      // 只处理当前会话：后台会话的事件不该影响正在看的这一屏。
-      if (batch.conversationId !== state.activeId) return;
+      // 标题更新对后台会话也要生效：先处理 `title_updated`，再按当前会话过滤其余事件。
+      const { conversations, changed: conversationsChanged } = applyTitleUpdates(
+        state.conversations,
+        batch.events,
+      );
+      if (batch.conversationId !== state.activeId) {
+        if (conversationsChanged) setState({ conversations });
+        return;
+      }
 
       let messages = state.messages;
       let streamingId = state.streamingId;
@@ -415,16 +529,30 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
           case "session_ready":
           case "session_closed":
           case "plan_update":
-            // M1 不渲染清单；会话关闭由消息终态体现。
+          case "title_updated":
+            // 标题已在批次入口处理；清单 M1 不渲染，会话关闭由消息终态体现。
             break;
         }
       }
 
       // 空批次（例如只带 session_ready）不该换快照：换了就是一次全页重渲染。
-      if (changed.size === 0 && streamingId === state.streamingId && error === state.error) {
+      if (
+        !conversationsChanged &&
+        changed.size === 0 &&
+        streamingId === state.streamingId &&
+        error === state.error
+      ) {
         return;
       }
-      setState({ messages, streamingId, error }, [...changed]);
+      setState(
+        {
+          ...(conversationsChanged ? { conversations } : {}),
+          messages,
+          streamingId,
+          error,
+        },
+        [...changed],
+      );
     },
   };
 
