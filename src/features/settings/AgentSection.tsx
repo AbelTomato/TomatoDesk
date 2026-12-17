@@ -307,10 +307,28 @@ function AgentSection() {
           <h3 className="text-sm font-bold tracking-tight">Router</h3>
         </div>
         <div className="flex shrink-0 gap-2">
-          <Button size="sm" variant="outline" onClick={() => void toggleGateway()} disabled={busy}>
-            {gateway?.source === "managed" ? "重启" : "启动"}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => void stopGateway()} disabled={busy}>
+          {/* 附着到外部实例时 Desk 不能启停它：不显示「启动」，否则点了不会有任何变化。 */}
+          {gateway?.source !== "attached" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void toggleGateway()}
+              disabled={busy}
+            >
+              {gateway?.source === "managed" ? "重启" : "启动"}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void stopGateway()}
+            disabled={busy || gateway?.source !== "managed"}
+            title={
+              gateway?.source === "attached"
+                ? "外部实例不是 Desk 拉起的，请在外部自行停止"
+                : undefined
+            }
+          >
             停止网关
           </Button>
         </div>

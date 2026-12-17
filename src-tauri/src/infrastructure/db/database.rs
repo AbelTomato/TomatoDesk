@@ -10,9 +10,10 @@ use rusqlite::{Connection, OpenFlags, Transaction};
 
 use super::{
     AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
-    CaptureRepository, DbError, DbResult, GithubReleaseRepository, GithubRepoRepository,
-    GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository, InboxRuleRepository,
-    InboxSourceRepository, SettingRepository, SyncRunRepository, TagRepository, TaskRepository,
+    CaptureRepository, DbError, DbResult, DigestRepository, GithubReleaseRepository,
+    GithubRepoRepository, GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository,
+    InboxRuleRepository, InboxSourceRepository, SettingRepository, SyncRunRepository,
+    TagRepository, TaskRepository,
 };
 
 struct Migration {
@@ -118,6 +119,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 16,
         name: "agent_title_source",
         sql: include_str!("../../../migrations/0016_agent_title_source.sql"),
+        message: None,
+    },
+    Migration {
+        version: 17,
+        name: "digest",
+        sql: include_str!("../../../migrations/0017_digest.sql"),
         message: None,
     },
 ];
@@ -385,6 +392,10 @@ impl Database {
 
     pub fn settings(&self) -> SettingRepository {
         SettingRepository::new(self.clone())
+    }
+
+    pub fn digests(&self) -> DigestRepository {
+        DigestRepository::new(self.clone())
     }
 
     pub(super) fn connection(&self) -> DbResult<MutexGuard<'_, Connection>> {

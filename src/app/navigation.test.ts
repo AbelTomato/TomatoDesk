@@ -12,6 +12,7 @@ import {
 } from "./navigation";
 
 const captures: Route = { kind: "view", view: "captures" };
+const inbox: Route = { kind: "view", view: "inbox" };
 const tasks: Route = { kind: "view", view: "tasks" };
 const search: Route = { kind: "view", view: "search" };
 const captureA: Route = { kind: "capture", captureId: "a" };
@@ -125,14 +126,14 @@ describe("viewOf / routeLabel", () => {
 });
 
 describe("parseInitialNavigation", () => {
-  it("缺省落到随记页的单条历史", () => {
+  it("缺省落到收件箱页的单条历史", () => {
     const { state, initialTagIds } = parseInitialNavigation("");
-    expect(state).toEqual({ entries: [captures], index: 0 });
+    expect(state).toEqual({ entries: [inbox], index: 0 });
     expect(initialTagIds).toEqual([]);
   });
 
-  it("未知视图按随记页处理", () => {
-    expect(parseInitialNavigation("?view=tags").state.entries).toEqual([captures]);
+  it("未知视图按收件箱页处理", () => {
+    expect(parseInitialNavigation("?view=tags").state.entries).toEqual([inbox]);
   });
 
   it("仓库深链接按层级展开成多条历史", () => {
@@ -157,6 +158,12 @@ describe("parseInitialNavigation", () => {
   it("标签筛选只作为随记子栏初值", () => {
     expect(parseInitialNavigation("?view=captures&tag=tag-1").initialTagIds).toEqual(["tag-1"]);
     expect(parseInitialNavigation("?view=tasks&tag=tag-1").initialTagIds).toEqual([]);
+  });
+
+  it("朝闻夕拾可以作为初始视图", () => {
+    const { state } = parseInitialNavigation("?view=digest");
+    expect(state.entries).toEqual([{ kind: "view", view: "digest" }]);
+    expect(routeLabel({ kind: "view", view: "digest" })).toBe("朝闻夕拾");
   });
 });
 

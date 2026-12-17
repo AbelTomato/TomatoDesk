@@ -135,7 +135,15 @@ pub fn run() {
             commands::get_agent_router_config,
             commands::save_agent_router_config,
             commands::reload_agent_gateway,
-            commands::save_agent_router_key
+            commands::save_agent_router_key,
+            commands::get_digest_settings,
+            commands::save_digest_settings,
+            commands::list_digests,
+            commands::get_digest_detail,
+            commands::generate_digest_now,
+            commands::list_digest_sources,
+            commands::save_digest_source,
+            commands::delete_digest_source
         ])
         .setup(|app| {
             let database_path = app.path().app_data_dir()?.join("tomatodesk.sqlite3");
@@ -213,13 +221,21 @@ pub fn run() {
                     report.status.detail.unwrap_or_default()
                 );
             });
-            app.manage(gateway);
+            app.manage(Arc::clone(&gateway));
 
             application::github::start_scheduler(database.clone(), app.handle().clone());
             application::inbox::github::start_poller(database.clone(), app.handle().clone());
             application::inbox::email::start_poller(database.clone(), app.handle().clone());
-            application::inbox::read_back::start_worker(database, app.handle().clone());
+            application::inbox::read_back::start_worker(database.clone(), app.handle().clone());
             application::updater::start_checker(app.handle().clone());
+
+            // 朝闻夕拾：启动时补齐内置源、收尾中断任务，并立即检查一次是否补跑。
+            let digest = Arc::new(
+                application::digest::DigestService::new(database)
+                    .with_gateway(Arc::clone(&gateway)),
+            );
+            application::digest::start_scheduler(Arc::clone(&digest), app.handle().clone());
+            app.manage(digest);
             platform::setup(app)
         })
         .run(tauri::generate_context!())

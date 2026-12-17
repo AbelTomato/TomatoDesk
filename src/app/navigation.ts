@@ -8,8 +8,9 @@
  * 这里只有纯数据与纯函数，React 相关的包装在 `useNavigation` / `NavigationProvider`。
  */
 
-/** 侧边栏的七个一等视图；详情类路由都挂在它们下面。 */
-export type View = "inbox" | "tasks" | "captures" | "repos" | "search" | "agent" | "settings";
+/** 侧边栏的一等视图；详情类路由都挂在它们下面。 */
+export type View =
+  "inbox" | "tasks" | "captures" | "repos" | "search" | "agent" | "digest" | "settings";
 
 export const VIEW_IDS: View[] = [
   "inbox",
@@ -18,6 +19,7 @@ export const VIEW_IDS: View[] = [
   "repos",
   "search",
   "agent",
+  "digest",
   "settings",
 ];
 
@@ -28,6 +30,7 @@ export const viewLabels: Record<View, string> = {
   repos: "仓库",
   search: "搜索",
   agent: "对话",
+  digest: "朝闻夕拾",
   settings: "设置",
 };
 
@@ -170,7 +173,8 @@ export interface InitialNavigation {
 export function parseInitialNavigation(search: string): InitialNavigation {
   const params = new URLSearchParams(search);
   const requested = params.get("view");
-  const view: View = isViewId(requested) ? requested : "captures";
+  // 启动应用默认落在收件箱；`?view=` 只用于逐页走查与分享定位。
+  const view: View = isViewId(requested) ? requested : "inbox";
   const entries: Route[] = [{ kind: "view", view }];
   let initialTagIds: string[] = [];
 

@@ -1,0 +1,288 @@
+use serde_json::json;
+
+use crate::domain::{DigestDomain, DigestLayer, DigestSource};
+
+#[allow(clippy::too_many_arguments)]
+fn source(
+    id: &str,
+    name: &str,
+    domain: DigestDomain,
+    layer: DigestLayer,
+    adapter: &str,
+    url: &str,
+    enabled: bool,
+    max_items: i64,
+    weight: i64,
+    options: serde_json::Value,
+) -> DigestSource {
+    DigestSource {
+        id: id.into(),
+        name: name.into(),
+        domain,
+        layer,
+        adapter: adapter.into(),
+        url: url.into(),
+        enabled,
+        max_items,
+        weight,
+        options,
+        builtin: true,
+    }
+}
+
+/// 内置信源预设：12 个默认启用，7 个可选默认关闭。
+///
+/// 启动时由 `ensure_builtin_sources` 补齐：新库插入，旧库只更新元信息并保留用户改过的开关。
+pub fn builtin_sources() -> Vec<DigestSource> {
+    use DigestDomain::{Politics, Tech};
+    use DigestLayer::{Core, Opinion, Primary, Supplement};
+
+    vec![
+        source(
+            "gov_cn",
+            "中国政府网",
+            Politics,
+            Core,
+            "rss",
+            "https://www.gov.cn/pushinfo/v150203/rss.xml",
+            true,
+            15,
+            3,
+            json!({}),
+        ),
+        source(
+            "cctv_news",
+            "央视新闻",
+            Politics,
+            Core,
+            "json",
+            "https://news.cctv.com/2019/07/gaiban/cmsdatainterface/page/news_1.jsonp?cb=news",
+            true,
+            15,
+            3,
+            json!({ "format": "cctv" }),
+        ),
+        source(
+            "bbc_world",
+            "BBC World",
+            Politics,
+            Core,
+            "rss",
+            "https://feeds.bbci.co.uk/news/world/rss.xml",
+            true,
+            15,
+            3,
+            json!({}),
+        ),
+        source(
+            "baidu_hot",
+            "百度热搜",
+            Politics,
+            Opinion,
+            "json",
+            "https://top.baidu.com/api/board?platform=wise&tab=realtime",
+            true,
+            15,
+            2,
+            json!({ "format": "baidu_hot" }),
+        ),
+        source(
+            "zhihu_hot",
+            "知乎热榜",
+            Politics,
+            Opinion,
+            "json",
+            "https://api.zhihu.com/topstory/hot-lists/total?limit=50",
+            true,
+            15,
+            2,
+            json!({ "format": "zhihu_hot" }),
+        ),
+        source(
+            "github_trending",
+            "GitHub Trending",
+            Tech,
+            Primary,
+            "github_trending",
+            "https://github.com/trending",
+            true,
+            15,
+            2,
+            json!({}),
+        ),
+        source(
+            "github_releases",
+            "已关注仓库 Releases",
+            Tech,
+            Primary,
+            "github_releases",
+            "https://api.github.com",
+            true,
+            15,
+            2,
+            json!({}),
+        ),
+        source(
+            "hacker_news",
+            "Hacker News",
+            Tech,
+            Primary,
+            "json",
+            "https://hn.algolia.com/api/v1/search?tags=front_page",
+            true,
+            15,
+            2,
+            json!({ "format": "hacker_news" }),
+        ),
+        source(
+            "anthropic_blog",
+            "Anthropic 工程/研究博客",
+            Tech,
+            Primary,
+            "html_list",
+            "https://www.anthropic.com/engineering",
+            true,
+            15,
+            2,
+            json!({
+                "itemSelector": "article[data-listing-row]",
+                "linkSelector": "a[href]",
+                "timeSelector": "time"
+            }),
+        ),
+        source(
+            "claude_blog",
+            "Claude Code 官方博客",
+            Tech,
+            Primary,
+            "rss",
+            "https://claude.com/blog/rss.xml",
+            true,
+            15,
+            2,
+            json!({ "filter": "Claude Code" }),
+        ),
+        source(
+            "claude_code_changelog",
+            "Claude Code CHANGELOG",
+            Tech,
+            Primary,
+            "changelog",
+            "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md",
+            true,
+            5,
+            2,
+            json!({}),
+        ),
+        source(
+            "juejin",
+            "掘金",
+            Tech,
+            Supplement,
+            "rss",
+            "https://juejin.cn/rss",
+            true,
+            15,
+            1,
+            json!({}),
+        ),
+        // 以下为默认关闭的可选预设，在设置里勾选后启用。
+        source(
+            "github_blog",
+            "GitHub Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://github.blog/feed/",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "cloudflare_blog",
+            "Cloudflare Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://blog.cloudflare.com/rss/",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "netflix_tech_blog",
+            "Netflix Tech Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://netflixtechblog.com/feed",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "rust_blog",
+            "Rust Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://blog.rust-lang.org/feed.xml",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "go_blog",
+            "Go Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://go.dev/blog/feed.atom",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "aws_architecture_blog",
+            "AWS Architecture Blog",
+            Tech,
+            Primary,
+            "rss",
+            "https://aws.amazon.com/blogs/architecture/feed/",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+        source(
+            "sspai",
+            "少数派",
+            Tech,
+            Supplement,
+            "rss",
+            "https://sspai.com/feed",
+            false,
+            10,
+            1,
+            json!({}),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn twelve_sources_enabled_by_default() {
+        let sources = builtin_sources();
+        assert_eq!(sources.iter().filter(|source| source.enabled).count(), 12);
+        assert_eq!(sources.len(), 19);
+        assert!(sources.iter().all(|source| source.builtin));
+    }
+}

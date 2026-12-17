@@ -1,5 +1,6 @@
 mod capture;
 mod cursor;
+mod digest;
 mod github;
 mod inbox;
 mod sync_run;
@@ -13,6 +14,10 @@ pub use capture::{
     CaptureSort, CaptureSummary, EnrichState, LabelSource, NewCapture, SUMMARY_MAX_CHARS, excerpt,
 };
 pub use cursor::KeysetCursor;
+pub use digest::{
+    Digest, DigestDomain, DigestItem, DigestItemInput, DigestLayer, DigestSettings, DigestSource,
+    DigestSourceRun, DigestStatus, DigestSummary, SourceRunStatus,
+};
 pub use github::{
     GithubRelease, GithubRepo, GithubThread, GithubThreadComment, README_SUMMARY_MAX_CHARS,
     README_TEXT_MAX_CHARS, RepoDetail, RepoSummary, RepoThreadCounts, SyncWrites, ThreadDetail,

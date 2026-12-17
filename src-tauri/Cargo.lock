@@ -5435,6 +5435,7 @@ dependencies = [
  "keyring",
  "mail-parser",
  "native-tls",
+ "quick-xml 0.42.0",
  "reqwest 0.12.28",
  "rusqlite",
  "scraper",

@@ -5,11 +5,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Badge, Button, Row } from "../components/ui";
 import ChatPage from "../features/agent/ChatPage";
 import CapturesPage from "../features/captures/CapturesPage";
+import DigestPage from "../features/digest/DigestPage";
 import InboxPage from "../features/inbox/InboxPage";
 import RepoDetail from "../features/repos/RepoDetail";
 import ReposPage from "../features/repos/ReposPage";
 import SearchPage from "../features/search/SearchPage";
 import SettingsPage from "../features/settings/SettingsPage";
+import type { SettingsCategory } from "../features/settings/categories";
 import TasksPage from "../features/tasks/TasksPage";
 import UpdateToast from "../features/update/UpdateToast";
 import {
@@ -49,13 +51,14 @@ const navItems: Array<{ id: View; label: string }> = [
   { id: "repos", label: "仓库" },
   { id: "search", label: "搜索" },
   { id: "agent", label: "对话" },
+  { id: "digest", label: "朝闻夕拾" },
   { id: "settings", label: "设置" },
 ];
 
 /**
  * 外壳只做一件事：把 URL 展开成初始历史，交给导航栈托管。
  * `?view=captures&repo=<id>&thread=<id>&tag=<id>` 只用于逐页走查与分享定位，
- * 缺省是随记页；`tag` 是随记子栏的初始筛选。旧链接 `?view=tags` 不再命中导航项。
+ * 缺省是收件箱；`tag` 是随记子栏的初始筛选。旧链接 `?view=tags` 不再命中导航项。
  */
 function AppShell() {
   const [initial] = useState(() => parseInitialNavigation(window.location.search));
@@ -81,6 +84,7 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>(emptyInboxCounts);
   const [notice, setNotice] = useState<MigrationNotice | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("account");
 
   // 三个角标互不影响：任意一个失败时保留上一次的数字。
   const refreshCounts = useCallback(async () => {
@@ -137,7 +141,15 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
 
   /** 侧边栏：改写栈顶，不加深栈；连续点五次仍然只需要后退一次。 */
   function navigate(next: View) {
+    // 从侧栏进设置时总是回到第一个分类，不沿用上次停留的分类。
+    if (next === "settings") setSettingsCategory("account");
     replace({ kind: "view", view: next });
+  }
+
+  /** 从别的页面跳到设置时指定初始分类（例如朝闻夕拾页的「设置」）。 */
+  function openSettings(category: SettingsCategory = "account") {
+    setSettingsCategory(category);
+    replace({ kind: "view", view: "settings" });
   }
 
   /** 收件箱里的通知命中本地线程时，直接落到仓库详情的线程页。 */
@@ -238,12 +250,17 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
               repoId ? (
                 <RepoDetail repoId={repoId} openThreadId={threadId} onOpenThread={openRepoThread} />
               ) : (
-                <ReposPage onOpenRepo={openRepo} onOpenSettings={() => navigate("settings")} />
+                <ReposPage onOpenRepo={openRepo} onOpenSettings={() => openSettings("account")} />
               )
             ) : null}
             {view === "search" ? <SearchPage /> : null}
             {view === "agent" ? <ChatPage /> : null}
-            {view === "settings" ? <SettingsPage /> : null}
+            {view === "digest" ? (
+              <DigestPage onOpenSettings={() => openSettings("digest")} />
+            ) : null}
+            {view === "settings" ? (
+              <SettingsPage category={settingsCategory} onCategoryChange={setSettingsCategory} />
+            ) : null}
           </div>
         </ToolbarProvider>
       </section>

@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod browser_fetch;
 pub mod db;
+pub mod digest;
 pub mod email;
 pub mod github;
 pub mod link_label;

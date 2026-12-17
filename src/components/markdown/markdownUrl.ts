@@ -14,6 +14,13 @@ function parseUrl(raw: string | null | undefined, baseUrl: string): URL | null {
   // 协议相对地址（//evil.example）没有明确来源，一律拒绝。
   if (value.startsWith("//")) return null;
   try {
+    // 绝对地址不依赖 baseUrl；空 base（例如朝闻夕拾简报）也必须能解析。
+    return new URL(value);
+  } catch {
+    // 相对路径才需要 baseUrl；空或非法 base 时无法解析。
+  }
+  if (!baseUrl) return null;
+  try {
     return new URL(value, baseUrl);
   } catch {
     return null;

@@ -37,6 +37,13 @@ describe("resolveLinkUrl", () => {
   it("returns null when the base url is unusable", () => {
     expect(resolveLinkUrl("/relative", "not-a-url")).toBeNull();
   });
+
+  it("keeps absolute links even when the base url is empty", () => {
+    // 朝闻夕拾简报传 baseUrl=""：绝对链接不能因此变成不可点击的纯文本。
+    expect(resolveLinkUrl("https://example.com/a?b=1", "")).toBe("https://example.com/a?b=1");
+    expect(resolveLinkUrl("mailto:someone@example.com", "")).toBe("mailto:someone@example.com");
+    expect(resolveLinkUrl("../relative", "")).toBeNull();
+  });
 });
 
 describe("resolveImageUrl", () => {
