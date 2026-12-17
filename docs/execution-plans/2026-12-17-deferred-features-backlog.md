@@ -1,0 +1,100 @@
+# 后续排期：v1.3.0 暂缓的三项功能
+
+- 状态：待排期
+- 创建日期：2026-12-17
+- 最后更新：2026-12-17
+- 负责人：待定
+
+## 背景
+
+v1.3.0 的范围收敛为「朝闻夕拾」模块。此前讨论过的另外三项功能确认延后，记录在此，等朝闻夕拾落地后再排期。
+
+## 1. Provider 与 Router Chain 独立保存
+
+### 现状
+
+- 设置页 `AgentSection` 维护一份包含 `providers + routes` 的完整草稿，底部只有一个全局「保存」。
+- 后端 `RouterConfigService::save` 一次校验并写入整份 `router.toml`；路由链引用不存在的 provider 会拒绝保存。
+- 密钥随全局保存写入 Credential Manager。
+
+### 目标
+
+- 每个 provider 卡片内可独立保存 / 放弃修改（含新增、修改、删除与密钥）。
+- Router Chain 面板独立保存。
+- `router.toml` 仍是唯一真源，不拆文件。
+
+### 设计方向
+
+- 后端提供局部保存命令：`save_router_provider`（按 `originalId` 新增/更新，含密钥迁移）、`delete_router_provider`、`save_router_routes`。
+- 保存时读取磁盘当前配置，合并局部变更 → 形状校验 → 原子落盘 → 异步重载网关。
+- 路由链编辑器只列出已保存的 provider；新建未保存的 provider 不可被引用。
+- provider 改 id 时同步迁移路由链引用；删除被引用的 provider 时先确认，再自动从链中移除。
+- 卡片内展示「未保存 / 已保存 HH:mm」，取代底部全局保存提示。
+
+### 待确认
+
+- Router Chain 整块保存还是单条路由保存（倾向整块）。
+- 每次独立保存后是否都自动重载网关（倾向沿用保存后异步重载、失败只提示）。
+
+## 2. 模型选择移入对话框 + Harness 移至设置页 + 记忆模型
+
+### 现状
+
+- 顶栏有 Agent 与模型两个选择器，只影响新建会话。
+- 会话创建时把 `provider_id + model` 写入 `agent_conversations`，旧会话不支持换模型。
+- 设置页 Agent Runtime 只有只读探测列表。
+
+### 目标
+
+- 模型选择器移入对话输入框（参考 Codex 底部输入框布局），顶栏只保留网关状态与启动按钮。
+- Agent harness 选择移到设置页，不再设置默认 Agent / 默认模型。
+- 记忆上次使用的模型：新对话沿用上次模型；进入旧对话使用该会话上次使用的模型。
+
+### 设计方向
+
+- 全局记住上次模型（settings 表）；会话行保留并更新自己的 `model`。
+- 旧对话内切换模型：更新会话 `model`，重启 ACP 会话并重放最近 6 轮；流式生成中禁用选择器。
+- 设置页提供「当前 Agent」单选并持久化；旧会话仍使用自己的 `provider_id`。
+- 记忆模型已不在 Router 模型列表时保留展示并标不可用，不静默替换。
+
+### 待确认
+
+- 旧对话内切换模型是否接受「重启会话 + 重放最近 6 轮」的代价。
+- 全新安装未选择 harness 时：自动选第一个可用项，还是要求用户先选。
+- 是否移除后端 `pick_default_provider` 的自动排序逻辑，还是只从界面移除「默认 / Auto」。
+
+## 3. 思考强度选择
+
+### 现状
+
+- Router 代码未处理 `reasoning` / `effort` 字段。
+- `/v1/models` 只返回模型 id，没有能力元数据。
+- Codex 驱动生成的 `config.toml` 未写 reasoning 相关配置。
+
+### 目标
+
+- 模型选择弹层内加入思考强度滑杆（参考 Codex：Low / Medium / High / Extra High + 重置为默认）。
+- 强度随会话与全局记忆保存，并传递给 harness 与上游。
+
+### 设计方向
+
+- 会话表增加 `reasoning_effort`（可空）；settings 记住上次强度。
+- Codex：在生成 `config.toml` 写入 `model_reasoning_effort`（需实测 `codex-acp` 字段与取值）。
+- TomatoAgent：增加读取环境变量并写入请求 `reasoning_effort` / `reasoning.effort`。
+- Router：responses / chat / messages 协议翻译时透传或映射强度字段；需要模型能力来源（Router 配置或静态表），不支持的模型隐藏或禁用滑杆。
+
+### 待确认
+
+- 档位是否就定 4 档 + 默认；是否要 Minimal / None。
+- 首版覆盖哪些 harness（Codex / TomatoAgent / OpenCode）。
+- 模型能力由 Router 配置声明还是 Desk 内置映射。
+
+## 排期建议
+
+1. Provider / Router Chain 独立保存（范围最封闭）。
+2. 模型选择移入对话框 + 思考强度（共享同一弹层与数据模型变更，建议合并做）。
+3. 视 Router 与 harness 改动成本决定是否拆分。
+
+## 进度记录
+
+- 2026-12-17：建立本排期文档，记录三项暂缓功能的设计方向与待确认点。
