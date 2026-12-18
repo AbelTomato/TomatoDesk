@@ -227,6 +227,9 @@ impl RouterConfigService {
             },
             None => None,
         };
+        if index.is_none() && config.providers.len() >= 16 {
+            return Ok(self.refuse(stale, "provider 最多 16 个"));
+        }
         if config
             .providers
             .iter()
@@ -1208,6 +1211,33 @@ type = "none"
             std::fs::read_to_string(service.path()).expect("read"),
             "这不是 TOML"
         );
+    }
+
+    /// 已有 16 个 provider 时再新增会被拒：上限与整份保存一致。
+    #[test]
+    fn adding_beyond_the_provider_limit_is_rejected() {
+        let service = service("provider-limit");
+        let mut config = valid_config(18799);
+        for index in 1..16 {
+            config.providers.push(provider_named(
+                &format!("test-limit-{index}"),
+                "http://127.0.0.1:2/v1",
+            ));
+        }
+        assert_eq!(config.providers.len(), 16);
+        seed(&service, &config);
+
+        let outcome = service
+            .save_provider(
+                &provider_named("test-limit-16", "http://127.0.0.1:2/v1"),
+                None,
+                "",
+                false,
+                None,
+            )
+            .expect("run");
+        assert!(!outcome.saved);
+        assert!(outcome.message.contains("最多 16"), "{}", outcome.message);
     }
 
     /// 打开之后文件被外部改过：局部保存照写，但要提示 stale。

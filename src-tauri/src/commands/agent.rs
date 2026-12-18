@@ -13,8 +13,9 @@ use crate::{
 use super::{
     dto::{
         AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
-        GatewayReloadOutcome, RenameAgentConversationInput, RouterProviderKeyInput,
-        SaveRouterConfigInput, SendAgentMessageInput, parse_input,
+        DeleteRouterProviderInput, GatewayReloadOutcome, RenameAgentConversationInput,
+        RouterProviderKeyInput, SaveRouterConfigInput, SaveRouterProviderInput,
+        SaveRouterRoutesInput, SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -292,6 +293,69 @@ pub async fn reload_agent_gateway(
         reloaded: outcome.reloaded,
         message: outcome.message,
     })
+}
+
+/// 局部保存一个 provider（新增或更新），密钥随这一次保存一起落盘。
+pub(super) fn save_router_provider_in(
+    service: &RouterConfigService,
+    input: SaveRouterProviderInput,
+) -> CommandResult<SaveOutcome> {
+    let input = input.validate()?;
+    service
+        .save_provider(
+            &input.provider,
+            input.original_id.as_deref(),
+            &input.key,
+            input.clear_key,
+            input.expected_hash.as_deref(),
+        )
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub fn save_router_provider(
+    service: State<'_, Arc<RouterConfigService>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<SaveOutcome> {
+    save_router_provider_in(&service, parse_input(input)?)
+}
+
+/// 删除一个 provider，并从路由链里摘掉它的引用。
+pub(super) fn delete_router_provider_in(
+    service: &RouterConfigService,
+    input: DeleteRouterProviderInput,
+) -> CommandResult<SaveOutcome> {
+    let (provider_id, expected_hash) = input.validate()?;
+    service
+        .delete_provider(&provider_id, expected_hash.as_deref())
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub fn delete_router_provider(
+    service: State<'_, Arc<RouterConfigService>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<SaveOutcome> {
+    delete_router_provider_in(&service, parse_input(input)?)
+}
+
+/// 整块保存路由链。只能引用已经落盘的 provider。
+pub(super) fn save_router_routes_in(
+    service: &RouterConfigService,
+    input: SaveRouterRoutesInput,
+) -> CommandResult<SaveOutcome> {
+    let (routes, expected_hash) = input.validate()?;
+    service
+        .save_routes(&routes, expected_hash.as_deref())
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub fn save_router_routes(
+    service: State<'_, Arc<RouterConfigService>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<SaveOutcome> {
+    save_router_routes_in(&service, parse_input(input)?)
 }
 
 /// 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回声任何内容。

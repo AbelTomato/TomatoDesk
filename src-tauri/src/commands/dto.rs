@@ -10,7 +10,7 @@ use crate::{
         InboxScope, InboxTab, NewInboxMessage, TaskCursor, TaskPageQuery, TaskStatus, ThreadKind,
         ThreadQuery, ThreadRelationship, ThreadState,
     },
-    infrastructure::agent::router::RouterConfig,
+    infrastructure::agent::router::{ProviderSection, RouteSection, RouterConfig},
 };
 
 const MAX_ID_LENGTH: usize = 128;
@@ -1018,68 +1018,9 @@ impl SaveRouterConfigInput {
         }
         let mut seen = HashSet::new();
         for provider in &mut providers {
-            provider.id = provider.id.trim().to_owned();
-            if provider.id.is_empty() {
-                return Err(CommandError::validation("provider id 不能为空"));
-            }
-            if provider.id.chars().count() > MAX_PROVIDER_ID_LENGTH {
-                return Err(CommandError::validation(format!(
-                    "provider id 不能超过 {MAX_PROVIDER_ID_LENGTH} 个字符"
-                )));
-            }
-            if !seen.insert(provider.id.clone()) {
-                return Err(CommandError::validation(format!(
-                    "provider id 重复：{}",
-                    provider.id
-                )));
-            }
-            provider.base_url = provider.base_url.trim().to_owned();
-            if provider.base_url.chars().count() > MAX_BASE_URL_LENGTH {
-                return Err(CommandError::validation(format!(
-                    "base_url 不能超过 {MAX_BASE_URL_LENGTH} 个字符"
-                )));
-            }
-            // 保存不再走 `--check`，这里必须挡住「没有 scheme 的地址」：
-            // 它会让 Router 启动即失败，而用户在表单里看不出任何异常。
-            if !(provider.base_url.starts_with("http://")
-                || provider.base_url.starts_with("https://"))
-            {
-                return Err(CommandError::validation(format!(
-                    "provider「{}」的上游地址必须以 http:// 或 https:// 开头",
-                    provider.id
-                )));
-            }
-            if let Some(name) = provider.name.as_mut() {
-                *name = name.trim().to_owned();
-                if name.is_empty() {
-                    provider.name = None;
-                }
-            }
+            normalize_router_provider(provider, &mut seen)?;
         }
-
-        if routes.len() > MAX_ROUTES {
-            return Err(CommandError::validation(format!(
-                "路由链最多 {MAX_ROUTES} 条"
-            )));
-        }
-        for route in &mut routes {
-            route.model = route.model.trim().to_owned();
-            if route.model.is_empty() {
-                return Err(CommandError::validation("路由的模型名不能为空"));
-            }
-            route.chain = route
-                .chain
-                .iter()
-                .map(|id| id.trim().to_owned())
-                .filter(|id| !id.is_empty())
-                .collect();
-            if route.chain.is_empty() {
-                return Err(CommandError::validation(format!(
-                    "模型 {} 的路由链不能为空",
-                    route.model
-                )));
-            }
-        }
+        normalize_router_routes(&mut routes)?;
 
         Ok((
             RouterConfig {
@@ -1089,6 +1030,155 @@ impl SaveRouterConfigInput {
             },
             self.expected_hash,
         ))
+    }
+}
+
+/// 单个 provider 的字段归一化与形状校验，整份保存与局部保存共用。
+fn normalize_router_provider(
+    provider: &mut ProviderSection,
+    seen: &mut HashSet<String>,
+) -> CommandResult<()> {
+    provider.id = provider.id.trim().to_owned();
+    if provider.id.is_empty() {
+        return Err(CommandError::validation("provider id 不能为空"));
+    }
+    if provider.id.chars().count() > MAX_PROVIDER_ID_LENGTH {
+        return Err(CommandError::validation(format!(
+            "provider id 不能超过 {MAX_PROVIDER_ID_LENGTH} 个字符"
+        )));
+    }
+    if !seen.insert(provider.id.clone()) {
+        return Err(CommandError::validation(format!(
+            "provider id 重复：{}",
+            provider.id
+        )));
+    }
+    provider.base_url = provider.base_url.trim().to_owned();
+    if provider.base_url.chars().count() > MAX_BASE_URL_LENGTH {
+        return Err(CommandError::validation(format!(
+            "base_url 不能超过 {MAX_BASE_URL_LENGTH} 个字符"
+        )));
+    }
+    // 保存不再走 `--check`，这里必须挡住「没有 scheme 的地址」：
+    // 它会让 Router 启动即失败，而用户在表单里看不出任何异常。
+    if !(provider.base_url.starts_with("http://") || provider.base_url.starts_with("https://")) {
+        return Err(CommandError::validation(format!(
+            "provider「{}」的上游地址必须以 http:// 或 https:// 开头",
+            provider.id
+        )));
+    }
+    if let Some(name) = provider.name.as_mut() {
+        *name = name.trim().to_owned();
+        if name.is_empty() {
+            provider.name = None;
+        }
+    }
+    Ok(())
+}
+
+/// 路由链的字段归一化与形状校验，整份保存与局部保存共用。
+fn normalize_router_routes(routes: &mut [RouteSection]) -> CommandResult<()> {
+    if routes.len() > MAX_ROUTES {
+        return Err(CommandError::validation(format!(
+            "路由链最多 {MAX_ROUTES} 条"
+        )));
+    }
+    for route in routes {
+        route.model = route.model.trim().to_owned();
+        if route.model.is_empty() {
+            return Err(CommandError::validation("路由的模型名不能为空"));
+        }
+        route.chain = route
+            .chain
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if route.chain.is_empty() {
+            return Err(CommandError::validation(format!(
+                "模型 {} 的路由链不能为空",
+                route.model
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 局部保存一个 provider 的输入。`provider` 字段名与 `router.toml` 一致。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveRouterProviderInput {
+    pub provider: ProviderSection,
+    /// 表单打开时该 provider 的 id；空表示新增。
+    #[serde(default)]
+    pub original_id: Option<String>,
+    /// 这次新输入的密钥；空表示不动。
+    #[serde(default)]
+    pub key: String,
+    /// 为真表示删除已有密钥，与「没输入」区分开。
+    #[serde(default)]
+    pub clear_key: bool,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+}
+
+/// 校验并归一化后的 provider 局部保存参数。
+#[derive(Debug)]
+pub(super) struct ValidatedProviderSave {
+    pub(super) provider: ProviderSection,
+    pub(super) original_id: Option<String>,
+    pub(super) key: String,
+    pub(super) clear_key: bool,
+    pub(super) expected_hash: Option<String>,
+}
+
+impl SaveRouterProviderInput {
+    pub(super) fn validate(self) -> CommandResult<ValidatedProviderSave> {
+        let mut provider = self.provider;
+        let mut seen = HashSet::new();
+        normalize_router_provider(&mut provider, &mut seen)?;
+        Ok(ValidatedProviderSave {
+            provider,
+            original_id: optional_text("originalId", self.original_id, MAX_PROVIDER_ID_LENGTH)?,
+            key: optional_text("key", Some(self.key), MAX_AGENT_MESSAGE_LENGTH)?
+                .unwrap_or_default(),
+            clear_key: self.clear_key,
+            expected_hash: self.expected_hash,
+        })
+    }
+}
+
+/// 删除一个 provider 的输入。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteRouterProviderInput {
+    pub provider_id: String,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+}
+
+impl DeleteRouterProviderInput {
+    pub(super) fn validate(self) -> CommandResult<(String, Option<String>)> {
+        Ok((
+            required_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
+            self.expected_hash,
+        ))
+    }
+}
+
+/// 整块保存路由链的输入。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveRouterRoutesInput {
+    pub routes: Vec<RouteSection>,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+}
+
+impl SaveRouterRoutesInput {
+    pub(super) fn validate(mut self) -> CommandResult<(Vec<RouteSection>, Option<String>)> {
+        normalize_router_routes(&mut self.routes)?;
+        Ok((self.routes, self.expected_hash))
     }
 }
 

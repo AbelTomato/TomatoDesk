@@ -1872,3 +1872,150 @@ fn rename_agent_conversation_input_trims_and_validates_title() {
         CommandErrorCode::Validation
     );
 }
+
+#[test]
+fn router_provider_and_route_commands_save_independently() {
+    use super::dto::{DeleteRouterProviderInput, SaveRouterProviderInput, SaveRouterRoutesInput};
+    use crate::{
+        application::agent::RouterConfigService,
+        commands::agent,
+        infrastructure::agent::router::{ProviderSection, RouteSection},
+    };
+
+    let dir = std::env::temp_dir().join(format!("tomatodesk-router-cmd-{}", uuid::Uuid::new_v4()));
+    let service = RouterConfigService::new(dir.join("router.toml"), 18799);
+
+    let mut relay = ProviderSection::new("relay");
+    relay.base_url = "http://127.0.0.1:1/v1".into();
+    let saved = agent::save_router_provider_in(
+        &service,
+        SaveRouterProviderInput {
+            provider: relay,
+            original_id: None,
+            key: String::new(),
+            clear_key: false,
+            expected_hash: None,
+        },
+    )
+    .expect("save provider");
+    assert!(saved.saved, "{}", saved.message);
+
+    let saved = agent::save_router_routes_in(
+        &service,
+        SaveRouterRoutesInput {
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec!["relay".into()],
+            }],
+            expected_hash: None,
+        },
+    )
+    .expect("save routes");
+    assert!(saved.saved, "{}", saved.message);
+
+    let rejected = agent::delete_router_provider_in(
+        &service,
+        DeleteRouterProviderInput {
+            provider_id: "relay".into(),
+            expected_hash: None,
+        },
+    )
+    .expect("delete should run");
+    assert!(!rejected.saved);
+    assert!(rejected.message.contains("变空"), "{}", rejected.message);
+
+    let mut backup = ProviderSection::new("backup");
+    backup.base_url = "http://127.0.0.1:2/v1".into();
+    let saved = agent::save_router_provider_in(
+        &service,
+        SaveRouterProviderInput {
+            provider: backup,
+            original_id: None,
+            key: String::new(),
+            clear_key: false,
+            expected_hash: None,
+        },
+    )
+    .expect("save backup");
+    assert!(saved.saved, "{}", saved.message);
+
+    let saved = agent::save_router_routes_in(
+        &service,
+        SaveRouterRoutesInput {
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec!["relay".into(), "backup".into()],
+            }],
+            expected_hash: None,
+        },
+    )
+    .expect("save routes");
+    assert!(saved.saved, "{}", saved.message);
+
+    let deleted = agent::delete_router_provider_in(
+        &service,
+        DeleteRouterProviderInput {
+            provider_id: "relay".into(),
+            expected_hash: None,
+        },
+    )
+    .expect("delete should run");
+    assert!(deleted.saved, "{}", deleted.message);
+    let view = service.view().expect("view");
+    assert_eq!(view.config.providers.len(), 1);
+    assert_eq!(view.config.providers[0].id, "backup");
+    assert_eq!(view.config.routes[0].chain, vec!["backup".to_string()]);
+}
+
+#[test]
+fn router_partial_save_inputs_accept_camel_case_and_reject_bad_shapes() {
+    use super::dto::{SaveRouterProviderInput, SaveRouterRoutesInput};
+
+    let input = super::dto::parse_input::<SaveRouterProviderInput>(Some(json!({
+        "provider": {
+            "id": " relay ",
+            "name": " Relay ",
+            "base_url": " http://127.0.0.1:1/v1 "
+        },
+        "originalId": " old ",
+        "key": "   ",
+        "clearKey": false,
+        "expectedHash": "abc"
+    })))
+    .unwrap();
+    let validated = input.validate().unwrap();
+    assert_eq!(validated.provider.id, "relay");
+    assert_eq!(validated.provider.name.as_deref(), Some("Relay"));
+    assert_eq!(validated.provider.base_url, "http://127.0.0.1:1/v1");
+    assert_eq!(validated.original_id.as_deref(), Some("old"));
+    assert_eq!(validated.key, "");
+    assert!(!validated.clear_key);
+    assert_eq!(validated.expected_hash.as_deref(), Some("abc"));
+
+    let bad_url = super::dto::parse_input::<SaveRouterProviderInput>(Some(json!({
+        "provider": { "id": "relay", "base_url": "ftp://example.com" }
+    })))
+    .unwrap();
+    assert_eq!(
+        bad_url.validate().unwrap_err().code,
+        CommandErrorCode::Validation
+    );
+
+    let empty_chain = super::dto::parse_input::<SaveRouterRoutesInput>(Some(json!({
+        "routes": [{ "model": " * ", "chain": ["  "] }]
+    })))
+    .unwrap();
+    assert_eq!(
+        empty_chain.validate().unwrap_err().code,
+        CommandErrorCode::Validation
+    );
+
+    let routes = super::dto::parse_input::<SaveRouterRoutesInput>(Some(json!({
+        "routes": [{ "model": " * ", "chain": [" relay "] }]
+    })))
+    .unwrap();
+    let (routes, hash) = routes.validate().unwrap();
+    assert_eq!(routes[0].model, "*");
+    assert_eq!(routes[0].chain, vec!["relay".to_string()]);
+    assert!(hash.is_none());
+}
