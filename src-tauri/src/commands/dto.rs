@@ -10,7 +10,7 @@ use crate::{
         InboxScope, InboxTab, NewInboxMessage, TaskCursor, TaskPageQuery, TaskStatus, ThreadKind,
         ThreadQuery, ThreadRelationship, ThreadState,
     },
-    infrastructure::agent::router::{ProviderSection, RouteSection, RouterConfig},
+    infrastructure::agent::router::{ProviderSection, RouteSection},
 };
 
 const MAX_ID_LENGTH: usize = 128;
@@ -990,50 +990,7 @@ impl SendAgentMessageInput {
     }
 }
 
-/// 保存网关配置。`config` 的字段名与 `router.toml` 一致（snake_case）：
-/// 它同时是「文件里的形状」和「表单里的形状」，多一层转换只会多一处漂移。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SaveRouterConfigInput {
-    pub config: RouterConfig,
-    /// 打开表单时拿到的内容指纹。带上它才能发现「文件被外部改过」。
-    #[serde(default)]
-    pub expected_hash: Option<String>,
-}
-
-impl SaveRouterConfigInput {
-    /// 只做「尺寸与形状」的上限，不复制 Router 的语义校验。
-    ///
-    /// v1.0.1 起保存不再起 `--check` 子进程，所以这里要多挡一层地址 scheme：
-    /// 没有 `http(s)://` 的地址会让网关启动即失败，而表单里看不出异常。
-    pub(super) fn validate(self) -> CommandResult<(RouterConfig, Option<String>)> {
-        let RouterConfig {
-            server,
-            mut providers,
-            mut routes,
-        } = self.config;
-
-        if providers.len() > 16 {
-            return Err(CommandError::validation("provider 最多 16 个"));
-        }
-        let mut seen = HashSet::new();
-        for provider in &mut providers {
-            normalize_router_provider(provider, &mut seen)?;
-        }
-        normalize_router_routes(&mut routes)?;
-
-        Ok((
-            RouterConfig {
-                server,
-                providers,
-                routes,
-            },
-            self.expected_hash,
-        ))
-    }
-}
-
-/// 单个 provider 的字段归一化与形状校验，整份保存与局部保存共用。
+/// 单个 provider 的字段归一化与形状校验。
 fn normalize_router_provider(
     provider: &mut ProviderSection,
     seen: &mut HashSet<String>,
@@ -1076,7 +1033,7 @@ fn normalize_router_provider(
     Ok(())
 }
 
-/// 路由链的字段归一化与形状校验，整份保存与局部保存共用。
+/// 路由链的字段归一化与形状校验。
 fn normalize_router_routes(routes: &mut [RouteSection]) -> CommandResult<()> {
     if routes.len() > MAX_ROUTES {
         return Err(CommandError::validation(format!(
@@ -1191,34 +1148,6 @@ impl SaveRouterRoutesInput {
 pub struct GatewayReloadOutcome {
     pub reloaded: bool,
     pub message: String,
-}
-
-/// 存 / 迁移 / 删除一个 provider 的上游密钥。
-///
-/// `previousId` 是保存前该 provider 的 id：表单里改了 id 就靠它把凭据搬过去。
-/// `clear` 为真表示「移除密钥」，与「这次没输入」区分开——两者都是空 key，
-/// 但一个要删、一个要留。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RouterProviderKeyInput {
-    pub provider_id: String,
-    #[serde(default)]
-    pub previous_id: Option<String>,
-    #[serde(default)]
-    pub key: String,
-    #[serde(default)]
-    pub clear: bool,
-}
-
-impl RouterProviderKeyInput {
-    pub(super) fn validate(self) -> CommandResult<(String, Option<String>, String, bool)> {
-        Ok((
-            required_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)?,
-            optional_text("previousId", self.previous_id, MAX_PROVIDER_ID_LENGTH)?,
-            optional_text("key", Some(self.key), MAX_AGENT_MESSAGE_LENGTH)?.unwrap_or_default(),
-            self.clear,
-        ))
-    }
 }
 
 #[derive(Debug, Deserialize)]

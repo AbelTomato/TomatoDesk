@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import type { RouterConfig } from "../../lib/api";
 import {
-  collectKeyMutations,
   emptyProvider,
+  isProviderDirty,
+  routesDirty,
   toConfig,
   toDraft,
+  toProviderConfig,
+  toRouteConfigs,
   toTomlPreview,
   unknownFields,
 } from "./routerDraft";
@@ -102,49 +105,56 @@ describe("toConfig", () => {
   });
 });
 
-describe("collectKeyMutations", () => {
-  const draftOf = () => toDraft(config());
-
-  it("migrates the credential when a saved provider is renamed", () => {
-    const draft = draftOf();
-    draft.providers[0].id = "relay-2";
-    expect(collectKeyMutations(draft, [])).toEqual([
-      { providerId: "relay-2", previousId: "relay", key: "", clear: false },
-    ]);
+describe("toProviderConfig / toRouteConfigs", () => {
+  it("normalizes a single provider the same way toConfig does", () => {
+    const draft = toDraft(config());
+    draft.providers[0].name = "   ";
+    draft.providers[0].modelRows = [
+      { rowId: "a", client: " gpt-6 ", upstream: " gpt-6-luna " },
+      { rowId: "b", client: "   ", upstream: "ignored" },
+    ];
+    expect(toProviderConfig(draft.providers[0])).toEqual(toConfig(draft).providers[0]);
+    expect(toProviderConfig(draft.providers[0]).models).toEqual({ "gpt-6": "gpt-6-luna" });
   });
 
-  it("writes a new key and clears on demand", () => {
-    const draft = draftOf();
-    draft.providers[0].keyInput = "sk-new";
-    expect(collectKeyMutations(draft, [])[0]).toMatchObject({ key: "sk-new", clear: false });
+  it("trims route models and drops blank chain entries", () => {
+    expect(
+      toRouteConfigs([{ rowId: "r1", model: " * ", chain: [" relay ", "  ", "backup"] }]),
+    ).toEqual([{ model: "*", chain: ["relay", "backup"] }]);
+  });
+});
 
-    draft.providers[0].keyInput = "";
-    draft.providers[0].keyClear = true;
-    expect(collectKeyMutations(draft, [])[0]).toMatchObject({ key: "", clear: true });
+describe("isProviderDirty", () => {
+  const baselineOf = () => toDraft(config()).providers[0];
+
+  it("treats a new provider without baseline as dirty", () => {
+    expect(isProviderDirty(emptyProvider(1), undefined)).toBe(true);
   });
 
-  it("skips providers that were not touched", () => {
-    expect(collectKeyMutations(draftOf(), [])).toEqual([]);
+  it("ignores whitespace-only differences but catches real edits", () => {
+    const baseline = baselineOf();
+    const same = { ...baseline, id: " relay ", base_url: " https://relay.example.com/v1 " };
+    expect(isProviderDirty(same, baseline)).toBe(false);
 
-    const blank = draftOf();
-    blank.providers[0].keyInput = "   ";
-    expect(collectKeyMutations(blank, [])).toEqual([]);
-
-    // 新建的 provider 没有旧 id，不会触发迁移。
-    const added = draftOf();
-    added.providers.push({ ...emptyProvider(1), keyInput: "sk-new" });
-    expect(collectKeyMutations(added, [])).toEqual([
-      { providerId: "provider2", previousId: null, key: "sk-new", clear: false },
-    ]);
+    const changed = { ...baseline, base_url: "https://other.example.com/v1" };
+    expect(isProviderDirty(changed, baseline)).toBe(true);
   });
 
-  it("ignores providers whose id was emptied, and appends removals last", () => {
-    const draft = draftOf();
-    draft.providers[0].id = "   ";
-    draft.providers[0].keyInput = "sk-new";
-    expect(collectKeyMutations(draft, ["gone"])).toEqual([
-      { providerId: "gone", previousId: null, key: "", clear: true },
-    ]);
+  it("counts key input and key removal as changes", () => {
+    const baseline = baselineOf();
+    expect(isProviderDirty({ ...baseline, keyInput: "sk-new" }, baseline)).toBe(true);
+    expect(isProviderDirty({ ...baseline, keyClear: true }, baseline)).toBe(true);
+    expect(isProviderDirty({ ...baseline, keyInput: "   " }, baseline)).toBe(false);
+  });
+});
+
+describe("routesDirty", () => {
+  it("compares normalized routes so blank differences do not count", () => {
+    const baseline = toDraft(config()).routes;
+    expect(routesDirty([{ rowId: "r1", model: " * ", chain: [" relay "] }], baseline)).toBe(false);
+    expect(routesDirty([{ rowId: "r1", model: "*", chain: ["relay", "backup"] }], baseline)).toBe(
+      true,
+    );
   });
 });
 

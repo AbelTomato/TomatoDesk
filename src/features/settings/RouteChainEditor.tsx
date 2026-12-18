@@ -14,7 +14,7 @@ import type { RouteDraft } from "./routerDraft";
  */
 interface RouteChainEditorProps {
   routes: RouteDraft[];
-  /** 候选项：所有 provider 的 id，含尚未保存的新建项。 */
+  /** 候选项：已经落盘的 provider id，不含尚未保存的新建项与改名后的草稿 id。 */
   providerIds: string[];
   onChangeRoute: (rowId: string, patch: Partial<RouteDraft>) => void;
   onRemoveRoute: (rowId: string) => void;

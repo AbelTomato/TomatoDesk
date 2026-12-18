@@ -329,12 +329,53 @@ export function getAgentRouterConfig(): Promise<RouterConfigView> {
   return call("get_agent_router_config");
 }
 
-export function saveAgentRouterConfig(input: {
-  config: RouterConfig;
+/**
+ * 局部保存一个 provider（新增或更新）。
+ *
+ * `originalId` 是表单打开时该 provider 的 id：空表示新增，改 id 时后端会同步改写
+ * 路由链引用并把凭据搬到新 id。`key` 空表示不动，`clearKey` 与「没输入」区分开。
+ */
+export function saveRouterProvider(input: {
+  provider: RouterProviderConfig;
+  originalId?: string | null;
+  key?: string;
+  clearKey?: boolean;
   expectedHash?: string | null;
 }): Promise<RouterSaveOutcome> {
-  return call("save_agent_router_config", {
-    input: { config: input.config, expectedHash: input.expectedHash ?? null },
+  return call("save_router_provider", {
+    input: {
+      provider: input.provider,
+      originalId: input.originalId ?? null,
+      key: input.key ?? "",
+      clearKey: input.clearKey ?? false,
+      expectedHash: input.expectedHash ?? null,
+    },
+  });
+}
+
+/** 删除一个 provider；后端会从路由链里摘掉它的引用，链变空时拒绝。 */
+export function deleteRouterProvider(input: {
+  providerId: string;
+  expectedHash?: string | null;
+}): Promise<RouterSaveOutcome> {
+  return call("delete_router_provider", {
+    input: {
+      providerId: input.providerId,
+      expectedHash: input.expectedHash ?? null,
+    },
+  });
+}
+
+/** 整块保存路由链；只能引用已经落盘的 provider。 */
+export function saveRouterRoutes(input: {
+  routes: RouterRouteConfig[];
+  expectedHash?: string | null;
+}): Promise<RouterSaveOutcome> {
+  return call("save_router_routes", {
+    input: {
+      routes: input.routes,
+      expectedHash: input.expectedHash ?? null,
+    },
   });
 }
 
@@ -350,27 +391,4 @@ export interface GatewayReloadOutcome {
 
 export function reloadAgentGateway(): Promise<GatewayReloadOutcome> {
   return call("reload_agent_gateway");
-}
-
-/** 存/删一个 provider 的密钥；传空字符串等于删除。返回「现在是否有密钥」。 */
-/**
- * 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回传任何内容。
- *
- * `previousId` 是保存前的 id：表单里改了 id 就带上它，凭据会从旧键搬过来。
- * `clear` 与「这次没输入」分开：空 key 既可能是「不动」，也可能是「删掉」。
- */
-export function saveAgentRouterKey(input: {
-  providerId: string;
-  previousId?: string | null;
-  key?: string;
-  clear?: boolean;
-}): Promise<boolean> {
-  return call("save_agent_router_key", {
-    input: {
-      providerId: input.providerId,
-      previousId: input.previousId ?? null,
-      key: input.key ?? "",
-      clear: input.clear ?? false,
-    },
-  });
 }

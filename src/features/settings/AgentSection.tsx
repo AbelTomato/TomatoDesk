@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
 
-import { AddButton, Button, StatusIcon, Textarea } from "../../components/ui";
+import { useConfirm } from "../../app/confirm";
+import { AddButton, Button, StatusIcon, Textarea, cn } from "../../components/ui";
 import {
+  deleteRouterProvider,
   ensureAgentGateway,
   getAgentRouterConfig,
   getAgentRouterStatus,
   reloadAgentGateway,
-  saveAgentRouterConfig,
-  saveAgentRouterKey,
+  saveRouterProvider,
+  saveRouterRoutes,
   stopAgentGateway,
   type AgentGatewayReport,
 } from "../../lib/api";
@@ -17,11 +19,13 @@ import ProviderCard from "./ProviderCard";
 import RouteChainEditor from "./RouteChainEditor";
 import Section from "./Section";
 import {
-  collectKeyMutations,
   emptyProvider,
+  isProviderDirty,
   rowId,
-  toConfig,
+  routesDirty,
   toDraft,
+  toProviderConfig,
+  toRouteConfigs,
   toTomlPreview,
   type Draft,
   type ProviderDraft,
@@ -31,14 +35,16 @@ import {
 /**
  * 网关配置表单。
  *
- * 四条约束决定了这里的形状：
+ * 五条约束决定了这里的形状：
  * 1. **真源是 `router.toml`。** 表单只是它的一个视图，路径直接显示出来。
  * 2. **保存只做形状校验。** v1.0.1 起不再起 `--check` 子进程：那条链路是全流程
  *    唯一没有超时的 await，对端不退出就会让按钮一直转圈。语义错误留给网关在
  *    重载时用原话拒绝。
  * 3. **保存与重载分开。** 保存落盘即返回；重载在后台跑，失败只提示，不回滚。
- * 4. **密钥不进文件。** 密钥随一次「保存」写入 Credential Manager，配置文件里
- *    只有变量名——而且这个名字也不再让人填：后端按 provider id 派生。
+ * 4. **密钥不进文件。** 密钥随 provider 卡片这一次保存写入 Credential Manager，
+ *    配置文件里只有变量名——而且这个名字也不再让人填：后端按 provider id 派生。
+ * 5. **按卡片独立保存。** 每张 provider 卡片与 Router Chain 面板各自保存 / 放弃；
+ *    保存一张卡片不会覆盖其他未保存的草稿。
  */
 
 /** 给一次 IPC 调用加兜底：后端出问题时按钮不能永远停在「保存中」。 */
@@ -51,33 +57,52 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   ]);
 }
 
+function clockNow(): string {
+  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+
 function AgentSection() {
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const confirm = useConfirm();
+  /** 磁盘上的基线配置：判断脏状态、路由链可选项、放弃修改的还原目标。 */
+  const [saved, setSaved] = useState<Draft | null>(null);
+  /** 正在编辑的 provider 卡片（含尚未保存的新建项）。 */
+  const [providers, setProviders] = useState<ProviderDraft[]>([]);
+  /** 正在编辑的路由链草稿。 */
+  const [routes, setRoutes] = useState<RouteDraft[]>([]);
   const [path, setPath] = useState("");
   const [hash, setHash] = useState<string | null>(null);
   const [keyProviders, setKeyProviders] = useState<string[]>([]);
   const [gateway, setGateway] = useState<AgentGatewayReport | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingProvider, setSavingProvider] = useState<string | null>(null);
+  const [savingRoutes, setSavingRoutes] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   /** 文件不是合法 TOML：表单只读，保存一律拒绝。 */
   const [parseError, setParseError] = useState<string | null>(null);
-  /** 本次编辑里删掉的 provider id：保存时顺手清掉它们的凭据，别在凭据里留垃圾。 */
-  const [removedIds, setRemovedIds] = useState<string[]>([]);
+  /** 本次会话里各 provider 最后一次保存成功的时刻，按落盘 id 记。 */
+  const [providerSavedAt, setProviderSavedAt] = useState<Record<string, string>>({});
+  const [routesSavedAt, setRoutesSavedAt] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [view, report] = await Promise.all([
       getAgentRouterConfig(),
       getAgentRouterStatus().catch(() => null),
     ]);
-    setDraft(toDraft(view.config));
+    const baseline = toDraft(view.config);
+    const working = toDraft(view.config);
+    setSaved(baseline);
+    setProviders(working.providers);
+    setRoutes(working.routes);
     setPath(view.path);
     setHash(view.hash);
     setKeyProviders(view.keyProviders);
     setGateway(report);
     setMessage(null);
+    setFailed(false);
     setParseError(view.parseError);
-    setRemovedIds([]);
+    setProviderSavedAt({});
+    setRoutesSavedAt(null);
   }, []);
 
   useEffect(() => {
@@ -87,89 +112,105 @@ function AgentSection() {
     });
   }, [load]);
 
-  const providerIds = useMemo(() => draft?.providers.map((provider) => provider.id) ?? [], [draft]);
+  /** 保存成功后只刷新磁盘基线，不覆盖其他卡片与路由草稿里未保存的修改。 */
+  const refreshBaseline = useCallback(async () => {
+    const view = await getAgentRouterConfig();
+    const baseline = toDraft(view.config);
+    setSaved(baseline);
+    setPath(view.path);
+    setHash(view.hash);
+    setKeyProviders(view.keyProviders);
+    setParseError(view.parseError);
+    return baseline;
+  }, []);
+
+  const locked = parseError !== null;
+
+  /** 已经落盘的 provider id：路由链只能引用这些。 */
+  const savedProviderIds = useMemo(
+    () => saved?.providers.map((provider) => provider.id) ?? [],
+    [saved],
+  );
+
+  const isDirty = useCallback(
+    (provider: ProviderDraft) =>
+      isProviderDirty(
+        provider,
+        provider.originalId
+          ? saved?.providers.find((item) => item.id === provider.originalId)
+          : undefined,
+      ),
+    [saved],
+  );
+
+  const chainDirty = useMemo(
+    () => (saved ? routesDirty(routes, saved.routes) : false),
+    [routes, saved],
+  );
 
   /**
-   * 没被任何路由引用的 provider。不是错误（备用上游也是合法配置），
-   * 但「配完发现对话页没模型」多半就是它，所以保存前必须说一声。
+   * 没被任何路由引用的已保存 provider。不是错误（备用上游也是合法配置），
+   * 但「配完发现对话页没模型」多半就是它，所以要在 Router Chain 面板里说一声。
    */
   const orphanProviders = useMemo(() => {
-    if (!draft) return [];
-    const referenced = new Set(draft.routes.flatMap((route) => route.chain.map((id) => id.trim())));
-    return draft.providers
-      .map((provider) => provider.id.trim())
-      .filter((id) => id && !referenced.has(id));
-  }, [draft]);
+    const referenced = new Set(toRouteConfigs(routes).flatMap((route) => route.chain));
+    return savedProviderIds.filter((id) => id && !referenced.has(id));
+  }, [routes, savedProviderIds]);
 
-  const patchProvider = useCallback((rowId: string, patch: Partial<ProviderDraft>) => {
-    setDraft((current) =>
-      current
-        ? {
-            ...current,
-            providers: current.providers.map((provider) =>
-              provider.rowId === rowId ? { ...provider, ...patch } : provider,
-            ),
-          }
-        : current,
+  const patchProvider = useCallback((targetRowId: string, patch: Partial<ProviderDraft>) => {
+    setProviders((current) =>
+      current.map((provider) =>
+        provider.rowId === targetRowId ? { ...provider, ...patch } : provider,
+      ),
     );
   }, []);
 
-  const removeProvider = useCallback((rowId: string) => {
-    setDraft((current) => {
-      if (!current) return current;
-      const removed = current.providers.find((provider) => provider.rowId === rowId);
-      if (!removed) return current;
-      // 已经保存过的 provider 才有凭据可清；新建又删掉的没有。
-      if (removed.originalId) {
-        setRemovedIds((ids) => [...new Set([...ids, removed.originalId])]);
-      }
-      return {
-        ...current,
-        providers: current.providers.filter((provider) => provider.rowId !== rowId),
-        // 路由链里残留一个不存在的 provider，Router 会直接拒绝整份配置；
-        // 顺手清掉，比让用户自己去找哪条链坏了友好。
-        routes: current.routes.map((route) => ({
-          ...route,
-          chain: route.chain.filter((id) => id.trim() !== removed.id.trim()),
-        })),
-      };
-    });
+  const addProvider = useCallback(() => {
+    setProviders((current) => [...current, emptyProvider(current.length)]);
   }, []);
+
+  /** 放弃单张卡片的修改：已保存的还原到基线，新建未保存的整张移除。 */
+  const discardProvider = useCallback(
+    (targetRowId: string) => {
+      setProviders((current) => {
+        const target = current.find((provider) => provider.rowId === targetRowId);
+        if (!target) return current;
+        if (!target.originalId) {
+          return current.filter((provider) => provider.rowId !== targetRowId);
+        }
+        const baseline = saved?.providers.find((provider) => provider.id === target.originalId);
+        if (!baseline) {
+          return current.filter((provider) => provider.rowId !== targetRowId);
+        }
+        return current.map((provider) =>
+          provider.rowId === targetRowId ? { ...baseline, rowId: provider.rowId } : provider,
+        );
+      });
+    },
+    [saved],
+  );
 
   const addRoute = useCallback(() => {
-    setDraft((current) =>
-      current
-        ? {
-            ...current,
-            routes: [
-              ...current.routes,
-              { rowId: rowId(), model: "*", chain: providerIds.filter(Boolean).slice(0, 1) },
-            ],
-          }
-        : current,
-    );
-  }, [providerIds]);
+    setRoutes((current) => [
+      ...current,
+      { rowId: rowId(), model: "*", chain: savedProviderIds.slice(0, 1) },
+    ]);
+  }, [savedProviderIds]);
 
-  const changeRoute = useCallback((rowId: string, patch: Partial<RouteDraft>) => {
-    setDraft((current) =>
-      current
-        ? {
-            ...current,
-            routes: current.routes.map((route) =>
-              route.rowId === rowId ? { ...route, ...patch } : route,
-            ),
-          }
-        : current,
+  const changeRoute = useCallback((targetRowId: string, patch: Partial<RouteDraft>) => {
+    setRoutes((current) =>
+      current.map((route) => (route.rowId === targetRowId ? { ...route, ...patch } : route)),
     );
   }, []);
 
-  const removeRoute = useCallback((rowId: string) => {
-    setDraft((current) =>
-      current
-        ? { ...current, routes: current.routes.filter((route) => route.rowId !== rowId) }
-        : current,
-    );
+  const removeRoute = useCallback((targetRowId: string) => {
+    setRoutes((current) => current.filter((route) => route.rowId !== targetRowId));
   }, []);
+
+  const discardRoutes = useCallback(() => {
+    if (!saved) return;
+    setRoutes(saved.routes.map((route) => ({ ...route, rowId: rowId(), chain: [...route.chain] })));
+  }, [saved]);
 
   /**
    * 保存之后的网关同步：能重载就重载，没在跑就顺手拉起一次。
@@ -182,74 +223,204 @@ function AgentSection() {
       const reloaded = await reloadAgentGateway();
       if (reloaded.reloaded) {
         setGateway(await getAgentRouterStatus().catch(() => null));
-        setMessage((current) => `${current ?? "已保存"}。${reloaded.message}`);
+        setMessage((current) => (current ? `${current}。${reloaded.message}` : reloaded.message));
         return;
       }
       const report = await ensureAgentGateway();
       setGateway(report);
-      setMessage(
-        (current) =>
-          `${current ?? "已保存"}。${
-            report.status.mode === "ready" ? "网关已启动" : (report.status.detail ?? "网关未启动")
-          }`,
-      );
+      const detail =
+        report.status.mode === "ready" ? "网关已启动" : (report.status.detail ?? "网关未启动");
+      setMessage((current) => (current ? `${current}。${detail}` : detail));
     } catch (error) {
-      setMessage(
-        (current) =>
-          `${current ?? "已保存"}。网关同步失败：${
-            error instanceof Error ? error.message : String(error)
-          }`,
-      );
+      const detail = `网关同步失败：${error instanceof Error ? error.message : String(error)}`;
+      setMessage((current) => (current ? `${current}。${detail}` : detail));
     }
   }, []);
 
-  /**
-   * 一次保存 = 写凭据（含改名迁移）→ 落配置 → 重新加载表单。
-   *
-   * 顺序不能反：配置一落盘网关就可能重载，那时密钥必须已经在 Credential Manager 里。
-   * 保存本身只做形状校验与写盘，网关同步在 `syncGateway` 里后台跑。
-   */
-  const save = useCallback(async () => {
-    if (!draft) return;
+  /** 保存单张 provider 卡片：凭据与配置由后端一次合并落盘。 */
+  const saveProvider = useCallback(
+    async (targetRowId: string) => {
+      const target = providers.find((provider) => provider.rowId === targetRowId);
+      if (!target) return;
+      setBusy(true);
+      setSavingProvider(targetRowId);
+      setMessage(null);
+      setFailed(false);
+      try {
+        const outcome = await withTimeout(
+          saveRouterProvider({
+            provider: toProviderConfig(target),
+            originalId: target.originalId || null,
+            key: target.keyInput,
+            clearKey: target.keyClear,
+            expectedHash: hash,
+          }),
+          15_000,
+          "保存超时：没有在 15 秒内收到结果，请确认后再重试",
+        );
+        if (!outcome.saved) {
+          setFailed(true);
+          setMessage(outcome.message);
+          return;
+        }
+        const savedId = target.id.trim();
+        const oldId = target.originalId;
+        const baseline = await refreshBaseline();
+        const savedProvider = baseline.providers.find((provider) => provider.id === savedId);
+        // 只把这张卡片标成已保存；其他未保存卡片与路由草稿保持原样。
+        setProviders((current) =>
+          current.map((provider) => {
+            if (provider.rowId !== targetRowId) return provider;
+            return {
+              ...provider,
+              id: savedProvider?.id ?? savedId,
+              name: savedProvider ? (savedProvider.name ?? "") : provider.name,
+              base_url: savedProvider?.base_url ?? provider.base_url,
+              api_key_env: savedProvider?.api_key_env ?? "",
+              originalId: savedProvider?.id ?? savedId,
+              keyInput: "",
+              keyClear: false,
+            };
+          }),
+        );
+        // 改名后后端已经改写了路由链引用，工作区里的草稿也要跟着改。
+        if (oldId && oldId !== savedId) {
+          setRoutes((current) =>
+            current.map((route) => ({
+              ...route,
+              chain: route.chain.map((id) => (id === oldId ? savedId : id)),
+            })),
+          );
+          setProviderSavedAt((current) => {
+            const next = { ...current };
+            delete next[oldId];
+            next[savedId] = clockNow();
+            return next;
+          });
+        } else {
+          setProviderSavedAt((current) => ({ ...current, [savedId]: clockNow() }));
+        }
+        setMessage(outcome.stale ? outcome.message : null);
+        void syncGateway();
+      } catch (error) {
+        setFailed(true);
+        setMessage(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusy(false);
+        setSavingProvider(null);
+      }
+    },
+    [providers, hash, refreshBaseline, syncGateway],
+  );
+
+  /** 删除 provider：新建未保存的本地移除；已保存的交给后端并从链里摘掉引用。 */
+  const removeProvider = useCallback(
+    async (targetRowId: string) => {
+      const target = providers.find((provider) => provider.rowId === targetRowId);
+      if (!target) return;
+      if (!target.originalId) {
+        setProviders((current) => current.filter((provider) => provider.rowId !== targetRowId));
+        return;
+      }
+      const providerId = target.originalId;
+      const referencedInDraft = toRouteConfigs(routes).filter((route) =>
+        route.chain.includes(providerId),
+      );
+      const referencedOnDisk = toRouteConfigs(saved?.routes ?? []).filter((route) =>
+        route.chain.includes(providerId),
+      );
+      const referencing = referencedInDraft.length > 0 ? referencedInDraft : referencedOnDisk;
+      if (referencing.length > 0) {
+        const confirmed = await confirm({
+          title: `删除 provider「${providerId}」？`,
+          description: `路由 ${referencing
+            .map((route) => `「${route.model}」`)
+            .join(
+              "、",
+            )} 引用了它，删除后会从这些链里自动移除；如果某条链会因此变空，删除会被拒绝。该 provider 的密钥也会一并删除。`,
+          confirmLabel: "删除",
+          tone: "destructive",
+        });
+        if (!confirmed) return;
+      }
+      setBusy(true);
+      setSavingProvider(targetRowId);
+      setMessage(null);
+      setFailed(false);
+      try {
+        const outcome = await withTimeout(
+          deleteRouterProvider({ providerId, expectedHash: hash }),
+          15_000,
+          "删除超时：没有在 15 秒内收到结果，请重新加载确认",
+        );
+        if (!outcome.saved) {
+          setFailed(true);
+          setMessage(outcome.message);
+          return;
+        }
+        await refreshBaseline();
+        setProviders((current) => current.filter((provider) => provider.rowId !== targetRowId));
+        setRoutes((current) =>
+          current.map((route) => ({
+            ...route,
+            chain: route.chain.filter((id) => id !== providerId),
+          })),
+        );
+        setProviderSavedAt((current) => {
+          const next = { ...current };
+          delete next[providerId];
+          return next;
+        });
+        setMessage(outcome.stale ? outcome.message : null);
+        void syncGateway();
+      } catch (error) {
+        setFailed(true);
+        setMessage(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusy(false);
+        setSavingProvider(null);
+      }
+    },
+    [providers, routes, saved, hash, confirm, refreshBaseline, syncGateway],
+  );
+
+  /** 整块保存路由链。 */
+  const saveRoutes = useCallback(async () => {
     setBusy(true);
-    setMessage("保存中…");
+    setSavingRoutes(true);
+    setMessage(null);
     setFailed(false);
     try {
-      // 凭据要赶在配置文件落盘前写好：写完配置，网关随时可能重载。
-      for (const mutation of collectKeyMutations(draft, removedIds)) {
-        await saveAgentRouterKey(mutation);
-      }
-
-      // 保存只做形状校验 + 落盘，不再等网关：后端同步返回，这里再加一层兜底，
-      // 保证任何异常都不会让按钮停在「保存中」。
       const outcome = await withTimeout(
-        saveAgentRouterConfig({ config: toConfig(draft), expectedHash: hash }),
+        saveRouterRoutes({ routes: toRouteConfigs(routes), expectedHash: hash }),
         15_000,
-        "保存超时：没有在 15 秒内收到结果，请点「放弃修改」重新加载确认",
+        "保存超时：没有在 15 秒内收到结果，请确认后再重试",
       );
       if (!outcome.saved) {
         setFailed(true);
         setMessage(outcome.message);
         return;
       }
-      // 重新读一遍：派生出来的变量名、改名后的「已有密钥」都要反映到界面上。
-      await load();
-      // 路径 + 时刻：用户要能确认「这次点下去确实写进去了」，而不是靠按钮状态猜。
-      const savedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-      setMessage(
-        outcome.stale
-          ? `${outcome.message}：${outcome.path}（${savedAt}）`
-          : `已保存到 ${outcome.path}（${savedAt}）`,
+      await refreshBaseline();
+      // 回填归一化后的值（去首尾空白），保留行 id 避免输入框重挂。
+      setRoutes((current) =>
+        current.map((route) => ({
+          ...route,
+          model: route.model.trim(),
+          chain: route.chain.map((id) => id.trim()).filter(Boolean),
+        })),
       );
-      // 重载与启动都在后台跑，失败只追加一句，不影响「已保存」的结论。
+      setRoutesSavedAt(clockNow());
+      setMessage(outcome.stale ? outcome.message : null);
       void syncGateway();
     } catch (error) {
       setFailed(true);
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
+      setSavingRoutes(false);
     }
-  }, [draft, hash, load, removedIds, syncGateway]);
+  }, [routes, hash, refreshBaseline, syncGateway]);
 
   const toggleGateway = useCallback(async () => {
     setBusy(true);
@@ -299,6 +470,12 @@ function AgentSection() {
       }
     }
   }, [path]);
+
+  function providerStatus(provider: ProviderDraft, dirty: boolean): string {
+    if (dirty) return "未保存";
+    const savedAt = providerSavedAt[provider.originalId || provider.id.trim()];
+    return savedAt ? `已保存 ${savedAt}` : "已保存";
+  }
 
   return (
     <section className="py-6">
@@ -372,71 +549,101 @@ function AgentSection() {
         </div>
       ) : null}
 
-      {draft ? (
+      {saved ? (
         <>
-          {/* 两块描边面板把「上游」与「路由」分开：之前只靠一个 h4 分隔，看不出
-              哪些东西属于哪一栏，保存又是全局的。 */}
+          {/* 两块描边面板把「上游」与「路由」分开：各自独立保存，互不覆盖草稿。 */}
           <div className="mt-5 space-y-3">
             <Section
               title="Provider"
               description="上游地址与密钥，一个 provider 暴露一组模型"
-              count={`${draft.providers.length} 个`}
+              count={`${providers.length} 个`}
               action={
                 <AddButton
                   title="添加 provider"
                   variant="outline"
-                  onClick={() =>
-                    setDraft((current) =>
-                      current
-                        ? {
-                            ...current,
-                            providers: [
-                              ...current.providers,
-                              emptyProvider(current.providers.length),
-                            ],
-                          }
-                        : current,
-                    )
-                  }
+                  disabled={locked}
+                  onClick={addProvider}
                 />
               }
               bordered
             >
-              {draft.providers.length === 0 ? (
+              {providers.length === 0 ? (
                 <p className="text-xs text-muted-foreground">还没有 provider</p>
               ) : (
                 <div className="space-y-3">
-                  {draft.providers.map((provider) => (
-                    <ProviderCard
-                      key={provider.rowId}
-                      provider={provider}
-                      // 改过 id 也要认得出「这个 provider 有密钥」：凭据还挂在旧 id 上，
-                      // 但保存时会被搬过来，界面不该在这期间显示成「没有密钥」。
-                      hasKey={
-                        keyProviders.includes(provider.id) ||
-                        (provider.originalId !== "" && keyProviders.includes(provider.originalId))
-                      }
-                      onPatch={(patch) => patchProvider(provider.rowId, patch)}
-                      onRemove={() => removeProvider(provider.rowId)}
-                    />
-                  ))}
+                  {providers.map((provider) => {
+                    const dirty = isDirty(provider);
+                    return (
+                      <ProviderCard
+                        key={provider.rowId}
+                        provider={provider}
+                        // 改过 id 也要认得出「这个 provider 有密钥」：凭据还挂在旧 id 上，
+                        // 但保存时会被搬过来，界面不该在这期间显示成「没有密钥」。
+                        hasKey={
+                          keyProviders.includes(provider.id) ||
+                          (provider.originalId !== "" && keyProviders.includes(provider.originalId))
+                        }
+                        dirty={dirty}
+                        statusText={providerStatus(provider, dirty)}
+                        saving={savingProvider === provider.rowId}
+                        locked={locked}
+                        onPatch={(patch) => patchProvider(provider.rowId, patch)}
+                        onSave={() => void saveProvider(provider.rowId)}
+                        onDiscard={() => discardProvider(provider.rowId)}
+                        onRemove={() => void removeProvider(provider.rowId)}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </Section>
 
             <Section
               title="Router Chain"
-              description="模型名 → provider 链，按顺序尝试"
-              count={`${draft.routes.length} 条路由`}
-              action={<AddButton title="加一条路由" variant="outline" onClick={addRoute} />}
+              description="模型名 → provider 链，按顺序尝试；只能引用已保存的 provider"
+              count={`${routes.length} 条路由`}
+              action={
+                <AddButton
+                  title="加一条路由"
+                  variant="outline"
+                  disabled={locked}
+                  onClick={addRoute}
+                />
+              }
               bordered
             >
               <RouteChainEditor
-                routes={draft.routes}
-                providerIds={providerIds}
+                routes={routes}
+                providerIds={savedProviderIds}
                 onChangeRoute={changeRoute}
                 onRemoveRoute={removeRoute}
               />
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                <span
+                  className={cn("text-xs", chainDirty ? "text-warning" : "text-muted-foreground")}
+                >
+                  {chainDirty ? "未保存" : routesSavedAt ? `已保存 ${routesSavedAt}` : "已保存"}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!chainDirty || busy || locked}
+                    onClick={discardRoutes}
+                  >
+                    放弃
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!chainDirty || busy || locked}
+                    onClick={() => void saveRoutes()}
+                  >
+                    {savingRoutes ? "保存中…" : "保存"}
+                  </Button>
+                </div>
+              </div>
 
               {/* orphan 提示留在 Router Chain 面板里：问题就是「没被任何链引用」，
                   修法也在这一栏，不该跨栏指路。 */}
@@ -461,17 +668,9 @@ function AgentSection() {
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-2">
-            <Button onClick={() => void save()} disabled={busy || parseError !== null}>
-              {busy ? "保存中…" : "保存"}
-            </Button>
             <Button variant="ghost" onClick={() => void openConfigFile()} disabled={!path}>
               打开配置文件
             </Button>
-            <Button variant="ghost" onClick={() => void load()} disabled={busy}>
-              放弃修改
-            </Button>
-            {/* 分栏容易让人以为能分开存，这里说清楚是一次写两栏。 */}
-            <span className="text-xs text-muted-foreground">一次保存同时写入两个面板</span>
             <span className="text-xs text-muted-foreground">
               {path ? (hash ? "已加载现有配置" : "将新建配置文件") : ""}
             </span>
@@ -484,7 +683,7 @@ function AgentSection() {
             <Textarea
               readOnly
               className="mt-2 min-h-40 font-mono text-xs"
-              value={toTomlPreview(draft)}
+              value={toTomlPreview({ server: saved.server, providers, routes })}
             />
           </details>
         </>

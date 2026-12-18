@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Trash2, X } from "lucide-react";
 
-import { AddButton, IconButton, Input, Select } from "../../components/ui";
+import { AddButton, Button, IconButton, Input, Select, cn } from "../../components/ui";
 import type { RouterWireApi } from "../../lib/api";
 import { Field } from "./Field";
 import { WIRE_APIS, rowId, type ProviderDraft } from "./routerDraft";
@@ -33,11 +33,31 @@ interface ProviderCardProps {
   provider: ProviderDraft;
   /** 凭据里已经有这个 provider 的密钥（改名后按旧 id 也算）。 */
   hasKey: boolean;
+  /** 这张卡片是否有未保存改动。 */
+  dirty: boolean;
+  /** 卡片底部的状态文案：「未保存」或「已保存 HH:mm」。 */
+  statusText: string;
+  saving: boolean;
+  /** 配置文件不是合法 TOML：只读，所有写操作禁用。 */
+  locked: boolean;
   onPatch: (patch: Partial<ProviderDraft>) => void;
+  onSave: () => void;
+  onDiscard: () => void;
   onRemove: () => void;
 }
 
-function ProviderCard({ provider, hasKey, onPatch, onRemove }: ProviderCardProps) {
+function ProviderCard({
+  provider,
+  hasKey,
+  dirty,
+  statusText,
+  saving,
+  locked,
+  onPatch,
+  onSave,
+  onDiscard,
+  onRemove,
+}: ProviderCardProps) {
   // 文件里写着 `auth.type = "none"`。贴了密钥后 Desk 会把这一段删掉，
   // 否则 Router 判定「不鉴权」，密钥永远发不出去。
   const authKind = (provider.extra.auth as { type?: unknown } | undefined)?.type;
@@ -52,6 +72,7 @@ function ProviderCard({ provider, hasKey, onPatch, onRemove }: ProviderCardProps
         label="删除这个 provider"
         tone="danger"
         className="absolute top-2 right-2"
+        disabled={locked || saving}
         onClick={onRemove}
       >
         <Trash2 size={14} strokeWidth={1.75} aria-hidden />
@@ -205,6 +226,30 @@ function ProviderCard({ provider, hasKey, onPatch, onRemove }: ProviderCardProps
       <p className="mt-3 text-xs text-muted-foreground">
         上游地址填 OpenAI 兼容前缀，例如 https://relay.example.com/v1
       </p>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+        <span className={cn("text-xs", dirty ? "text-warning" : "text-muted-foreground")}>
+          {statusText}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!dirty || saving || locked}
+            onClick={onDiscard}
+          >
+            放弃
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!dirty || saving || locked}
+            onClick={onSave}
+          >
+            {saving ? "保存中…" : "保存"}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

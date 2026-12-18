@@ -14,8 +14,7 @@ use super::{
     dto::{
         AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
         DeleteRouterProviderInput, GatewayReloadOutcome, RenameAgentConversationInput,
-        RouterProviderKeyInput, SaveRouterConfigInput, SaveRouterProviderInput,
-        SaveRouterRoutesInput, SendAgentMessageInput, parse_input,
+        SaveRouterProviderInput, SaveRouterRoutesInput, SendAgentMessageInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -247,31 +246,6 @@ pub fn get_agent_router_config(
     get_agent_router_config_in(&service)
 }
 
-/// 保存网关配置：形状校验过了就落盘。
-///
-/// 不再起 `--check` 子进程，也不再在保存里等网关重载——那两步都可能无界等待，
-/// 表现是「按钮一直转圈」。重载是独立命令，失败只提示，不影响「已保存」。
-///
-/// 形状校验不通过也返回 `Ok`（`saved == false` + 一句定位到字段的话）：
-/// 那是用户改一改就能过的情况，不该被包成「命令失败」。
-pub(super) fn save_agent_router_config_in(
-    service: &RouterConfigService,
-    input: SaveRouterConfigInput,
-) -> CommandResult<SaveOutcome> {
-    let (config, expected_hash) = input.validate()?;
-    service
-        .save(&config, expected_hash.as_deref())
-        .map_err(CommandError::internal)
-}
-
-#[tauri::command]
-pub fn save_agent_router_config(
-    service: State<'_, Arc<RouterConfigService>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<SaveOutcome> {
-    save_agent_router_config_in(&service, parse_input(input)?)
-}
-
 /// 让运行中的网关重新读配置。保存成功后由界面单独调用。
 ///
 /// 整体 8 秒封顶（应用层自己还有 6 秒）：`/admin/reload` 失败会升级成「停掉自己
@@ -356,23 +330,4 @@ pub fn save_router_routes(
     input: Option<serde_json::Value>,
 ) -> CommandResult<SaveOutcome> {
     save_router_routes_in(&service, parse_input(input)?)
-}
-
-/// 存 / 迁移 / 删除 provider 密钥。返回「现在是否有密钥」，不回声任何内容。
-pub(super) fn save_agent_router_key_in(
-    service: &RouterConfigService,
-    input: RouterProviderKeyInput,
-) -> CommandResult<bool> {
-    let (provider_id, previous_id, key, clear) = input.validate()?;
-    service
-        .save_key(&provider_id, &key, previous_id.as_deref(), clear)
-        .map_err(CommandError::internal)
-}
-
-#[tauri::command]
-pub fn save_agent_router_key(
-    service: State<'_, Arc<RouterConfigService>>,
-    input: Option<serde_json::Value>,
-) -> CommandResult<bool> {
-    save_agent_router_key_in(&service, parse_input(input)?)
 }

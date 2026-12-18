@@ -42,14 +42,6 @@ export interface Draft {
   routes: RouteDraft[];
 }
 
-/** 一次保存要写进 Credential Manager 的动作。 */
-export interface KeyMutation {
-  providerId: string;
-  previousId: string | null;
-  key: string;
-  clear: boolean;
-}
-
 /**
  * Desk 认识的 provider 字段。其余键一律进 `extra` 原样回传。
  *
@@ -136,66 +128,68 @@ export function toDraft(config: RouterConfig): Draft {
   };
 }
 
+/** 单个 provider 表单 → `router.toml` 结构。空值统一收敛成省略，避免无意义的 diff。 */
+export function toProviderConfig(provider: ProviderDraft): RouterProviderConfig {
+  const models: Record<string, string> = {};
+  for (const row of provider.modelRows) {
+    const client = row.client.trim();
+    if (!client) continue;
+    models[client] = row.upstream.trim();
+  }
+  return {
+    // 不认识的字段放前面：显式字段同名时以表单为准。
+    ...provider.extra,
+    id: provider.id.trim(),
+    name: provider.name?.trim() ? provider.name.trim() : null,
+    base_url: provider.base_url.trim(),
+    wire_api: provider.wire_api,
+    // 不在这里编名字：已有值原样带回（手工配过的名字和凭据条目是配对的），
+    // 空值留给后端——它知道这个 provider 到底有没有密钥。
+    api_key_env: provider.api_key_env?.trim() ? provider.api_key_env.trim() : null,
+    models,
+    max_concurrency: provider.max_concurrency,
+    max_queue: provider.max_queue,
+    queue_timeout_ms: provider.queue_timeout_ms,
+    cooldown_ms: provider.cooldown_ms,
+    failure_threshold: provider.failure_threshold,
+  };
+}
+
+/** 路由草稿 → `router.toml` 结构。模型名与链里的空白在这里收口。 */
+export function toRouteConfigs(routes: RouteDraft[]): RouterRouteConfig[] {
+  return routes.map((route) => ({
+    model: route.model.trim(),
+    chain: route.chain.map((id) => id.trim()).filter(Boolean),
+  }));
+}
+
 /** 表单 → `router.toml` 结构。空值统一收敛成省略，避免生成无意义的 diff。 */
 export function toConfig(draft: Draft): RouterConfig {
   return {
     server: draft.server,
-    providers: draft.providers.map((provider) => {
-      const models: Record<string, string> = {};
-      for (const row of provider.modelRows) {
-        const client = row.client.trim();
-        if (!client) continue;
-        models[client] = row.upstream.trim();
-      }
-      return {
-        // 不认识的字段放前面：显式字段同名时以表单为准。
-        ...provider.extra,
-        id: provider.id.trim(),
-        name: provider.name?.trim() ? provider.name.trim() : null,
-        base_url: provider.base_url.trim(),
-        wire_api: provider.wire_api,
-        // 不在这里编名字：已有值原样带回（手工配过的名字和凭据条目是配对的），
-        // 空值留给后端——它知道这个 provider 到底有没有密钥。
-        api_key_env: provider.api_key_env?.trim() ? provider.api_key_env.trim() : null,
-        models,
-        max_concurrency: provider.max_concurrency,
-        max_queue: provider.max_queue,
-        queue_timeout_ms: provider.queue_timeout_ms,
-        cooldown_ms: provider.cooldown_ms,
-        failure_threshold: provider.failure_threshold,
-      };
-    }),
-    routes: draft.routes.map((route) => ({
-      model: route.model.trim(),
-      chain: route.chain,
-    })),
+    providers: draft.providers.map(toProviderConfig),
+    routes: toRouteConfigs(draft.routes),
   };
 }
 
 /**
- * 一次保存要先写哪些凭据。
+ * provider 卡片是否有未保存改动。
  *
- * 顺序有意义：先写（含把改名前的凭据搬到新 id）再删除，配置落盘时网关才可能重载，
- * 那时密钥必须已经就位。没输入、没勾删除、也没改名的 provider 一概不碰。
+ * 新卡片没有基线，永远算未保存；密钥单独看——输入了新密钥或勾了移除都算改动。
+ * 其余字段按归一化后的配置比较，空白差异不算改动。
  */
-export function collectKeyMutations(draft: Draft, removedIds: string[]): KeyMutation[] {
-  const mutations: KeyMutation[] = [];
-  for (const provider of draft.providers) {
-    const providerId = provider.id.trim();
-    if (!providerId) continue;
-    const renamed = provider.originalId !== "" && provider.originalId !== providerId;
-    if (!provider.keyInput.trim() && !provider.keyClear && !renamed) continue;
-    mutations.push({
-      providerId,
-      previousId: provider.originalId || null,
-      key: provider.keyInput,
-      clear: provider.keyClear,
-    });
-  }
-  for (const providerId of removedIds) {
-    mutations.push({ providerId, previousId: null, key: "", clear: true });
-  }
-  return mutations;
+export function isProviderDirty(
+  draft: ProviderDraft,
+  baseline: ProviderDraft | undefined,
+): boolean {
+  if (!baseline) return true;
+  if (draft.keyClear || draft.keyInput.trim() !== "") return true;
+  return JSON.stringify(toProviderConfig(draft)) !== JSON.stringify(toProviderConfig(baseline));
+}
+
+/** 路由面板是否有未保存改动：按归一化后的路由比较，空白差异不算改动。 */
+export function routesDirty(routes: RouteDraft[], baseline: RouteDraft[]): boolean {
+  return JSON.stringify(toRouteConfigs(routes)) !== JSON.stringify(toRouteConfigs(baseline));
 }
 
 /**
