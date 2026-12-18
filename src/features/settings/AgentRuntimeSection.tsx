@@ -1,24 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Badge, Button, StatusIcon, type StatusTone } from "../../components/ui";
+import { Badge, Button, StatusIcon, cn, type StatusTone } from "../../components/ui";
 import {
+  getAgentPreferences,
   listAgentProviders,
   probeAgentProviders,
+  setAgentProvider,
   type AgentHarness,
+  type AgentPreferences,
   type AgentProbeStatus,
   type AgentProvider,
 } from "../../lib/api";
+import { HARNESS_PRIORITY, resolveCurrentProvider } from "./agentRuntimeChoice";
+import Section from "./Section";
 
 /**
- * 内置 Agent 运行时的只读状态。
+ * 内置 Agent 运行时的状态与「当前 Agent」选择。
  *
- * 四条约束决定了这里的形状：
- * 1. **没有可编辑项。** 命令、参数、环境变量都是 Desk 的实现细节：TomatoAgent 随包
- *    分发，Codex 由 `npx` 拉起。v1.0.1 起它们每次启动由后端重新解析，界面只报结果。
- *    旧版本把绝对路径存进库并展示出来，Node 或 target 目录一变就永远显示「命令缺失」。
+ * 五条约束决定了这里的形状：
+ * 1. **只选当前 Agent，不编辑描述符。** 命令、参数、环境变量都是 Desk 的实现细节：
+ *    TomatoAgent 随包分发，Codex 由 `npx` 拉起。v1.0.1 起它们每次启动由后端重新解析，
+ *    界面只报结果。旧版本把绝对路径存进库并展示出来，Node 或 target 目录一变就永远
+ *    显示「命令缺失」。
  * 2. **探测是真起进程。** 结论分四档，每一种对应一个不同的下一步动作。
- * 3. **默认项要标出来。** 不可用的内置项会被跳过，用户得知道对话页实际会用谁。
- * 4. **结论用图标说。** 每行只留「名字 + 状态图标 + 两字标签」，原来那句解释进
+ * 3. **选择会持久化。** 选中的 harness 写进 `app_settings`，新对话由后端按它解析；
+ *    未保存过选择（或选择已失效）时高亮自动挑出的那个并标「自动」。
+ * 4. **默认项要标出来。** 不可用的内置项会被跳过，用户得知道对话页实际会用谁。
+ * 5. **结论用图标说。** 每行只留「名字 + 状态图标 + 两字标签」，原来那句解释进
  *    `title`——状态是扫一眼的信息，不该占一整行。
  */
 
@@ -27,13 +35,6 @@ const HARNESS_LABELS: Record<AgentHarness, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   custom: "自定义",
-};
-
-const HARNESS_PRIORITY: Record<AgentHarness, number> = {
-  tomato_agent: 0,
-  codex: 1,
-  opencode: 2,
-  custom: 3,
 };
 
 const PROBE_MARKS: Record<AgentProbeStatus, { tone: StatusTone; text: string; hint: string }> = {
@@ -48,41 +49,26 @@ const PROBE_MARKS: Record<AgentProbeStatus, { tone: StatusTone; text: string; hi
   failed: { tone: "danger", text: "握手失败", hint: "进程起来了但没握手成功，常见是版本不兼容。" },
 };
 
-/**
- * 与后端 `pick_default_provider` 同一条规则：先排除本机跑不起来的，
- * 再按「探测通过优先 → harness 优先级 → id」排序。
- *
- * 前端算一遍只为了标「默认」徽标；真源在后端，规则变化时两处都要改。
- */
-function pickDefault(list: AgentProvider[]): AgentProvider | null {
-  const candidates = list.filter((provider) => provider.enabled);
-  if (candidates.length === 0) return null;
-  return [...candidates].sort(
-    (left, right) =>
-      Number(isUnavailable(left.probeStatus)) - Number(isUnavailable(right.probeStatus)) ||
-      Number(left.probeStatus !== "ok") - Number(right.probeStatus !== "ok") ||
-      HARNESS_PRIORITY[left.harness] - HARNESS_PRIORITY[right.harness] ||
-      left.id.localeCompare(right.id),
-  )[0];
-}
-
-function isUnavailable(status: AgentProbeStatus): boolean {
-  return status === "missing" || status === "not_installed";
-}
-
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 function AgentRuntimeSection() {
   const [providers, setProviders] = useState<AgentProvider[]>([]);
+  const [preferences, setPreferences] = useState<AgentPreferences | null>(null);
   const [probing, setProbing] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setProviders(await listAgentProviders());
+      const [nextProviders, nextPreferences] = await Promise.all([
+        listAgentProviders(),
+        getAgentPreferences(),
+      ]);
+      setProviders(nextProviders);
+      setPreferences(nextPreferences);
     } catch (error) {
       setFailed(true);
       setMessage(describeError(error));
@@ -103,7 +89,10 @@ function AgentRuntimeSection() {
     [providers],
   );
 
-  const defaultProvider = useMemo(() => pickDefault(providers), [providers]);
+  const { current, auto } = useMemo(
+    () => resolveCurrentProvider(providers, preferences?.selectedProviderId ?? null),
+    [providers, preferences],
+  );
 
   const reprobe = useCallback(async () => {
     setProbing(true);
@@ -120,20 +109,33 @@ function AgentRuntimeSection() {
     }
   }, []);
 
+  const choose = useCallback(async (providerId: string) => {
+    setSavingId(providerId);
+    setFailed(false);
+    setMessage(null);
+    try {
+      setPreferences(await setAgentProvider(providerId));
+    } catch (error) {
+      setFailed(true);
+      setMessage(describeError(error));
+    } finally {
+      setSavingId(null);
+    }
+  }, []);
+
   return (
-    <section className="py-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-bold tracking-tight">Agent Runtime</h3>
-        </div>
+    <Section
+      title="Agent Runtime"
+      description="当前 Agent：新对话会使用选中的 harness；未选择时自动使用探测通过的优先项。"
+      action={
         <Button size="sm" variant="outline" disabled={probing} onClick={() => void reprobe()}>
           {probing ? "探测中…" : "重新探测"}
         </Button>
-      </div>
-
+      }
+    >
       {message ? (
         <p
-          className={`mt-3 text-xs leading-5 ${failed ? "text-destructive" : "text-muted-foreground"}`}
+          className={`mb-2 text-xs leading-5 ${failed ? "text-destructive" : "text-muted-foreground"}`}
           role={failed ? "alert" : "status"}
         >
           {message}
@@ -141,37 +143,60 @@ function AgentRuntimeSection() {
       ) : null}
 
       {ordered.length === 0 ? (
-        <p className="mt-3 text-sm text-muted-foreground">还没有可用的 Agent</p>
+        <p className="text-sm text-muted-foreground">还没有可用的 Agent</p>
       ) : (
-        <div className="mt-3 divide-y divide-border border-y border-border">
+        <div
+          className="divide-y divide-border border-y border-border"
+          role="radiogroup"
+          aria-label="当前 Agent"
+        >
           {ordered.map((provider) => {
             const mark = PROBE_MARKS[provider.probeStatus];
+            const selected = current?.id === provider.id;
+            const locked = !provider.enabled || savingId !== null;
             return (
               <div key={provider.id} className="py-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className="text-sm">{provider.label}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {HARNESS_LABELS[provider.harness]}
+                <label
+                  className={cn(
+                    "flex items-start gap-3",
+                    locked ? "cursor-not-allowed" : "cursor-pointer",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="agent-provider"
+                    className="mt-0.5 size-4 shrink-0 accent-primary disabled:cursor-not-allowed"
+                    checked={selected}
+                    disabled={locked}
+                    aria-label={`当前 Agent：${provider.label}`}
+                    onChange={() => void choose(provider.id)}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                        <span className="text-sm">{provider.label}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {HARNESS_LABELS[provider.harness]}
+                        </span>
+                        {selected && auto ? <Badge tone="neutral">自动</Badge> : null}
+                        {!provider.enabled ? <Badge tone="outline">已禁用</Badge> : null}
+                      </span>
+                      <StatusIcon tone={mark.tone} label={mark.text} title={mark.hint} />
                     </span>
-                    {defaultProvider?.id === provider.id ? (
-                      <Badge tone="neutral">默认</Badge>
+                    {/* 只有真的出错才值得占一行：结论本身已经由图标说完。 */}
+                    {provider.lastError ? (
+                      <span className="mt-1 block text-xs leading-5 break-words text-warning">
+                        {provider.lastError}
+                      </span>
                     ) : null}
-                  </div>
-                  <StatusIcon tone={mark.tone} label={mark.text} title={mark.hint} />
-                </div>
-                {/* 只有真的出错才值得占一行：结论本身已经由图标说完。 */}
-                {provider.lastError ? (
-                  <p className="mt-1 text-xs leading-5 break-words text-warning">
-                    {provider.lastError}
-                  </p>
-                ) : null}
+                  </span>
+                </label>
               </div>
             );
           })}
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
