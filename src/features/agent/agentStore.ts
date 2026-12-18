@@ -9,11 +9,14 @@ import {
   createAgentConversation,
   deleteAgentConversation,
   getAgentMessages,
+  getAgentPreferences,
   listAgentConversations,
   probeAgentProviders,
   regenerateAgentConversationTitle,
   renameAgentConversation,
   sendAgentMessage,
+  setAgentConversationModel,
+  setAgentLastModel,
 } from "../../lib/api";
 import { createAgentStore, type AgentGateway } from "./agentStoreCore";
 
@@ -27,6 +30,9 @@ const gateway: AgentGateway = {
   renameConversation: (conversationId, title) => renameAgentConversation(conversationId, title),
   regenerateTitle: (conversationId) => regenerateAgentConversationTitle(conversationId),
   probe: () => probeAgentProviders(),
+  getPreferences: () => getAgentPreferences(),
+  setLastModel: (model) => setAgentLastModel(model),
+  setConversationModel: (conversationId, model) => setAgentConversationModel(conversationId, model),
 };
 
 export const agentStore = createAgentStore(gateway);
@@ -38,4 +44,4 @@ export type {
   AgentToolEntry,
   NewConversationChoice,
 } from "./agentStoreCore";
-export { MESSAGE_WINDOW, hasUsableProvider } from "./agentStoreCore";
+export { MESSAGE_WINDOW, activeModelOf, hasUsableProvider } from "./agentStoreCore";

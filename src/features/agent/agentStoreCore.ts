@@ -15,6 +15,7 @@ import type {
   AgentMessage,
   AgentMessagePart,
   AgentMessageStatus,
+  AgentPreferences,
   AgentProvider,
   AgentStreamBatch,
   AgentStreamPart,
@@ -40,6 +41,9 @@ export interface AgentGateway {
   renameConversation(conversationId: string, title: string): Promise<AgentConversationSummary>;
   regenerateTitle(conversationId: string): Promise<AgentConversationSummary | null>;
   probe(): Promise<AgentProvider[]>;
+  getPreferences(): Promise<AgentPreferences>;
+  setLastModel(model: string): Promise<AgentPreferences>;
+  setConversationModel(conversationId: string, model: string): Promise<AgentConversationSummary>;
 }
 
 /** 工具时间线的一项；由 `tool_call` 与 `tool_result` 合并而来。 */
@@ -61,6 +65,8 @@ export interface AgentState {
   activeId: string | null;
   messages: AgentMessageView[];
   providers: AgentProvider[];
+  /** 对话偏好：记忆模型等；新对话的模型选择器显示它。 */
+  preferences: AgentPreferences;
   /** 首屏加载中；发送与取消各自有局部状态，不共用它。 */
   loading: boolean;
   error: string | null;
@@ -88,15 +94,28 @@ export interface AgentStore {
   renameConversation(id: string, title: string): Promise<boolean>;
   /** 手动重新生成标题；成功返回 true，失败保留原标题。 */
   regenerateTitle(id: string): Promise<boolean>;
+  /** 切换当前会话的模型；新对话同时写入全局记忆。 */
+  setModel(model: string): Promise<boolean>;
+  /**
+   * 同步网关当前可用的模型列表（仅 `ready` 且非空时传入，其余传 `null`）。
+   * 列表变化时对当前会话做静默回退，不弹提示。
+   */
+  syncModels(models: string[] | null): Promise<void>;
   retry(messageId: string): Promise<void>;
   applyBatch(batch: AgentStreamBatch): void;
 }
+
+const initialPreferences: AgentPreferences = {
+  selectedProviderId: null,
+  lastModel: null,
+};
 
 const initialState: AgentState = {
   conversations: [],
   activeId: null,
   messages: [],
   providers: [],
+  preferences: initialPreferences,
   loading: true,
   error: null,
   streamingId: null,
@@ -106,6 +125,26 @@ const initialState: AgentState = {
 /** harness 可用：至少有一个描述符探测通过。 */
 export function hasUsableProvider(providers: AgentProvider[]): boolean {
   return providers.some((provider) => provider.enabled && provider.probeStatus === "ok");
+}
+
+/** 还没说过话的会话按「新对话」处理：模型跟随全局记忆，而不是会话自己的历史。 */
+export function isNewConversation(
+  conversation: Pick<AgentConversationSummary, "lastMessageAt">,
+): boolean {
+  return conversation.lastMessageAt === null;
+}
+
+/**
+ * 输入框里显示的模型：新对话看记忆模型（没有记忆时退回会话自身），
+ * 旧对话只看会话自己的 `model`。
+ */
+export function activeModelOf(state: AgentState): string {
+  const conversation = state.conversations.find((item) => item.id === state.activeId);
+  if (!conversation) return "";
+  if (isNewConversation(conversation)) {
+    return state.preferences.lastModel ?? conversation.model;
+  }
+  return conversation.model;
 }
 
 function toView(message: AgentMessage): AgentMessageView {
@@ -242,6 +281,10 @@ function applyTitleUpdates(
 export function createAgentStore(gateway: AgentGateway): AgentStore {
   let state: AgentState = initialState;
   let limit = MESSAGE_WINDOW;
+  /** 网关当前认的模型列表；网关未就绪或列表为空时是 `null`，此时不做任何回退。 */
+  let liveModels: string[] | null = null;
+  /** 正在落库静默回退的会话，避免同一会话并发写两次。 */
+  const reconciling = new Set<string>();
 
   const listeners = new Set<() => void>();
   const messageListeners = new Map<string, Set<() => void>>();
@@ -252,6 +295,68 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
     for (const listener of listeners) listener();
     for (const id of new Set(changedMessages)) {
       messageListeners.get(id)?.forEach((listener) => listener());
+    }
+  }
+
+  /** 把后端返回的会话摘要写回列表；会话已不在列表时不强行插回去。 */
+  function patchConversation(updated: AgentConversationSummary): void {
+    if (!state.conversations.some((item) => item.id === updated.id)) return;
+    setState({ conversations: replaceConversation(state.conversations, updated) });
+  }
+
+  async function writeConversationModel(conversationId: string, model: string): Promise<void> {
+    const updated = await gateway.setConversationModel(conversationId, model);
+    patchConversation(updated);
+  }
+
+  /**
+   * 静默回退：当前会话记的模型不在网关列表里时，直接改成第一个可用模型。
+   *
+   * 只在 `liveModels` 非空时生效——网关没就绪或列表为空时保持原值不动，
+   * 不能拿配置里的模型去猜。失败也不写 `error`、不打断对话：下次列表刷新
+   * 或重新选中会话时会再试一次。
+   */
+  async function reconcileModel(conversationId: string): Promise<void> {
+    if (!liveModels || liveModels.length === 0) return;
+    if (state.streamingId !== null && state.activeId === conversationId) return;
+    if (reconciling.has(conversationId)) return;
+    const conversation = state.conversations.find((item) => item.id === conversationId);
+    if (!conversation) return;
+
+    const first = liveModels[0];
+    if (isNewConversation(conversation)) {
+      // 新对话的模型来自全局记忆；记忆为空时看会话自身。
+      const memory = state.preferences.lastModel?.trim() || null;
+      const current = memory ?? conversation.model.trim();
+      const target = current && liveModels.includes(current) ? current : first;
+      const conversationNeedsWrite = conversation.model !== target;
+      const memoryNeedsWrite = state.preferences.lastModel !== target;
+      if (!conversationNeedsWrite && !memoryNeedsWrite) return;
+      reconciling.add(conversationId);
+      try {
+        if (conversationNeedsWrite) await writeConversationModel(conversationId, target);
+        if (memoryNeedsWrite) {
+          const preferences = await gateway.setLastModel(target);
+          setState({ preferences });
+        }
+      } catch {
+        // 静默回退失败不提示；保持原值，下次再试。
+      } finally {
+        reconciling.delete(conversationId);
+      }
+      return;
+    }
+
+    const current = conversation.model.trim();
+    if (current && liveModels.includes(current)) return;
+    if (conversation.model === first) return;
+    reconciling.add(conversationId);
+    try {
+      await writeConversationModel(conversationId, first);
+    } catch {
+      // 同上。
+    } finally {
+      reconciling.delete(conversationId);
     }
   }
 
@@ -314,17 +419,21 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
 
     async bootstrap() {
       setState({ loading: true, error: null });
-      const [providers, conversations] = await Promise.allSettled([
+      const [providers, conversations, preferences] = await Promise.allSettled([
         gateway.probe(),
         gateway.listConversations(),
+        gateway.getPreferences(),
       ]);
 
       const resolvedProviders = providers.status === "fulfilled" ? providers.value : [];
       const resolvedConversations = conversations.status === "fulfilled" ? conversations.value : [];
+      const resolvedPreferences =
+        preferences.status === "fulfilled" ? preferences.value : state.preferences;
 
       setState({
         providers: resolvedProviders,
         conversations: resolvedConversations,
+        preferences: resolvedPreferences,
         loading: false,
       });
 
@@ -344,6 +453,8 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       } catch (error) {
         setState({ error: error instanceof Error ? error.message : "加载消息失败" });
       }
+      // 进入会话时做一次静默回退：网关未就绪时这里是空操作。
+      await reconcileModel(id);
     },
 
     async createConversation(choice) {
@@ -443,6 +554,39 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       } finally {
         setState({ regeneratingId: null });
       }
+    },
+
+    async setModel(model) {
+      const trimmed = model.trim();
+      const conversationId = state.activeId;
+      if (!conversationId || !trimmed) return false;
+      // 流式生成中禁止切换：后端也会拒绝，界面层先拦住。
+      if (state.streamingId !== null) return false;
+      const conversation = state.conversations.find((item) => item.id === conversationId);
+      if (!conversation) return false;
+      try {
+        const updated = await gateway.setConversationModel(conversationId, trimmed);
+        patchConversation(updated);
+        // 新对话的选择同时写进全局记忆；旧对话只改自己的 model。
+        if (isNewConversation(conversation)) {
+          const preferences = await gateway.setLastModel(trimmed);
+          setState({ preferences, error: null });
+        } else {
+          setState({ error: null });
+        }
+        return true;
+      } catch (error) {
+        setState({ error: error instanceof Error ? error.message : "切换模型失败" });
+        return false;
+      }
+    },
+
+    async syncModels(models) {
+      const cleaned = (models ?? []).map((model) => model.trim()).filter(Boolean);
+      liveModels = cleaned.length > 0 ? cleaned : null;
+      if (!liveModels) return;
+      if (!state.activeId) return;
+      await reconcileModel(state.activeId);
     },
 
     async retry(messageId) {

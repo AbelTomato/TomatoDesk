@@ -197,6 +197,37 @@ export function regenerateAgentConversationTitle(
   return call("regenerate_agent_conversation_title", { input: { conversationId } });
 }
 
+/** 对话偏好：设置页选定的 harness（`null` 为自动）与新对话记忆的模型。 */
+export interface AgentPreferences {
+  selectedProviderId: string | null;
+  lastModel: string | null;
+}
+
+export function getAgentPreferences(): Promise<AgentPreferences> {
+  return call("get_agent_preferences");
+}
+
+/** 设置页选择当前 harness；传 `null` 恢复自动挑选。 */
+export function setAgentProvider(providerId: string | null): Promise<AgentPreferences> {
+  return call("set_agent_provider", { input: { providerId } });
+}
+
+/** 记住新对话选中的模型。 */
+export function setAgentLastModel(model: string): Promise<AgentPreferences> {
+  return call("set_agent_last_model", { input: { model } });
+}
+
+/**
+ * 切换会话模型：生成中会被后端拒绝。下一次发送时按新模型重建 harness 进程，
+ * 并沿用既有的最近几轮重放机制。
+ */
+export function setAgentConversationModel(
+  conversationId: string,
+  model: string,
+): Promise<AgentConversation> {
+  return call("set_agent_conversation_model", { input: { conversationId, model } });
+}
+
 /** 探测 harness：能起进程并握手成功才算 `ok`。 */
 export function probeAgentProviders(): Promise<AgentProvider[]> {
   return call("probe_agent_providers");

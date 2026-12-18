@@ -3,10 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   AgentConversationSummary,
   AgentMessage,
+  AgentPreferences,
   AgentProvider,
   AgentStreamBatch,
 } from "../../lib/api";
-import { createAgentStore, hasUsableProvider, type AgentGateway } from "./agentStoreCore";
+import {
+  activeModelOf,
+  createAgentStore,
+  hasUsableProvider,
+  type AgentGateway,
+} from "./agentStoreCore";
 
 function message(overrides: Partial<AgentMessage> = {}): AgentMessage {
   return {
@@ -70,9 +76,28 @@ function gateway(overrides: Partial<AgentGateway> = {}): AgentGateway {
     }),
     regenerateTitle: async () => null,
     probe: async () => [provider("ok")],
+    getPreferences: async () => ({ selectedProviderId: null, lastModel: null }),
+    setLastModel: async (model) => ({ selectedProviderId: null, lastModel: model }),
+    setConversationModel: async (conversationId, model) => ({
+      ...conversation,
+      id: conversationId,
+      model,
+    }),
     ...overrides,
   };
 }
+
+function preferences(lastModel: string | null): AgentPreferences {
+  return { selectedProviderId: null, lastModel };
+}
+
+/** 说过话的旧会话：模型切换只改会话自身，不写全局记忆。 */
+const oldConversation: AgentConversationSummary = {
+  ...conversation,
+  id: "c-old",
+  model: "m1",
+  lastMessageAt: "2026-12-02T00:00:00.000Z",
+};
 
 function batch(overrides: Partial<AgentStreamBatch> = {}): AgentStreamBatch {
   return {
@@ -417,5 +442,177 @@ describe("agentStore", () => {
     expect(store.getSnapshot().regeneratingId).toBeNull();
     expect(store.getSnapshot().conversations[0].title).toBe("新对话");
     expect(store.getSnapshot().error).toBe("网关未就绪");
+  });
+
+  it("旧对话切模型只更新会话自己的 model", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...oldConversation,
+      id,
+      model,
+    }));
+    const setLastModel = vi.fn(async (model: string) => preferences(model));
+    const store = createAgentStore(
+      gateway({
+        listConversations: async () => [oldConversation],
+        setConversationModel,
+        setLastModel,
+      }),
+    );
+    await store.bootstrap();
+
+    await expect(store.setModel("m2")).resolves.toBe(true);
+
+    expect(setConversationModel).toHaveBeenCalledWith("c-old", "m2");
+    expect(setLastModel).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].model).toBe("m2");
+    expect(store.getSnapshot().preferences.lastModel).toBeNull();
+  });
+
+  it("新对话切模型同时写入全局记忆", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...conversation,
+      id,
+      model,
+    }));
+    const setLastModel = vi.fn(async (model: string) => preferences(model));
+    const store = createAgentStore(gateway({ setConversationModel, setLastModel }));
+    await store.bootstrap();
+
+    await expect(store.setModel("m2")).resolves.toBe(true);
+
+    expect(setConversationModel).toHaveBeenCalledWith("c1", "m2");
+    expect(setLastModel).toHaveBeenCalledWith("m2");
+    expect(store.getSnapshot().conversations[0].model).toBe("m2");
+    expect(store.getSnapshot().preferences.lastModel).toBe("m2");
+  });
+
+  it("流式生成中拒绝切换模型", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...oldConversation,
+      id,
+      model,
+    }));
+    const store = createAgentStore(
+      gateway({
+        listConversations: async () => [oldConversation],
+        setConversationModel,
+      }),
+    );
+    await store.bootstrap();
+    await store.send("再来一轮");
+    expect(store.getSnapshot().streamingId).not.toBeNull();
+
+    await expect(store.setModel("m2")).resolves.toBe(false);
+    expect(setConversationModel).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].model).toBe("m1");
+  });
+
+  it("activeModelOf：新对话看记忆模型，旧对话看会话 model", async () => {
+    const oldStore = createAgentStore(
+      gateway({
+        listConversations: async () => [oldConversation],
+        getPreferences: async () => preferences("m2"),
+      }),
+    );
+    await oldStore.bootstrap();
+    expect(activeModelOf(oldStore.getSnapshot())).toBe("m1");
+
+    const newStore = createAgentStore(gateway({ getPreferences: async () => preferences("m2") }));
+    await newStore.bootstrap();
+    expect(newStore.getSnapshot().activeId).toBe("c1");
+    expect(activeModelOf(newStore.getSnapshot())).toBe("m2");
+  });
+
+  it("网关未就绪时同步空模型列表不做静默回退", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...oldConversation,
+      id,
+      model,
+    }));
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [oldConversation], setConversationModel }),
+    );
+    await store.bootstrap();
+
+    await store.syncModels(null);
+    await store.syncModels([]);
+
+    expect(setConversationModel).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].model).toBe("m1");
+  });
+
+  it("旧会话模型不在网关列表时静默改成第一个可用模型", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...oldConversation,
+      id,
+      model,
+    }));
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [oldConversation], setConversationModel }),
+    );
+    await store.bootstrap();
+
+    await store.syncModels(["m3", "m4"]);
+
+    expect(setConversationModel).toHaveBeenCalledWith("c-old", "m3");
+    expect(store.getSnapshot().conversations[0].model).toBe("m3");
+    expect(store.getSnapshot().error).toBeNull();
+  });
+
+  it("旧会话模型仍在列表里时不改动", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...oldConversation,
+      id,
+      model,
+    }));
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [oldConversation], setConversationModel }),
+    );
+    await store.bootstrap();
+
+    await store.syncModels(["m2", "m1"]);
+
+    expect(setConversationModel).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].model).toBe("m1");
+  });
+
+  it("新对话的记忆模型不在列表时改用第一个可用模型并写回记忆", async () => {
+    const setConversationModel = vi.fn(async (id: string, model: string) => ({
+      ...conversation,
+      id,
+      model,
+    }));
+    const setLastModel = vi.fn(async (model: string) => preferences(model));
+    const store = createAgentStore(
+      gateway({
+        getPreferences: async () => preferences("m-old"),
+        setConversationModel,
+        setLastModel,
+      }),
+    );
+    await store.bootstrap();
+
+    await store.syncModels(["m3", "m4"]);
+
+    expect(setConversationModel).toHaveBeenCalledWith("c1", "m3");
+    expect(setLastModel).toHaveBeenCalledWith("m3");
+    expect(store.getSnapshot().conversations[0].model).toBe("m3");
+    expect(store.getSnapshot().preferences.lastModel).toBe("m3");
+    expect(activeModelOf(store.getSnapshot())).toBe("m3");
+  });
+
+  it("静默回退失败不写入错误提示", async () => {
+    const setConversationModel = vi.fn(async () => {
+      throw new Error("正在生成回复，请等这一轮结束后再切换模型");
+    });
+    const store = createAgentStore(
+      gateway({ listConversations: async () => [oldConversation], setConversationModel }),
+    );
+    await store.bootstrap();
+
+    await store.syncModels(["m3"]);
+
+    expect(store.getSnapshot().error).toBeNull();
+    expect(store.getSnapshot().conversations[0].model).toBe("m1");
   });
 });

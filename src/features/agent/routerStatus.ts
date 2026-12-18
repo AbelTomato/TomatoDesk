@@ -1,8 +1,8 @@
 /**
  * 网关状态 → 界面文案。
  *
- * 一条原则：**正常态不占位置**。对话页的顶栏只回答两件事——用哪个 Agent、
- * 用哪个模型。网关的版本、端口、模型数、实例归属都是运维信息，只在出问题时
+ * 一条原则：**正常态不占位置**。对话页顶栏只回答「现在能不能出网」，模型选择器
+ * 已经移进输入框。网关的版本、端口、模型数、实例归属都是运维信息，只在出问题时
  * 才值得占用那一行；平时它们应该待在设置页。
  *
  * 异常态必须分开说，不能合并成「不可用」：用户要据此决定是去启动网关、
@@ -106,6 +106,29 @@ export function routerModeLabel(mode: AgentGatewayReport["status"]["mode"]): str
     case "foreign":
       return "端口被占用";
   }
+}
+
+/**
+ * 静默回退的判据：仅当网关 `ready` 且 `/v1/models` 非空时返回这份列表。
+ *
+ * 网关没就绪或列表为空时返回 `null`——调用方必须保持原值不动，不能拿
+ * `router.toml` 的配置模型去猜网关认不认，否则会在离线时误改会话模型。
+ */
+export function liveModelsFrom(gateway: AgentGatewayReport | null): string[] | null {
+  if (!gateway || gateway.status.mode !== "ready") return null;
+  const models = gateway.status.models.map((model) => model.trim()).filter(Boolean);
+  return models.length > 0 ? models : null;
+}
+
+/**
+ * 选择器的可选模型：网关就绪时用 `/v1/models`（与静默回退同一来源），
+ * 否则回落到 `router.toml` 的配置模型——离线时下拉不该是空的。
+ */
+export function modelOptionsFrom(
+  gateway: AgentGatewayReport | null,
+  configModels: string[],
+): string[] {
+  return liveModelsFrom(gateway) ?? configModels;
 }
 
 /**

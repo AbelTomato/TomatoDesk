@@ -1,12 +1,10 @@
 /**
  * 对话页：左会话列表 + 右消息流 + 输入框。
  *
- * 顶栏只回答两个问题：**用哪个 Agent、用哪个模型**。网关的版本、端口、模型数
- * 是运维信息，正常时不占位置——只在需要用户动手时（未启动、需升级、需令牌、
- * 端口被占、上游熔断）才出一条提示。
- *
- * 两个选择器都只影响「下一次新建」：会话归属在创建时就写进库，改这里不该偷偷
- * 改已有会话。ACP 会话是长进程，换 Agent 或模型必须重建 session，那是 v1.1 的事。
+ * 顶栏只放网关状态与提示：网关的版本、端口、模型数是运维信息，正常时不占位置——
+ * 只在需要用户动手时（未启动、需升级、需令牌、端口被占、上游熔断）才出一条提示。
+ * 模型选择器在输入框底部，Agent（harness）选择在设置页；会话归属在创建时写进库，
+ * 旧会话不换 harness，换 harness 即新会话。
  *
  * 会话侧栏有两种形态，**任何宽度下「新建对话」入口都恰好一个**：
  * - `lg` 以上是常驻栏，可折叠；折叠后常驻挂载、宽度收到 0，入口交给内容区左上角的
@@ -26,7 +24,6 @@ import {
   Button,
   IconButton,
   Row,
-  Select,
   StatusIcon,
   cn,
   type StatusTone,
@@ -38,16 +35,17 @@ import {
   type AgentGatewayReport,
 } from "../../lib/api";
 import { formatRelative } from "../../lib/format";
-import {
-  agentStore,
-  hasUsableProvider,
-  MESSAGE_WINDOW,
-  type NewConversationChoice,
-} from "./agentStore";
+import { activeModelOf, agentStore, hasUsableProvider, MESSAGE_WINDOW } from "./agentStore";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
-import { describeProviders, describeRouter, modelsFromConfig } from "./routerStatus";
+import {
+  describeProviders,
+  describeRouter,
+  liveModelsFrom,
+  modelOptionsFrom,
+  modelsFromConfig,
+} from "./routerStatus";
 import SidebarRail from "./SidebarRail";
 import { useAgentState } from "./useAgentStore";
 import { useAgentStream } from "./useAgentStream";
@@ -163,8 +161,6 @@ function ChatPage() {
   const [startingGateway, setStartingGateway] = useState(false);
   // 网关离线时的模型兜底：配置里明明有模型，下拉不该是空的。
   const [configModels, setConfigModels] = useState<string[]>([]);
-  // 只影响「下一次新建」：已有会话的归属在创建时就定了，改这里不该偷偷改它们。
-  const [choice, setChoice] = useState<NewConversationChoice>({ providerId: null, model: null });
   const wide = useWideLayout();
   /** 常驻栏是否展开；没有存档时按宽度给默认值（宽屏展开、窄屏收起）。 */
   const [docked, setDocked] = useState<boolean>(
@@ -257,27 +253,30 @@ function ChatPage() {
   const activeConversation = state.conversations.find(
     (conversation) => conversation.id === state.activeId,
   );
+  const model = activeModelOf(state);
 
-  /** 可选 Agent：只列启用的。禁用项选了也建不出会话。 */
-  const providerOptions = useMemo(
-    () => state.providers.filter((provider) => provider.enabled),
-    [state.providers],
-  );
+  /** 静默回退只在网关就绪且 `/v1/models` 非空时生效；否则传 `null` 保持原值。 */
+  const liveModels = useMemo(() => liveModelsFrom(gateway), [gateway]);
+
+  useEffect(() => {
+    void agentStore.syncModels(liveModels);
+  }, [liveModels]);
 
   /**
-   * 可选模型：网关在线时用 `/v1/models`（Router 自己的结论，含路由别名），
+   * 可选模型：网关在线时用 `/v1/models`（与静默回退同一来源），
    * 离线时回落到配置里的模型键。两者都空才是真的没配。
    */
-  const modelOptions = useMemo(() => {
-    const live = gateway?.status.mode === "ready" ? gateway.status.models : [];
-    return live.length > 0 ? live : configModels;
-  }, [gateway, configModels]);
+  const modelOptions = useMemo(
+    () => modelOptionsFrom(gateway, configModels),
+    [gateway, configModels],
+  );
 
   const createConversation = useCallback(() => {
-    void agentStore.createConversation(choice);
+    // harness 与模型都由后端偏好解析：已选 harness / 记忆模型优先，否则自动兜底。
+    void agentStore.createConversation();
     // 抽屉里点「新建」：人要看的是新会话，抽屉留着只会挡住消息区。
     setDrawerOpen(false);
-  }, [choice]);
+  }, []);
 
   const openSidebar = useCallback(() => {
     if (wide) {
@@ -334,7 +333,7 @@ function ChatPage() {
   }, []);
 
   /**
-   * 顶栏只放网关状态与两个选择器。侧栏入口不在这里：收起态的入口是内容区左上角的
+   * 顶栏只放网关状态与提示。侧栏入口不在这里：收起态的入口是内容区左上角的
    * 浮动栏，跟侧栏头部的折叠按钮挨在一起，同一个动作不用隔着整个窗口找两次。
    */
   const actions = useMemo(() => {
@@ -358,44 +357,9 @@ function ChatPage() {
         {providers ? (
           <StatusIcon tone={TONES[providers.tone]} label={providers.label} title={providers.hint} />
         ) : null}
-        {/* Agent 始终可选：只有一项时也显示，用户要能看见「我现在用的是哪个」。 */}
-        <Select
-          aria-label="新会话使用的 Agent"
-          title="新会话使用的 Agent（只影响新建会话）"
-          className="max-w-36"
-          value={choice.providerId ?? ""}
-          disabled={providerOptions.length === 0}
-          onChange={(event) =>
-            setChoice((prev) => ({ ...prev, providerId: event.target.value || null }))
-          }
-        >
-          <option value="">{providerOptions.length === 0 ? "Unavailable" : "Auto"}</option>
-          {providerOptions.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.label}
-            </option>
-          ))}
-        </Select>
-        <Select
-          aria-label="新会话使用的模型"
-          title="新会话使用的模型（只影响新建会话）"
-          className="max-w-40"
-          value={choice.model ?? ""}
-          disabled={modelOptions.length === 0}
-          onChange={(event) =>
-            setChoice((prev) => ({ ...prev, model: event.target.value || null }))
-          }
-        >
-          <option value="">{modelOptions.length === 0 ? "未配置模型" : "默认模型"}</option>
-          {modelOptions.map((model) => (
-            <option key={model} value={model}>
-              {model}
-            </option>
-          ))}
-        </Select>
       </div>
     );
-  }, [gateway, startingGateway, providerOptions, modelOptions, choice, startGateway]);
+  }, [gateway, startingGateway, startGateway]);
 
   useToolbarSlot({
     title: "对话",
@@ -569,6 +533,9 @@ function ChatPage() {
         <Composer
           disabled={!usable || !state.activeId}
           streaming={streaming}
+          model={model}
+          models={modelOptions}
+          onModelChange={(next) => void agentStore.setModel(next)}
           onSend={(text) => void agentStore.send(text)}
           onCancel={() => void agentStore.cancel()}
         />

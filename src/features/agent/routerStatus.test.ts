@@ -9,6 +9,8 @@ import type {
 import {
   describeProviders,
   describeRouter,
+  liveModelsFrom,
+  modelOptionsFrom,
   modelsFromConfig,
   routerModeLabel,
 } from "./routerStatus";
@@ -182,5 +184,41 @@ describe("modelsFromConfig", () => {
 
   it("空配置返回空数组而不是抛错", () => {
     expect(modelsFromConfig(config())).toEqual([]);
+  });
+});
+
+describe("liveModelsFrom", () => {
+  it("网关就绪且模型列表非空时返回去空白后的列表", () => {
+    expect(liveModelsFrom(report({ status: status({ models: [" m1 ", "", "m2"] }) }))).toEqual([
+      "m1",
+      "m2",
+    ]);
+  });
+
+  it("网关未就绪时返回 null：不能拿配置模型去猜", () => {
+    expect(liveModelsFrom(report({ status: status({ mode: "absent" }) }))).toBeNull();
+    expect(liveModelsFrom(report({ status: status({ mode: "token_required" }) }))).toBeNull();
+    expect(liveModelsFrom(null)).toBeNull();
+  });
+
+  it("网关就绪但模型列表为空时返回 null", () => {
+    expect(liveModelsFrom(report({ status: status({ models: [] }) }))).toBeNull();
+    expect(liveModelsFrom(report({ status: status({ models: ["  ", ""] }) }))).toBeNull();
+  });
+});
+
+describe("modelOptionsFrom", () => {
+  it("网关就绪且非空时用 /v1/models", () => {
+    expect(modelOptionsFrom(report({ status: status({ models: ["m2", "m1"] }) }), ["cfg"])).toEqual(
+      ["m2", "m1"],
+    );
+  });
+
+  it("网关离线或列表为空时回落到配置模型", () => {
+    expect(modelOptionsFrom(report({ status: status({ mode: "absent" }) }), ["cfg"])).toEqual([
+      "cfg",
+    ]);
+    expect(modelOptionsFrom(report({ status: status({ models: [] }) }), ["cfg"])).toEqual(["cfg"]);
+    expect(modelOptionsFrom(null, ["cfg"])).toEqual(["cfg"]);
   });
 });
