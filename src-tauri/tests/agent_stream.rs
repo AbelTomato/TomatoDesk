@@ -16,7 +16,8 @@ use std::{
 
 use tomatodesk_lib::{
     application::agent::{
-        AgentRuntime, EventSink, StreamHub, TitleModel, TurnTimeouts, context::SNAPSHOT_VERSION,
+        AgentError, AgentRuntime, EventSink, StreamHub, TitleModel, TurnTimeouts,
+        context::SNAPSHOT_VERSION,
     },
     domain::agent::{
         AgentEvent, HarnessKind, McpInjection, MessagePartKind, MessageStatus, ProbeStatus,
@@ -683,6 +684,88 @@ async fn fresh_harness_receives_the_previous_turns() {
     assert!(stderr.contains("之前的对话记录"), "{stderr}");
     assert!(stderr.contains("第一轮问题"), "历史没被重放：{stderr}");
     assert!(stderr.contains("第二轮追问"), "{stderr}");
+
+    harness.runtime.shutdown().await;
+}
+
+/// 切换模型：生成中拒绝；空闲后更新库并丢弃内存会话，下一轮按新进程重放历史。
+#[tokio::test]
+async fn switching_model_discards_the_session_and_replays_on_the_next_turn() {
+    let harness = Harness::new(&["--delay-ms", "5"]);
+    let first = harness
+        .runtime
+        .send(&harness.conversation_id, "讲一段长话".into())
+        .await
+        .expect("send should be accepted");
+    let started = harness
+        .wait_for(
+            |harness| harness.sink.text().chars().count() >= 8,
+            Duration::from_secs(20),
+        )
+        .await;
+    assert!(started, "应先收到若干字再切换模型");
+
+    let rejected = harness
+        .runtime
+        .set_conversation_model(&harness.conversation_id, "model-b")
+        .await
+        .expect_err("生成中应拒绝切换模型");
+    assert!(matches!(rejected, AgentError::Invalid(_)), "{rejected}");
+
+    assert!(
+        harness
+            .wait_for(
+                |harness| harness.message(&first.id).status == MessageStatus::Complete,
+                Duration::from_secs(20)
+            )
+            .await,
+        "第一轮应当完成"
+    );
+
+    let switched = harness
+        .runtime
+        .set_conversation_model(&harness.conversation_id, "model-b")
+        .await
+        .expect("空闲后应能切换模型");
+    assert_eq!(switched.model, "model-b");
+    assert!(
+        harness
+            .runtime
+            .harness_stderr(&harness.conversation_id)
+            .await
+            .is_empty(),
+        "切换模型后内存会话应被丢弃"
+    );
+
+    let second = harness
+        .runtime
+        .send(&harness.conversation_id, "第二轮追问".into())
+        .await
+        .expect("send should be accepted");
+    assert!(
+        harness
+            .wait_for(
+                |harness| harness.message(&second.id).status == MessageStatus::Complete,
+                Duration::from_secs(20)
+            )
+            .await,
+        "第二轮应当完成"
+    );
+
+    let stderr = harness
+        .runtime
+        .harness_stderr(&harness.conversation_id)
+        .await
+        .join("\n");
+    assert!(stderr.contains("之前的对话记录"), "历史没被重放：{stderr}");
+    assert!(stderr.contains("讲一段长话"), "历史没被重放：{stderr}");
+    let stored = harness
+        .database
+        .agent_conversations()
+        .get(&harness.conversation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.model, "model-b", "新模型应已落库");
 
     harness.runtime.shutdown().await;
 }

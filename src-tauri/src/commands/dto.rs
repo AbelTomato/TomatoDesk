@@ -976,6 +976,49 @@ impl CreateAgentConversationInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAgentConversationModelInput {
+    pub conversation_id: String,
+    pub model: String,
+}
+
+impl SetAgentConversationModelInput {
+    pub(super) fn validate(self) -> CommandResult<(String, String)> {
+        Ok((
+            required_text("conversationId", self.conversation_id, MAX_ID_LENGTH)?,
+            required_text("model", self.model, MAX_MODEL_LENGTH)?,
+        ))
+    }
+}
+
+/// 设置页「当前 Agent」单选入参：`providerId` 为 `null` 表示恢复自动挑选。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAgentProviderInput {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+}
+
+impl SetAgentProviderInput {
+    pub(super) fn validate(self) -> CommandResult<Option<String>> {
+        optional_text("providerId", self.provider_id, MAX_PROVIDER_ID_LENGTH)
+    }
+}
+
+/// 记忆模型入参：新对话选模型时写入全局偏好。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAgentLastModelInput {
+    pub model: String,
+}
+
+impl SetAgentLastModelInput {
+    pub(super) fn validate(self) -> CommandResult<String> {
+        required_text("model", self.model, MAX_MODEL_LENGTH)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendAgentMessageInput {
     pub conversation_id: String,
     pub text: String,

@@ -13,6 +13,8 @@ pub mod title;
 
 pub use gateway::{GatewayReport, GatewayRuntime, GatewaySource, ReloadOutcome};
 pub use router_config::{RouterConfigService, RouterConfigView, SaveOutcome};
-pub use session::{AgentError, AgentRuntime, MESSAGE_WINDOW, SandboxPrune, TurnTimeouts};
+pub use session::{
+    AgentError, AgentPreferences, AgentRuntime, MESSAGE_WINDOW, SandboxPrune, TurnTimeouts,
+};
 pub use stream::{EventSink, StreamHub, TauriSink};
 pub use title::{TitleModel, TitleService};

@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 
@@ -50,6 +51,21 @@ pub const BUILTIN_PROVIDER_ID: &str = "tomato-agent";
 
 /// Codex 的固定 id：v1.0.0 的第二个内置渠道。
 pub const CODEX_PROVIDER_ID: &str = "codex";
+
+/// `app_settings` 键：设置页选定的 harness。缺省表示「自动挑选」。
+pub const SELECTED_PROVIDER_KEY: &str = "agent.selected_provider_id";
+/// `app_settings` 键：新对话默认沿用的上次模型。
+pub const LAST_MODEL_KEY: &str = "agent.last_model";
+
+/// 对话相关的持久化偏好，存在 `app_settings` 的两个键里。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPreferences {
+    /// 用户选定的 harness；`None` 表示自动挑选。
+    pub selected_provider_id: Option<String>,
+    /// 上次使用的模型；`None` 表示由网关首个模型兜底。
+    pub last_model: Option<String>,
+}
 
 /// 消息窗口：长会话只渲染最近 80 条，向上滚动再按需加载。
 pub const MESSAGE_WINDOW: u32 = 80;
@@ -519,6 +535,99 @@ impl AgentRuntime {
         Ok(self.database.agent_providers().list()?)
     }
 
+    /// 读对话偏好：当前 harness 选择与上次模型。
+    pub fn preferences(&self) -> Result<AgentPreferences, AgentError> {
+        let settings = self.database.settings();
+        let selected_provider_id = settings
+            .get(SELECTED_PROVIDER_KEY)?
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let last_model = settings
+            .get(LAST_MODEL_KEY)?
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty());
+        Ok(AgentPreferences {
+            selected_provider_id,
+            last_model,
+        })
+    }
+
+    /// 保存设置页的 harness 选择；`None` 清除选择，回到自动挑选。
+    ///
+    /// 只接受存在且启用的 harness：禁用项存进去后，新建会话会静默回退到别的
+    /// harness，界面上的选中项与实际用的对不上。
+    pub fn set_selected_provider(
+        &self,
+        provider_id: Option<&str>,
+    ) -> Result<AgentPreferences, AgentError> {
+        let settings = self.database.settings();
+        match provider_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let provider = self
+                    .database
+                    .agent_providers()
+                    .get(id)?
+                    .ok_or(AgentError::NotFound("agent provider"))?;
+                if !provider.enabled {
+                    return Err(AgentError::Invalid("harness 已被禁用".into()));
+                }
+                settings.set(SELECTED_PROVIDER_KEY, id)?;
+            }
+            None => {
+                settings.delete(SELECTED_PROVIDER_KEY)?;
+            }
+        }
+        self.preferences()
+    }
+
+    /// 记忆上次使用的模型，新对话默认沿用。
+    pub fn set_last_model(&self, model: &str) -> Result<AgentPreferences, AgentError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(AgentError::Invalid("模型不能为空".into()));
+        }
+        self.database.settings().set(LAST_MODEL_KEY, model)?;
+        self.preferences()
+    }
+
+    /// 切换会话模型：更新库里的 `model`，并丢弃内存里的 harness 会话。
+    ///
+    /// 模型在 harness 进程启动时注入，换模型必须重建进程：下一次发送时
+    /// `ensure_session` 会按新模型拉起进程，并按既有机制重放最近几轮。
+    /// 生成中拒绝——这一轮还在跑，换模型会让库里的模型与当前回答对不上。
+    pub async fn set_conversation_model(
+        &self,
+        conversation_id: &str,
+        model: &str,
+    ) -> Result<Conversation, AgentError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(AgentError::Invalid("模型不能为空".into()));
+        }
+        // 全程持有 `sessions` 锁：判断空闲、落库、摘除会话之间不允许插入新的一轮。
+        let mut sessions = self.sessions.lock().await;
+        let existing = sessions.get(conversation_id).cloned();
+        let turn_guard = match &existing {
+            Some(session) => Some(session.turn.lock().await),
+            None => None,
+        };
+        if turn_guard.as_ref().is_some_and(|turn| turn.is_some()) {
+            return Err(AgentError::Invalid(
+                "正在生成回复，请等这一轮结束后再切换模型".into(),
+            ));
+        }
+        let conversation = self
+            .database
+            .agent_conversations()
+            .set_model(conversation_id, model)?
+            .ok_or(AgentError::NotFound("agent conversation"))?;
+        drop(turn_guard);
+        if let Some(session) = sessions.remove(conversation_id) {
+            session.process.kill();
+        }
+        Ok(conversation)
+    }
+
     /// 删会话：停进程、删消息（外键级联）、删会话目录。
     ///
     /// 顺序不能反：先杀进程再删目录，否则 Windows 上 harness 握着的 sqlite 会让
@@ -545,10 +654,10 @@ impl AgentRuntime {
         Ok(())
     }
 
-    /// 新建会话。`provider_id` 为空时自动挑一个可用的 harness。
+    /// 新建会话。解析顺序：显式传入 → 已选 harness / 记忆模型 → 自动兜底。
     ///
-    /// M1 写死 `fake`：那时只有一个描述符，写死不影响任何人。接真实 harness 后必须
-    /// 能选后端——否则切换 harness 只能靠改库，而且旧会话会全部指向一个不存在的程序。
+    /// 模型留空时沿用 `agent.last_model`；都没有就留空，由驱动层取网关首个模型。
+    /// 全新安装没有偏好时，harness 落到 `pick_default_provider` 的结果。
     pub fn create_conversation(
         &self,
         provider_id: Option<&str>,
@@ -558,17 +667,24 @@ impl AgentRuntime {
         if !provider.enabled {
             return Err(AgentError::Invalid("harness 已被禁用".into()));
         }
+        let model = match model
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty())
+        {
+            Some(model) => model,
+            None => self.preferences()?.last_model.unwrap_or_default(),
+        };
         Ok(self
             .database
             .agent_conversations()
             .create(NewConversation {
                 provider_id: provider.id,
-                model: model.unwrap_or_default(),
+                model,
                 title: "新对话".into(),
             })?)
     }
 
-    /// 挑 harness：指定了就用指定的；没指定交给 `pick_default_provider`。
+    /// 挑 harness：指定了就用指定的；没指定时先用已选偏好，失效则回退自动挑选。
     fn resolve_provider(&self, provider_id: Option<&str>) -> Result<Provider, AgentError> {
         if let Some(id) = provider_id {
             let id = id.trim();
@@ -580,6 +696,14 @@ impl AgentRuntime {
         }
 
         let providers = self.database.agent_providers().list()?;
+        // 已选偏好可能指向被删或禁用的 harness：回退到自动挑选，而不是报错。
+        if let Some(selected) = self.preferences()?.selected_provider_id
+            && let Some(provider) = providers
+                .iter()
+                .find(|provider| provider.id == selected && provider.enabled)
+        {
+            return Ok(provider.clone());
+        }
         pick_default_provider(&providers).cloned().ok_or_else(|| {
             // 「一个都没启用」和「一条描述符都没有」给同一句：用户要做的事都是
             // 去设置页把某个 harness 打开或指定路径。
@@ -1718,6 +1842,188 @@ mod tests {
             pick_default_provider(&providers).map(|p| p.id.as_str()),
             Some("tomato-agent")
         );
+    }
+
+    /// 全新安装没有偏好：harness 落到自动挑选，模型留空由驱动层取网关首个模型。
+    #[tokio::test]
+    async fn new_conversation_without_preferences_falls_back_to_defaults() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("b", true, ProbeStatus::Ok))
+            .unwrap();
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("a", true, ProbeStatus::Ok))
+            .unwrap();
+
+        let conversation = runtime
+            .create_conversation(None, None)
+            .expect("conversation");
+        assert_eq!(conversation.provider_id, "a");
+        assert_eq!(conversation.model, "");
+    }
+
+    #[tokio::test]
+    async fn selected_provider_wins_over_the_default_and_explicit_wins_over_selection() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        for id in ["a", "b"] {
+            runtime
+                .database
+                .agent_providers()
+                .upsert(&provider(id, true, ProbeStatus::Ok))
+                .unwrap();
+        }
+        runtime.set_selected_provider(Some("b")).expect("select");
+
+        let conversation = runtime
+            .create_conversation(None, None)
+            .expect("conversation");
+        assert_eq!(conversation.provider_id, "b");
+
+        let explicit = runtime
+            .create_conversation(Some("a"), None)
+            .expect("conversation");
+        assert_eq!(explicit.provider_id, "a");
+    }
+
+    /// 偏好里存着已删除或被禁用的 harness：回退到自动挑选，而不是报错。
+    #[tokio::test]
+    async fn stale_selected_provider_falls_back_to_the_default() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("a", true, ProbeStatus::Ok))
+            .unwrap();
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("b", false, ProbeStatus::Ok))
+            .unwrap();
+
+        runtime
+            .database
+            .settings()
+            .set(SELECTED_PROVIDER_KEY, "ghost")
+            .unwrap();
+        let conversation = runtime
+            .create_conversation(None, None)
+            .expect("conversation");
+        assert_eq!(conversation.provider_id, "a");
+
+        runtime
+            .database
+            .settings()
+            .set(SELECTED_PROVIDER_KEY, "b")
+            .unwrap();
+        let conversation = runtime
+            .create_conversation(None, None)
+            .expect("conversation");
+        assert_eq!(conversation.provider_id, "a");
+    }
+
+    #[tokio::test]
+    async fn new_conversation_uses_the_remembered_model_unless_one_is_passed() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("a", true, ProbeStatus::Ok))
+            .unwrap();
+        runtime.set_last_model(" m1 ").expect("remember");
+
+        let conversation = runtime
+            .create_conversation(Some("a"), None)
+            .expect("conversation");
+        assert_eq!(conversation.model, "m1");
+
+        let explicit = runtime
+            .create_conversation(Some("a"), Some(" m2 ".into()))
+            .expect("conversation");
+        assert_eq!(explicit.model, "m2");
+        // 显式选择不覆盖记忆：记忆只在偏好写入时更新。
+        assert_eq!(
+            runtime.preferences().unwrap().last_model.as_deref(),
+            Some("m1")
+        );
+    }
+
+    #[tokio::test]
+    async fn preferences_only_accept_enabled_providers_and_non_empty_models() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("a", true, ProbeStatus::Ok))
+            .unwrap();
+        runtime
+            .database
+            .agent_providers()
+            .upsert(&provider("off", false, ProbeStatus::Ok))
+            .unwrap();
+
+        assert_eq!(runtime.preferences().unwrap(), AgentPreferences::default());
+        assert!(matches!(
+            runtime.set_selected_provider(Some("ghost")),
+            Err(AgentError::NotFound(_))
+        ));
+        assert!(matches!(
+            runtime.set_selected_provider(Some("off")),
+            Err(AgentError::Invalid(_))
+        ));
+        assert!(matches!(
+            runtime.set_last_model("   "),
+            Err(AgentError::Invalid(_))
+        ));
+
+        let saved = runtime.set_selected_provider(Some(" a ")).expect("select");
+        assert_eq!(saved.selected_provider_id.as_deref(), Some("a"));
+        let cleared = runtime.set_selected_provider(None).expect("clear");
+        assert_eq!(cleared.selected_provider_id, None);
+    }
+
+    #[tokio::test]
+    async fn switching_model_updates_the_stored_model() {
+        let sandbox = Sandbox::new();
+        let runtime = runtime_for(&sandbox);
+        let conversation = seed_conversation(&runtime, "codex");
+
+        let updated = runtime
+            .set_conversation_model(&conversation.id, " m2 ")
+            .await
+            .expect("switch");
+        assert_eq!(updated.model, "m2");
+        let stored = runtime
+            .database
+            .agent_conversations()
+            .get(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.model, "m2");
+
+        assert!(matches!(
+            runtime.set_conversation_model("nope", "m2").await,
+            Err(AgentError::NotFound(_))
+        ));
+        assert!(matches!(
+            runtime.set_conversation_model(&conversation.id, "  ").await,
+            Err(AgentError::Invalid(_))
+        ));
+        let stored = runtime
+            .database
+            .agent_conversations()
+            .get(&conversation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.model, "m2");
     }
 
     #[test]

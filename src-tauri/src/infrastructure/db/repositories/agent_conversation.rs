@@ -91,6 +91,22 @@ impl AgentConversationRepository {
         })
     }
 
+    /// 切换会话模型，返回更新后的会话；会话不存在返回 `None`。
+    ///
+    /// 只改 `model`：harness 进程的回收由应用层负责，仓储不关心内存状态。
+    pub fn set_model(&self, id: &str, model: &str) -> DbResult<Option<Conversation>> {
+        self.database.with_connection(|connection| {
+            let changed = connection.execute(
+                "UPDATE agent_conversations SET model = ?2 WHERE id = ?1",
+                params![id, model],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            get_conversation(connection, id)
+        })
+    }
+
     /// 首条消息定标题：取用户原话的前若干字，省掉一次模型调用。
     ///
     /// 只在仍是默认占位时写：手动重命名或已经生成过标题的会话不会被它盖回去。
@@ -345,6 +361,34 @@ mod tests {
             database
                 .agent_conversations()
                 .rename_title("missing", "标题")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn set_model_updates_the_conversation_or_returns_none() {
+        let database = Database::in_memory().expect("db");
+        let id = seed(&database);
+        let updated = database
+            .agent_conversations()
+            .set_model(&id, "m2")
+            .unwrap()
+            .expect("updated");
+        assert_eq!(updated.model, "m2");
+        assert_eq!(
+            database
+                .agent_conversations()
+                .get(&id)
+                .unwrap()
+                .unwrap()
+                .model,
+            "m2"
+        );
+        assert!(
+            database
+                .agent_conversations()
+                .set_model("missing", "m2")
                 .unwrap()
                 .is_none()
         );

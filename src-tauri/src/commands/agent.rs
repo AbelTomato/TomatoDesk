@@ -4,8 +4,8 @@ use tauri::State;
 
 use crate::{
     application::agent::{
-        AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW, ReloadOutcome,
-        RouterConfigService, RouterConfigView, SaveOutcome,
+        AgentPreferences, AgentRuntime, GatewayReport, GatewayRuntime, MESSAGE_WINDOW,
+        ReloadOutcome, RouterConfigService, RouterConfigView, SaveOutcome,
     },
     domain::agent::{Conversation, ConversationSummary, Message, Provider},
 };
@@ -14,7 +14,8 @@ use super::{
     dto::{
         AgentConversationInput, AgentMessagesInput, CreateAgentConversationInput,
         DeleteRouterProviderInput, GatewayReloadOutcome, RenameAgentConversationInput,
-        SaveRouterProviderInput, SaveRouterRoutesInput, SendAgentMessageInput, parse_input,
+        SaveRouterProviderInput, SaveRouterRoutesInput, SendAgentMessageInput,
+        SetAgentConversationModelInput, SetAgentLastModelInput, SetAgentProviderInput, parse_input,
     },
     error::{CommandError, CommandResult},
 };
@@ -107,6 +108,43 @@ pub(super) async fn probe_agent_providers_in(
     runtime.probe().await.map_err(Into::into)
 }
 
+/// 切换会话模型：生成中拒绝；下一次发送按新模型重建 harness 并重放最近几轮。
+pub(super) async fn set_agent_conversation_model_in(
+    runtime: &AgentRuntime,
+    input: SetAgentConversationModelInput,
+) -> CommandResult<Conversation> {
+    let (conversation_id, model) = input.validate()?;
+    runtime
+        .set_conversation_model(&conversation_id, &model)
+        .await
+        .map_err(Into::into)
+}
+
+/// 读对话偏好：当前 harness 选择与记忆模型。
+pub(super) fn get_agent_preferences_in(runtime: &AgentRuntime) -> CommandResult<AgentPreferences> {
+    runtime.preferences().map_err(Into::into)
+}
+
+/// 保存设置页的 harness 选择；`providerId` 为 `null` 表示恢复自动挑选。
+pub(super) fn set_agent_provider_in(
+    runtime: &AgentRuntime,
+    input: SetAgentProviderInput,
+) -> CommandResult<AgentPreferences> {
+    let provider_id = input.validate()?;
+    runtime
+        .set_selected_provider(provider_id.as_deref())
+        .map_err(Into::into)
+}
+
+/// 记忆新对话选中的模型。
+pub(super) fn set_agent_last_model_in(
+    runtime: &AgentRuntime,
+    input: SetAgentLastModelInput,
+) -> CommandResult<AgentPreferences> {
+    let model = input.validate()?;
+    runtime.set_last_model(&model).map_err(Into::into)
+}
+
 /// 设置页的 harness 列表：只读描述符，不拉起进程。
 pub(super) fn list_agent_providers_in(runtime: &AgentRuntime) -> CommandResult<Vec<Provider>> {
     runtime.providers().map_err(Into::into)
@@ -191,6 +229,38 @@ pub async fn probe_agent_providers(
 #[tauri::command]
 pub fn list_agent_providers(runtime: State<'_, Arc<AgentRuntime>>) -> CommandResult<Vec<Provider>> {
     list_agent_providers_in(&runtime)
+}
+
+#[tauri::command]
+pub async fn set_agent_conversation_model(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<Conversation> {
+    let runtime = Arc::clone(runtime.inner());
+    set_agent_conversation_model_in(&runtime, parse_input(input)?).await
+}
+
+#[tauri::command]
+pub fn get_agent_preferences(
+    runtime: State<'_, Arc<AgentRuntime>>,
+) -> CommandResult<AgentPreferences> {
+    get_agent_preferences_in(&runtime)
+}
+
+#[tauri::command]
+pub fn set_agent_provider(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<AgentPreferences> {
+    set_agent_provider_in(&runtime, parse_input(input)?)
+}
+
+#[tauri::command]
+pub fn set_agent_last_model(
+    runtime: State<'_, Arc<AgentRuntime>>,
+    input: Option<serde_json::Value>,
+) -> CommandResult<AgentPreferences> {
+    set_agent_last_model_in(&runtime, parse_input(input)?)
 }
 
 /// 只读探测网关：不拉起进程、不改配置。

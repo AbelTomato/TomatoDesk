@@ -2019,3 +2019,53 @@ fn router_partial_save_inputs_accept_camel_case_and_reject_bad_shapes() {
     assert_eq!(routes[0].chain, vec!["relay".to_string()]);
     assert!(hash.is_none());
 }
+
+#[test]
+fn agent_model_and_preference_inputs_validate_camel_case() {
+    use super::dto::{
+        SetAgentConversationModelInput, SetAgentLastModelInput, SetAgentProviderInput,
+    };
+
+    let input = super::dto::parse_input::<SetAgentConversationModelInput>(Some(json!({
+        "conversationId": " c1 ",
+        "model": " m2 "
+    })))
+    .unwrap();
+    let (id, model) = input.validate().unwrap();
+    assert_eq!(id, "c1");
+    assert_eq!(model, "m2");
+
+    let empty_model = super::dto::parse_input::<SetAgentConversationModelInput>(Some(json!({
+        "conversationId": "c1",
+        "model": "   "
+    })))
+    .unwrap();
+    assert_eq!(
+        empty_model.validate().unwrap_err().code,
+        CommandErrorCode::Validation
+    );
+
+    let provider = super::dto::parse_input::<SetAgentProviderInput>(Some(json!({
+        "providerId": " codex "
+    })))
+    .unwrap();
+    assert_eq!(provider.validate().unwrap().as_deref(), Some("codex"));
+
+    let auto = super::dto::parse_input::<SetAgentProviderInput>(Some(json!({}))).unwrap();
+    assert!(auto.validate().unwrap().is_none());
+
+    let last_model = super::dto::parse_input::<SetAgentLastModelInput>(Some(json!({
+        "model": " m2 "
+    })))
+    .unwrap();
+    assert_eq!(last_model.validate().unwrap(), "m2");
+
+    let blank = super::dto::parse_input::<SetAgentLastModelInput>(Some(json!({
+        "model": " "
+    })))
+    .unwrap();
+    assert_eq!(
+        blank.validate().unwrap_err().code,
+        CommandErrorCode::Validation
+    );
+}
