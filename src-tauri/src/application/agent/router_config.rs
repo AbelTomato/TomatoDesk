@@ -20,7 +20,7 @@ use std::{
 use serde::Serialize;
 
 use crate::infrastructure::{
-    agent::router::{ProviderSection, RouterConfig},
+    agent::router::{ProviderSection, RouteSection, RouterConfig},
     secrets,
 };
 
@@ -184,6 +184,214 @@ impl RouterConfigService {
         })
     }
 
+    /// 局部保存：新增或更新一个 provider。
+    ///
+    /// `original_id` 为空表示新增；否则是表单打开时这个 provider 的 id（改名时靠它
+    /// 定位旧项、搬运密钥，并把路由链里的引用一并改掉）。`key` 是这次新输入的密钥，
+    /// 空表示不动；`clear_key` 为真时删除已有密钥。
+    ///
+    /// 与整份 `save` 共用同一套约束：坏文件不覆盖、形状校验不过不落盘、写盘要么
+    /// 整份成功要么一个字节不动；外部修改只提示 `stale`，不阻断。
+    pub fn save_provider(
+        &self,
+        provider: &ProviderSection,
+        original_id: Option<&str>,
+        key: &str,
+        clear_key: bool,
+        expected_hash: Option<&str>,
+    ) -> Result<SaveOutcome, String> {
+        let (mut config, stale) = match self.load_for_merge(expected_hash)? {
+            MergeBase::Ready { config, stale } => (config, stale),
+            MergeBase::Refused(outcome) => return Ok(outcome),
+        };
+        let id = provider.id.trim();
+        if id.is_empty() {
+            return Ok(self.refuse(stale, "provider id 不能为空"));
+        }
+        let previous = original_id.map(str::trim).filter(|value| !value.is_empty());
+        let index = match previous {
+            Some(previous) => match config
+                .providers
+                .iter()
+                .position(|existing| existing.id.trim() == previous)
+            {
+                Some(index) => Some(index),
+                None => {
+                    return Ok(self.refuse(
+                        stale,
+                        format!(
+                            "找不到要修改的 provider：{previous}（可能已被其他保存删除，请重新加载）"
+                        ),
+                    ));
+                }
+            },
+            None => None,
+        };
+        if config
+            .providers
+            .iter()
+            .enumerate()
+            .any(|(position, existing)| Some(position) != index && existing.id.trim() == id)
+        {
+            return Ok(self.refuse(stale, format!("provider id 已存在：{id}")));
+        }
+
+        let mut next = provider.clone();
+        next.id = id.to_owned();
+        match index {
+            Some(index) => config.providers[index] = next,
+            None => config.providers.push(next),
+        }
+        let renamed = previous.is_some_and(|previous| previous != id);
+        if renamed && let Some(previous) = previous {
+            for route in &mut config.routes {
+                for entry in &mut route.chain {
+                    if entry.trim() == previous {
+                        *entry = id.to_owned();
+                    }
+                }
+            }
+        }
+
+        // 校验必须在写凭据之前：非法配置不该在 Credential Manager 里留下新条目。
+        if let Some(reason) = validate_shape(&config) {
+            return Ok(self.refuse(stale, reason));
+        }
+        // 凭据赶在配置落盘前写好：配置一写，网关随时可能重载。
+        let previous_for_key = previous.filter(|previous| *previous != id);
+        if clear_key || !key.trim().is_empty() || renamed {
+            self.save_key(id, key, previous_for_key, clear_key)?;
+        }
+        let config = self.with_derived_env(&config);
+        self.commit(&config, stale)
+    }
+
+    /// 局部保存：删除一个 provider，并从所有路由链里摘掉它的引用。
+    ///
+    /// 如果摘掉后某条路由链会变空，拒绝删除并指明是哪条路由——静默删掉用户的路由
+    /// 比报错更难恢复。
+    pub fn delete_provider(
+        &self,
+        provider_id: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<SaveOutcome, String> {
+        let (mut config, stale) = match self.load_for_merge(expected_hash)? {
+            MergeBase::Ready { config, stale } => (config, stale),
+            MergeBase::Refused(outcome) => return Ok(outcome),
+        };
+        let id = provider_id.trim();
+        if id.is_empty() {
+            return Ok(self.refuse(stale, "provider id 不能为空"));
+        }
+        if !config
+            .providers
+            .iter()
+            .any(|existing| existing.id.trim() == id)
+        {
+            return Ok(self.refuse(stale, format!("provider 不存在：{id}")));
+        }
+        config.providers.retain(|existing| existing.id.trim() != id);
+        for route in &mut config.routes {
+            route.chain.retain(|entry| entry.trim() != id);
+        }
+        if let Some(route) = config.routes.iter().find(|route| route.chain.is_empty()) {
+            return Ok(self.refuse(
+                stale,
+                format!(
+                    "删除后路由「{}」的链会变空，请先调整或删除该路由",
+                    route.model.trim()
+                ),
+            ));
+        }
+        if let Some(reason) = validate_shape(&config) {
+            return Ok(self.refuse(stale, reason));
+        }
+        let config = self.with_derived_env(&config);
+        let mut outcome = self.commit(&config, stale)?;
+        // 配置已落盘再清凭据：反过来一旦写配置失败，配置里还留着 provider，密钥却没了。
+        if let Err(error) = secrets::delete_router_provider_key(id) {
+            outcome.message = format!("{}（但清理凭据失败：{error}）", outcome.message);
+        }
+        Ok(outcome)
+    }
+
+    /// 局部保存：整块替换路由链。
+    ///
+    /// 路由链只能引用已经落盘的 provider：新建但未保存的 provider 不在配置里，
+    /// 形状校验会直接拒绝。
+    pub fn save_routes(
+        &self,
+        routes: &[RouteSection],
+        expected_hash: Option<&str>,
+    ) -> Result<SaveOutcome, String> {
+        let (mut config, stale) = match self.load_for_merge(expected_hash)? {
+            MergeBase::Ready { config, stale } => (config, stale),
+            MergeBase::Refused(outcome) => return Ok(outcome),
+        };
+        config.routes = routes.to_vec();
+        if let Some(reason) = validate_shape(&config) {
+            return Ok(self.refuse(stale, reason));
+        }
+        let config = self.with_derived_env(&config);
+        self.commit(&config, stale)
+    }
+
+    /// 局部保存的起点：读盘上当前配置并合并局部变更。坏文件直接给拒绝结果。
+    fn load_for_merge(&self, expected_hash: Option<&str>) -> Result<MergeBase, String> {
+        if !self.path.exists() {
+            return Ok(MergeBase::Ready {
+                config: RouterConfig::new(self.port),
+                stale: false,
+            });
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
+        let hash = fingerprint(&text);
+        match toml::from_str::<RouterConfig>(&text) {
+            Ok(config) => Ok(MergeBase::Ready {
+                config,
+                stale: expected_hash.is_some_and(|expected| expected != hash),
+            }),
+            Err(error) => Ok(MergeBase::Refused(SaveOutcome {
+                saved: false,
+                stale: true,
+                path: self.path.display().to_string(),
+                hash: Some(hash),
+                message: format!(
+                    "现有配置文件不是合法的 TOML（{error}），为避免覆盖没有写入；\
+                     请打开文件手工修复或删掉它再保存。"
+                ),
+            })),
+        }
+    }
+
+    fn refuse(&self, stale: bool, message: impl Into<String>) -> SaveOutcome {
+        SaveOutcome {
+            saved: false,
+            stale,
+            path: self.path.display().to_string(),
+            hash: self.current_hash().ok().flatten(),
+            message: message.into(),
+        }
+    }
+
+    /// 落盘并组装结果。调用方负责先校验形状、写好凭据、补齐派生字段。
+    fn commit(&self, config: &RouterConfig, stale: bool) -> Result<SaveOutcome, String> {
+        let toml = config.to_toml()?;
+        config.write_to(&self.path)?;
+        Ok(SaveOutcome {
+            saved: true,
+            stale,
+            path: self.path.display().to_string(),
+            hash: Some(fingerprint(&toml)),
+            message: if stale {
+                "配置已保存（覆盖了打开之后的外部修改）".into()
+            } else {
+                "配置已保存".into()
+            },
+        })
+    }
+
     /// 存 / 迁移 / 删除 provider 密钥。
     ///
     /// `previous_id` 是这次保存前该 provider 的 id：表单里改了 id，密钥必须跟着搬，
@@ -275,6 +483,12 @@ impl RouterConfigService {
             .map_err(|error| format!("读取 {} 失败：{error}", self.path.display()))?;
         Ok(Some(fingerprint(&text)))
     }
+}
+
+/// 局部保存的读盘结果：要么拿到可合并的当前配置，要么已经决定拒绝。
+enum MergeBase {
+    Ready { config: RouterConfig, stale: bool },
+    Refused(SaveOutcome),
 }
 
 /// 保存前的形状校验。
@@ -714,5 +928,310 @@ type = "none"
             Some("secret")
         );
         let _ = secrets::delete_router_provider_key(id);
+    }
+
+    fn provider_named(id: &str, base_url: &str) -> ProviderSection {
+        let mut provider = ProviderSection::new(id);
+        provider.base_url = base_url.into();
+        provider.models.insert("m".into(), "m".into());
+        provider
+    }
+
+    fn seed(service: &RouterConfigService, config: &RouterConfig) -> String {
+        std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
+        let text = config.to_toml().expect("toml");
+        std::fs::write(service.path(), &text).expect("seed");
+        text
+    }
+
+    /// 保存单个 provider 只合并这一项：其他 provider 与路由链原样保留。
+    #[test]
+    fn saving_a_provider_merges_without_touching_other_providers_or_routes() {
+        let service = service("merge-provider");
+        let base = valid_config(18799);
+        seed(&service, &base);
+        let view = service.view().expect("view");
+
+        let outcome = service
+            .save_provider(
+                &provider_named("test-merge-backup", "http://127.0.0.1:2/v1"),
+                None,
+                "",
+                false,
+                view.hash.as_deref(),
+            )
+            .expect("save should run");
+        assert!(outcome.saved, "{}", outcome.message);
+        let view = service.view().expect("view");
+        assert_eq!(view.config.providers.len(), 2);
+        assert_eq!(view.config.providers[0].id, "relay");
+        assert_eq!(view.config.providers[1].id, "test-merge-backup");
+        assert_eq!(
+            view.config.routes, base.routes,
+            "路由链不该被 provider 保存改动"
+        );
+        assert_eq!(view.hash, outcome.hash, "保存后不该被自己判成外部修改");
+    }
+
+    /// 更新已有 provider 保持原位置，不追加成新的一项。
+    #[test]
+    fn updating_a_provider_replaces_it_in_place() {
+        let service = service("update-provider");
+        seed(&service, &valid_config(18799));
+
+        let mut changed = provider_named("relay", "https://relay.example.com/v1");
+        changed.wire_api = WireApi::Responses;
+        changed.models.insert("luna".into(), "luna-upstream".into());
+        let outcome = service
+            .save_provider(&changed, Some("relay"), "", false, None)
+            .expect("save should run");
+        assert!(outcome.saved, "{}", outcome.message);
+
+        let config = service.view().expect("view").config;
+        assert_eq!(config.providers.len(), 1);
+        assert_eq!(config.providers[0].base_url, "https://relay.example.com/v1");
+        assert_eq!(config.providers[0].wire_api, WireApi::Responses);
+        assert_eq!(
+            config.providers[0].models.get("luna").map(String::as_str),
+            Some("luna-upstream")
+        );
+        assert_eq!(config.routes[0].chain, vec!["relay".to_string()]);
+    }
+
+    /// 改 id：路由链引用同步改写，密钥从旧 id 搬到新 id。
+    #[test]
+    fn renaming_a_provider_rewrites_route_chains_and_carries_its_key() {
+        let _guard = credential_guard();
+        let service = service("rename-partial");
+        let (from, to) = ("test-partial-from", "test-partial-to");
+        if secrets::save_router_provider_key(from, "secret").is_err() {
+            return;
+        }
+        let config = RouterConfig {
+            server: ServerSection::loopback(18799),
+            providers: vec![
+                provider_named(from, "http://127.0.0.1:1/v1"),
+                provider_named("test-partial-backup", "http://127.0.0.1:2/v1"),
+            ],
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec![from.into(), "test-partial-backup".into()],
+            }],
+        };
+        seed(&service, &config);
+
+        let outcome = service
+            .save_provider(
+                &provider_named(to, "http://127.0.0.1:1/v1"),
+                Some(from),
+                "",
+                false,
+                None,
+            )
+            .expect("save should run");
+        assert!(outcome.saved, "{}", outcome.message);
+
+        let view = service.view().expect("view");
+        assert_eq!(view.config.providers[0].id, to);
+        assert_eq!(
+            view.config.routes[0].chain,
+            vec![to.to_string(), "test-partial-backup".to_string()]
+        );
+        assert_eq!(
+            secrets::get_router_provider_key(to)
+                .expect("get")
+                .as_deref(),
+            Some("secret")
+        );
+        assert!(
+            secrets::get_router_provider_key(from)
+                .expect("get")
+                .is_none(),
+            "旧 id 的凭据要清掉"
+        );
+        assert!(view.key_providers.contains(&to.to_string()));
+        let _ = secrets::delete_router_provider_key(to);
+    }
+
+    /// 重复 id、找不到要改的 provider、非法地址都在落盘前被拒。
+    #[test]
+    fn invalid_provider_saves_are_rejected_without_touching_the_file() {
+        let service = service("dup-provider");
+        let seeded = seed(&service, &valid_config(18799));
+
+        let duplicate = service
+            .save_provider(
+                &provider_named("relay", "http://127.0.0.1:2/v1"),
+                None,
+                "",
+                false,
+                None,
+            )
+            .expect("run");
+        assert!(!duplicate.saved);
+        assert!(
+            duplicate.message.contains("已存在"),
+            "{}",
+            duplicate.message
+        );
+
+        let missing = service
+            .save_provider(
+                &provider_named("relay2", "http://127.0.0.1:2/v1"),
+                Some("ghost"),
+                "",
+                false,
+                None,
+            )
+            .expect("run");
+        assert!(!missing.saved);
+        assert!(missing.message.contains("找不到"), "{}", missing.message);
+
+        let bad_url = service
+            .save_provider(&provider_named("test-bad-url", ""), None, "", false, None)
+            .expect("run");
+        assert!(!bad_url.saved);
+        assert!(bad_url.message.contains("http"), "{}", bad_url.message);
+
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            seeded,
+            "被拒绝的保存不能动文件"
+        );
+    }
+
+    /// 删除被引用的 provider：自动从链里摘掉，其余引用保持顺序。
+    #[test]
+    fn deleting_a_provider_removes_its_chain_references() {
+        let service = service("delete-provider");
+        let config = RouterConfig {
+            server: ServerSection::loopback(18799),
+            providers: vec![
+                provider_named("relay", "http://127.0.0.1:1/v1"),
+                provider_named("test-del-backup", "http://127.0.0.1:2/v1"),
+            ],
+            routes: vec![RouteSection {
+                model: "*".into(),
+                chain: vec!["relay".into(), "test-del-backup".into()],
+            }],
+        };
+        seed(&service, &config);
+
+        let outcome = service
+            .delete_provider("relay", None)
+            .expect("delete should run");
+        assert!(outcome.saved, "{}", outcome.message);
+
+        let view = service.view().expect("view");
+        assert_eq!(view.config.providers.len(), 1);
+        assert_eq!(view.config.providers[0].id, "test-del-backup");
+        assert_eq!(
+            view.config.routes[0].chain,
+            vec!["test-del-backup".to_string()]
+        );
+    }
+
+    /// 删除后某条路由链会变空：拒绝并指明是哪条路由。
+    #[test]
+    fn deleting_a_provider_that_would_empty_a_route_is_rejected() {
+        let service = service("delete-empty-chain");
+        let seeded = seed(&service, &valid_config(18799));
+
+        let outcome = service
+            .delete_provider("relay", None)
+            .expect("delete should run");
+        assert!(!outcome.saved);
+        assert!(
+            outcome.message.contains("路由") && outcome.message.contains("变空"),
+            "{}",
+            outcome.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            seeded
+        );
+    }
+
+    /// 路由链只能引用已保存的 provider；整块替换才生效。
+    #[test]
+    fn saving_routes_accepts_only_saved_providers() {
+        let service = service("save-routes");
+        let seeded = seed(&service, &valid_config(18799));
+
+        let rejected = service
+            .save_routes(
+                &[RouteSection {
+                    model: "*".into(),
+                    chain: vec!["ghost".into()],
+                }],
+                None,
+            )
+            .expect("run");
+        assert!(!rejected.saved);
+        assert!(rejected.message.contains("ghost"), "{}", rejected.message);
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            seeded
+        );
+
+        let routes = vec![RouteSection {
+            model: "luna".into(),
+            chain: vec!["relay".into()],
+        }];
+        let outcome = service.save_routes(&routes, None).expect("run");
+        assert!(outcome.saved, "{}", outcome.message);
+        assert_eq!(service.view().expect("view").config.routes, routes);
+    }
+
+    /// 坏文件对三种局部保存一律拒绝，一个字节都不动。
+    #[test]
+    fn partial_saves_refuse_a_broken_file() {
+        let service = service("partial-broken");
+        std::fs::create_dir_all(service.path().parent().expect("parent")).expect("mkdir");
+        std::fs::write(service.path(), "这不是 TOML").expect("seed");
+
+        let provider = service
+            .save_provider(
+                &provider_named("relay", "http://127.0.0.1:1/v1"),
+                None,
+                "",
+                false,
+                None,
+            )
+            .expect("run");
+        assert!(!provider.saved);
+        let routes = service.save_routes(&[], None).expect("run");
+        assert!(!routes.saved);
+        let deleted = service.delete_provider("relay", None).expect("run");
+        assert!(!deleted.saved);
+        assert_eq!(
+            std::fs::read_to_string(service.path()).expect("read"),
+            "这不是 TOML"
+        );
+    }
+
+    /// 打开之后文件被外部改过：局部保存照写，但要提示 stale。
+    #[test]
+    fn partial_save_warns_when_the_file_changed_after_opening() {
+        let service = service("partial-stale");
+        seed(&service, &valid_config(18799));
+        let view = service.view().expect("view");
+        let edited = format!(
+            "{}\n# 用户手写的注释\n",
+            std::fs::read_to_string(service.path()).expect("read")
+        );
+        std::fs::write(service.path(), &edited).expect("write");
+
+        let outcome = service
+            .save_provider(
+                &provider_named("test-stale-new", "http://127.0.0.1:2/v1"),
+                None,
+                "",
+                false,
+                view.hash.as_deref(),
+            )
+            .expect("run");
+        assert!(outcome.saved, "{}", outcome.message);
+        assert!(outcome.stale);
     }
 }
