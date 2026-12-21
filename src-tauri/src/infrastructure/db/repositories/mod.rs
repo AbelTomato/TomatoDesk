@@ -1,6 +1,7 @@
 mod agent_conversation;
 mod agent_message;
 mod agent_provider;
+mod approval;
 mod capture;
 mod digest;
 mod github_release;
@@ -18,6 +19,7 @@ mod task;
 pub use agent_conversation::AgentConversationRepository;
 pub use agent_message::AgentMessageRepository;
 pub use agent_provider::AgentProviderRepository;
+pub use approval::ApprovalRepository;
 pub use capture::CaptureRepository;
 pub use digest::DigestRepository;
 pub use github_release::GithubReleaseRepository;

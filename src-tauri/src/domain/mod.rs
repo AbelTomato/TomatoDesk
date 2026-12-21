@@ -1,3 +1,4 @@
+mod approval;
 mod capture;
 mod cursor;
 mod digest;
@@ -9,6 +10,9 @@ mod task;
 
 pub mod agent;
 
+pub use approval::{
+    ApprovalRequest, ApprovalSource, ApprovalStatus, NewApprovalRequest, SideEffect,
+};
 pub use capture::{
     Capture, CaptureBody, CaptureCounts, CaptureCursor, CaptureKind, CapturePage, CapturePageQuery,
     CaptureSort, CaptureSummary, EnrichState, LabelSource, NewCapture, SUMMARY_MAX_CHARS, excerpt,

@@ -10,10 +10,10 @@ use rusqlite::{Connection, OpenFlags, Transaction};
 
 use super::{
     AgentConversationRepository, AgentMessageRepository, AgentProviderRepository,
-    CaptureRepository, DbError, DbResult, DigestRepository, GithubReleaseRepository,
-    GithubRepoRepository, GithubThreadRepository, InboxMessageRepository, InboxReadBackRepository,
-    InboxRuleRepository, InboxSourceRepository, SettingRepository, SyncRunRepository,
-    TagRepository, TaskRepository,
+    ApprovalRepository, CaptureRepository, DbError, DbResult, DigestRepository,
+    GithubReleaseRepository, GithubRepoRepository, GithubThreadRepository, InboxMessageRepository,
+    InboxReadBackRepository, InboxRuleRepository, InboxSourceRepository, SettingRepository,
+    SyncRunRepository, TagRepository, TaskRepository,
 };
 
 struct Migration {
@@ -125,6 +125,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 17,
         name: "digest",
         sql: include_str!("../../../migrations/0017_digest.sql"),
+        message: None,
+    },
+    Migration {
+        version: 18,
+        name: "approval",
+        sql: include_str!("../../../migrations/0018_approval.sql"),
         message: None,
     },
 ];
@@ -360,6 +366,10 @@ impl Database {
 
     pub fn tasks(&self) -> TaskRepository {
         TaskRepository::new(self.clone())
+    }
+
+    pub fn approvals(&self) -> ApprovalRepository {
+        ApprovalRepository::new(self.clone())
     }
 
     pub fn inbox_sources(&self) -> InboxSourceRepository {

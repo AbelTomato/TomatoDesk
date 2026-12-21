@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::conversation::TitleSource;
+use crate::domain::approval::{ApprovalRequest, ApprovalStatus};
 
 /// 归一化事件：各 harness 的差异在 ACP driver 里抹平，上层只认这一套。
 ///
@@ -84,6 +85,19 @@ pub enum AgentEvent {
         conversation_id: String,
         reason: String,
     },
+    /// Agent 的写操作需要用户批准；前端据此展示审批条。
+    #[serde(rename_all = "camelCase")]
+    ApprovalRequested {
+        conversation_id: String,
+        request: ApprovalRequest,
+    },
+    /// 审批单到达终态（同意 / 拒绝 / 过期），前端据此收起审批条。
+    #[serde(rename_all = "camelCase")]
+    ApprovalResolved {
+        conversation_id: String,
+        approval_id: String,
+        status: ApprovalStatus,
+    },
 }
 
 impl AgentEvent {
@@ -123,15 +137,23 @@ impl AgentEvent {
             }
             | Self::SessionClosed {
                 conversation_id, ..
+            }
+            | Self::ApprovalRequested {
+                conversation_id, ..
+            }
+            | Self::ApprovalResolved {
+                conversation_id, ..
             } => conversation_id,
         }
     }
 
     pub fn message_id(&self) -> Option<&str> {
         match self {
-            Self::SessionReady { .. } | Self::SessionClosed { .. } | Self::TitleUpdated { .. } => {
-                None
-            }
+            Self::SessionReady { .. }
+            | Self::SessionClosed { .. }
+            | Self::TitleUpdated { .. }
+            | Self::ApprovalRequested { .. }
+            | Self::ApprovalResolved { .. } => None,
             Self::TextDelta { message_id, .. }
             | Self::ReasoningDelta { message_id, .. }
             | Self::ToolCall { message_id, .. }
