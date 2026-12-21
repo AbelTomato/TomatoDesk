@@ -13,11 +13,16 @@ Tauri 2 · React · TypeScript · Vite · Tailwind CSS · Rust
 ## 主要功能
 
 - **快速收集**：全局快捷键唤起轻量收集窗口，自动读取剪贴板中的链接或文本，可补充备注；网页元数据抓取失败时保留原始内容。
-- **收件箱**：集中管理收集到的链接与笔记，支持待处理、已处理、归档状态和标签。
-- **搜索**：基于 SQLite FTS5 的关键词检索，支持类型与状态筛选，`Ctrl+K` 直接聚焦搜索。
-- **GitHub 更新**：添加仓库后同步 Release、Issue 和 PR，按来源事件去重，展示最近同步时间与错误信息。
-- **本地优先**：内容、标签和凭据都留在本机，GitHub Token 存入 Windows Credential Manager。
-- **桌面体验**：常驻系统托盘，同步完成或失败时发送 Windows 通知，支持 JSON / Markdown 导出。
+- **收件箱**：GitHub 通知与最多 5 个 IMAP 邮箱统一收进来，按「待处理 / 已转待办 / 已忽略 / 全部」四种状态管理；支持未读筛选、批量处理与 8 秒撤销，邮件已读状态可回写邮箱，规则可在消息入库时自动标为已读或忽略。
+- **待办**：从收件箱转入或直接新建，分为进行中、已完成、已取消三种状态，保留来源与备注。
+- **随记**：保存链接与笔记，按标签筛选、重命名、合并与删除；支持内置浏览器抓取需要登录的站点，并可读取网页正文。
+- **仓库**：添加关注的 GitHub 仓库，同步 Pull Request、Issue、评审、Release 与仓库元信息，按来源事件去重，展示最近同步时间与错误信息。
+- **搜索**：基于 SQLite FTS5 检索随记的标题、摘要、备注与正文，`Ctrl+K` 直接聚焦搜索。
+- **对话**：在工作站里直接与 Agent 对话，可选用随包分发的 TomatoAgent 或 Codex，通过十个只读工具查询随记、收件箱、待办与仓库；出网统一走随包的 TomatoRouter，模型选择器位于输入框内，新对话沿用上次使用的模型。
+- **朝闻夕拾**：每天定时抓取时政与技术热点，交给本地 Router 上的模型总结成一份中文每日简报；支持自定义 RSS、内容偏好与失败自动重试。
+- **设置**：按「账户与连接 / 采集与规则 / Agent 与模型 / 朝闻夕拾 / 数据与关于」五类组织，Router 的 Provider 与 Router Chain 可各自独立保存。
+- **本地优先**：内容、标签和凭据都留在本机，GitHub Token 与模型密钥存入 Windows Credential Manager。
+- **桌面体验**：常驻系统托盘，同步完成或失败时发送 Windows 通知，支持自动更新与 JSON / Markdown 导出。
 
 ## 平台与状态
 
@@ -26,6 +31,7 @@ Tauri 2 · React · TypeScript · Vite · Tailwind CSS · Rust
 ## 文档
 
 - 开发环境、构建与发布流程：`docs/development.md`
+- 设计规范：`docs/design/`
 - 实施计划：`docs/execution-plans/`
 - 开发日志：`docs/development-logs/`
 - 版本发布说明：`docs/releases/`

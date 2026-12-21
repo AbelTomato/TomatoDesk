@@ -24,7 +24,7 @@ pnpm tauri:dev
 - `pnpm tauri:dev` 是常规开发入口：在 `tauri dev` 基础上叠加 `src-tauri/tauri.dev.conf.json`（`productName` / `identifier` 换成开发专用），因此本机可以同时运行已安装的生产版与开发版。直接 `pnpm tauri dev` 会退回共享数据目录、共享热键，只适合临时调试。
 - **别在带进程注入的 shell 里跑 GUI**：从 WorkBuddy（或其他会向子进程注入 DLL 的工具）的集成终端启动 Tauri 时，注入的 `tsbx.dll` 会被代码完整性拦在 `msedgewebview2.exe` 里，Chromium 渲染进程起不来，表现为「窗口和 WebView2 外壳都出现，但用户 `setup` 不执行、数据库不迁移、stderr 无报错」。用系统终端、Explorer 双击或 VS Code 集成终端启动即可。排查时可用 `Microsoft-Windows-CodeIntegrity/Operational` 事件 3033 确认，而不是去重装 WebView2 运行时。
 - `pnpm check:design`：扫描 `src/`，检查旧色板 token、硬编码白色文字、彩色填充底，以及 `backdrop-blur` 是否只出现在浮层组件。规范见 `docs/design/design-language.md`。
-- `pnpm test`：运行 Vitest 单测，目前覆盖 Markdown 链接 / 图片的协议白名单（`src/components/markdown/markdownUrl.test.ts`）。
+- `pnpm test`：运行 Vitest 单测，覆盖 Markdown 协议白名单、收件箱批量与撤销、Agent 会话状态与模型回退、下拉键盘逻辑等纯函数模块。
 - 开发模式下可用 URL 参数单独预览界面，不需要启动 Tauri 窗口：
   - `?styleguide`：设计基座（色板、排版、组件）。
   - `?preview&view=inbox|tasks|captures|repos|search|settings`：用 `src/features/dev/fixtures.ts` 的假数据渲染页面，`&repo=<id>` 直接进仓库详情，`&thread=<id>` 直接开该仓库下的 PR / Issue 详情页，`&message=<id>` 直接定位收件箱里的某条消息。
