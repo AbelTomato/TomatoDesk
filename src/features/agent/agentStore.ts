@@ -7,10 +7,12 @@
 import {
   cancelAgentTurn,
   createAgentConversation,
+  decideApproval,
   deleteAgentConversation,
   getAgentMessages,
   getAgentPreferences,
   listAgentConversations,
+  listPendingApprovals,
   probeAgentProviders,
   regenerateAgentConversationTitle,
   renameAgentConversation,
@@ -33,6 +35,8 @@ const gateway: AgentGateway = {
   getPreferences: () => getAgentPreferences(),
   setLastModel: (model) => setAgentLastModel(model),
   setConversationModel: (conversationId, model) => setAgentConversationModel(conversationId, model),
+  listPendingApprovals: (conversationId) => listPendingApprovals(conversationId),
+  decideApproval: (approvalId, approve) => decideApproval(approvalId, approve),
 };
 
 export const agentStore = createAgentStore(gateway);

@@ -14,4 +14,5 @@ export * from "./inbox";
 export * from "./email";
 export * from "./repos";
 export * from "./agent";
+export * from "./approvals";
 export * from "./digest";

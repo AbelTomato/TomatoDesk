@@ -20,6 +20,7 @@ import type {
   AgentStreamBatch,
   AgentStreamPart,
   AgentTitleSource,
+  ApprovalRequest,
 } from "../../lib/api";
 
 /** 长会话只渲染最近 80 条，向上滚动再按需扩大窗口。 */
@@ -44,6 +45,8 @@ export interface AgentGateway {
   getPreferences(): Promise<AgentPreferences>;
   setLastModel(model: string): Promise<AgentPreferences>;
   setConversationModel(conversationId: string, model: string): Promise<AgentConversationSummary>;
+  listPendingApprovals(conversationId: string): Promise<ApprovalRequest[]>;
+  decideApproval(approvalId: string, approve: boolean): Promise<ApprovalRequest>;
 }
 
 /** 工具时间线的一项；由 `tool_call` 与 `tool_result` 合并而来。 */
@@ -74,6 +77,8 @@ export interface AgentState {
   streamingId: string | null;
   /** 正在重新生成标题的会话 id；没有时为 null。 */
   regeneratingId: string | null;
+  /** 当前会话的待批单，按到达顺序排列；首版只在对话页展示。 */
+  approvals: ApprovalRequest[];
 }
 
 export interface AgentStore {
@@ -102,6 +107,8 @@ export interface AgentStore {
    */
   syncModels(models: string[] | null): Promise<void>;
   retry(messageId: string): Promise<void>;
+  /** 同意或拒绝一张审批单；成功返回 true，冲突时刷新待批单并写入错误。 */
+  decideApproval(approvalId: string, approve: boolean): Promise<boolean>;
   applyBatch(batch: AgentStreamBatch): void;
 }
 
@@ -120,6 +127,7 @@ const initialState: AgentState = {
   error: null,
   streamingId: null,
   regeneratingId: null,
+  approvals: [],
 };
 
 /** harness 可用：至少有一个描述符探测通过。 */
@@ -211,6 +219,13 @@ function upsertTool(entries: AgentToolEntry[], next: AgentToolEntry): AgentToolE
     title: next.title === "工具调用" ? entries[index].title : next.title,
   };
   return entries.map((entry, position) => (position === index ? merged : entry));
+}
+
+/** 新到的审批单按 id 归并：同 id 覆盖，否则追加。 */
+function upsertApproval(approvals: ApprovalRequest[], next: ApprovalRequest): ApprovalRequest[] {
+  const index = approvals.findIndex((item) => item.id === next.id);
+  if (index === -1) return [...approvals, next];
+  return approvals.map((item, position) => (position === index ? next : item));
 }
 
 function statusFromStopReason(stopReason: string): AgentMessageStatus {
@@ -447,11 +462,18 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
     },
 
     async selectConversation(id) {
-      setState({ activeId: id, messages: [], streamingId: null, error: null });
+      setState({ activeId: id, messages: [], approvals: [], streamingId: null, error: null });
       try {
         await loadMessages(id, MESSAGE_WINDOW);
       } catch (error) {
         setState({ error: error instanceof Error ? error.message : "加载消息失败" });
+      }
+      // 待批单拉取失败不阻断对话：事件到达时仍会补进列表。
+      try {
+        const approvals = await gateway.listPendingApprovals(id);
+        if (state.activeId === id) setState({ approvals });
+      } catch {
+        // 保留空列表。
       }
       // 进入会话时做一次静默回退：网关未就绪时这里是空操作。
       await reconcileModel(id);
@@ -513,7 +535,7 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
         const conversations = await refreshConversations();
         if (state.activeId !== id) return;
         // 先断开再选中：否则会拿一个已经删掉的 id 去 loadMessages。
-        setState({ activeId: null, messages: [], streamingId: null });
+        setState({ activeId: null, messages: [], approvals: [], streamingId: null });
         const next = conversations[0]?.id;
         if (next) await store.selectConversation(next);
       } catch (error) {
@@ -600,6 +622,31 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       await store.send(previous.content);
     },
 
+    async decideApproval(approvalId, approve) {
+      try {
+        await gateway.decideApproval(approvalId, approve);
+        // 事件会把它从列表移除；本地先移除，避免等待事件时按钮还能再点一次。
+        setState({
+          approvals: state.approvals.filter((item) => item.id !== approvalId),
+          error: null,
+        });
+        return true;
+      } catch (error) {
+        // 已被处理或过期：重新拉一次当前会话待批单，让界面与后端状态一致。
+        const conversationId = state.activeId;
+        if (conversationId) {
+          try {
+            const approvals = await gateway.listPendingApprovals(conversationId);
+            if (state.activeId === conversationId) setState({ approvals });
+          } catch {
+            // 刷新失败保留原列表。
+          }
+        }
+        setState({ error: error instanceof Error ? error.message : "审批失败" });
+        return false;
+      }
+    },
+
     /**
      * 灌入一批事件。整批只做一次 `setState`：一批里既有增量又有收尾时，
      * 分开写会多渲染一次，也会让状态短暂不一致。
@@ -616,6 +663,7 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       }
 
       let messages = state.messages;
+      let approvals = state.approvals;
       let streamingId = state.streamingId;
       let error = state.error;
       const changed = new Set<string>();
@@ -670,6 +718,12 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
             streamingId = null;
             error = event.message;
             break;
+          case "approval_requested":
+            approvals = upsertApproval(approvals, event.request);
+            break;
+          case "approval_resolved":
+            approvals = approvals.filter((item) => item.id !== event.approvalId);
+            break;
           case "session_ready":
           case "session_closed":
           case "plan_update":
@@ -683,6 +737,7 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
       if (
         !conversationsChanged &&
         changed.size === 0 &&
+        approvals === state.approvals &&
         streamingId === state.streamingId &&
         error === state.error
       ) {
@@ -692,6 +747,7 @@ export function createAgentStore(gateway: AgentGateway): AgentStore {
         {
           ...(conversationsChanged ? { conversations } : {}),
           messages,
+          ...(approvals !== state.approvals ? { approvals } : {}),
           streamingId,
           error,
         },

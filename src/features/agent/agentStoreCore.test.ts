@@ -6,6 +6,7 @@ import type {
   AgentPreferences,
   AgentProvider,
   AgentStreamBatch,
+  ApprovalRequest,
 } from "../../lib/api";
 import {
   activeModelOf,
@@ -83,6 +84,31 @@ function gateway(overrides: Partial<AgentGateway> = {}): AgentGateway {
       id: conversationId,
       model,
     }),
+    listPendingApprovals: async () => [],
+    decideApproval: async (approvalId, approve) =>
+      approval({
+        id: approvalId,
+        status: approve ? "approved" : "rejected",
+      }),
+    ...overrides,
+  };
+}
+
+function approval(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
+  return {
+    id: "a1",
+    conversationId: "c1",
+    sessionId: "s1",
+    source: "mcp_tool",
+    toolName: "create_task",
+    title: "新建待办「整理周报」",
+    argumentsJson: '{"title":"整理周报"}',
+    sideEffect: "write",
+    status: "pending",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    resolvedAt: null,
+    expiresAt: "2026-12-01T00:05:00.000Z",
+    resultJson: null,
     ...overrides,
   };
 }
@@ -614,5 +640,85 @@ describe("agentStore", () => {
 
     expect(store.getSnapshot().error).toBeNull();
     expect(store.getSnapshot().conversations[0].model).toBe("m1");
+  });
+  it("进入会话时拉取该会话的待批单", async () => {
+    const listPendingApprovals = vi.fn(async () => [approval()]);
+    const store = createAgentStore(gateway({ listPendingApprovals }));
+    await store.selectConversation("c1");
+
+    expect(listPendingApprovals).toHaveBeenCalledWith("c1");
+    expect(store.getSnapshot().approvals).toHaveLength(1);
+  });
+
+  it("审批事件在当前会话里增删待批单", async () => {
+    const store = createAgentStore(gateway());
+    await store.selectConversation("c1");
+    const pending = approval();
+    store.applyBatch(
+      batch({
+        events: [{ type: "approval_requested", conversationId: "c1", request: pending }],
+      }),
+    );
+    expect(store.getSnapshot().approvals).toEqual([pending]);
+
+    store.applyBatch(
+      batch({
+        events: [
+          {
+            type: "approval_resolved",
+            conversationId: "c1",
+            approvalId: pending.id,
+            status: "approved",
+          },
+        ],
+      }),
+    );
+    expect(store.getSnapshot().approvals).toEqual([]);
+  });
+
+  it("后台会话的审批事件不进入当前会话列表", async () => {
+    const store = createAgentStore(gateway());
+    await store.selectConversation("c1");
+    store.applyBatch(
+      batch({
+        conversationId: "c2",
+        events: [
+          {
+            type: "approval_requested",
+            conversationId: "c2",
+            request: approval({ conversationId: "c2" }),
+          },
+        ],
+      }),
+    );
+    expect(store.getSnapshot().approvals).toEqual([]);
+  });
+
+  it("提交审批决策成功后从列表移除", async () => {
+    const listPendingApprovals = vi.fn(async () => [approval()]);
+    const decideApproval = vi.fn(async (id: string, approve: boolean) =>
+      approval({ id, status: approve ? "approved" : "rejected" }),
+    );
+    const store = createAgentStore(gateway({ listPendingApprovals, decideApproval }));
+    await store.selectConversation("c1");
+
+    await expect(store.decideApproval("a1", true)).resolves.toBe(true);
+    expect(decideApproval).toHaveBeenCalledWith("a1", true);
+    expect(store.getSnapshot().approvals).toEqual([]);
+    expect(store.getSnapshot().error).toBeNull();
+  });
+
+  it("审批冲突时刷新待批单并写入错误", async () => {
+    const listPendingApprovals = vi.fn(async () => [approval()]);
+    const decideApproval = vi.fn(async () => {
+      throw new Error("审批单已处理（expired）");
+    });
+    const store = createAgentStore(gateway({ listPendingApprovals, decideApproval }));
+    await store.selectConversation("c1");
+    listPendingApprovals.mockResolvedValueOnce([]);
+
+    await expect(store.decideApproval("a1", true)).resolves.toBe(false);
+    expect(store.getSnapshot().approvals).toEqual([]);
+    expect(store.getSnapshot().error).toContain("已处理");
   });
 });

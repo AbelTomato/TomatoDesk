@@ -36,6 +36,7 @@ import {
 } from "../../lib/api";
 import { formatRelative } from "../../lib/format";
 import { activeModelOf, agentStore, hasUsableProvider, MESSAGE_WINDOW } from "./agentStore";
+import ApprovalPanel from "./ApprovalPanel";
 import Composer from "./Composer";
 import MessageList from "./MessageList";
 import ProviderBanner from "./ProviderBanner";
@@ -529,6 +530,11 @@ function ChatPage() {
             railInset={!sidebarOpen}
           />
         </div>
+
+        <ApprovalPanel
+          approvals={state.approvals}
+          onDecide={(approvalId, approve) => agentStore.decideApproval(approvalId, approve)}
+        />
 
         <Composer
           disabled={!usable || !state.activeId}

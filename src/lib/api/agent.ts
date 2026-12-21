@@ -3,6 +3,7 @@
  */
 
 import { call } from "./client";
+import type { ApprovalRequest, ApprovalStatus } from "./approvals";
 
 export type AgentMessageRole = "user" | "assistant";
 /** `streaming` 只出现在生成过程中；重启后残留的会被后端改成 `interrupted`。 */
@@ -134,7 +135,14 @@ export type AgentEvent =
       title: string;
       titleSource: AgentTitleSource;
     }
-  | { type: "session_closed"; conversationId: string; reason: string };
+  | { type: "session_closed"; conversationId: string; reason: string }
+  | { type: "approval_requested"; conversationId: string; request: ApprovalRequest }
+  | {
+      type: "approval_resolved";
+      conversationId: string;
+      approvalId: string;
+      status: ApprovalStatus;
+    };
 
 export interface AgentStreamBatch {
   conversationId: string;
