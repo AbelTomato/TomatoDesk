@@ -1,6 +1,6 @@
 # 实施计划：通用下拉组件与对话输入框改版
 
-- 状态：全部步骤完成并通过自动验证，待人工走查
+- 状态：全部步骤完成并通过自动验证，含下拉展开/收起动画；待人工走查
 - 创建日期：2026-12-21
 - 最后更新：2026-12-21
 - 负责人：AbelTomato
@@ -76,6 +76,7 @@
 - [x] `ModelPicker` 位于 `src/features/agent`，`Composer` 使用它且模型选择器在输入框外壳内部。
 - [x] 输入框视觉对齐参考图：圆角外壳、无边框 textarea、底部右侧模型触发器 + 圆形发送按钮。
 - [x] 全项目不再有原生 `<select>`，设置、筛选、标签与对话页统一使用 `Dropdown`。
+- [x] 下拉展开与收起有平滑过渡动画，快速连点可正确取消退场，减少动态效果时自动降级。
 - [x] 所有前端检查与测试通过，设计文档和开发日志已补齐。
 
 ## 进度记录
@@ -84,3 +85,4 @@
 - 2026-12-21：完成步骤 1-6。新增 `Dropdown`（`field` / `ghost` / `text` 变体、向上/向下弹层、键盘导航、外部点击关闭、禁用项跳过）与 `dropdownModel.ts` 纯函数及 11 条单测；新增 `ModelPicker` 特性组件与 `modelChoices.ts`（5 条单测）；`Button` 增加 `icon-round`；`Composer` 改为单层圆角外壳 + 无边框 textarea + 底部右侧模型触发器与圆形发送/停止按钮；`Select` 保留给设置表单。前端 `lint`、`test`（190）、`check:design`、`format:check`、`build` 通过。其余原生 `<select>` 共 13 处（筛选栏 4、标签合并 1、设置表单 8）尚未迁移，建议筛选栏用 `ghost` 变体先行迁移，设置表单按需再定。
 - 2026-12-21：发现 Windows 大小写不敏感导致 `Dropdown.tsx` / `dropdown.ts`、`ModelPicker.tsx` / `modelPicker.ts` 冲突，已将纯函数文件改名为 `dropdownModel.ts` / `modelChoices.ts`。见 `docs/development-logs/2026-12-21.md` 10:31 记录。
 - 2026-12-21：按用户要求把剩余 13 处原生 `<select>` 全部迁移到 `Dropdown`：`CapturesFilterBar`（2，`ghost`）、`InboxToolbar`（2，`ghost`，来源用 `rootClassName="lg:hidden"`）、`TagRail` 合并目标（1，`field` 小号）、`ProviderCard` 协议（1）、`RouteChainEditor` 加链（1，动作型，`rootClassName="w-32"`）、`InboxRulesSection`（3）、`DigestSettingsSection`（2）、`EmailAccountsSection`（1）。表单标签改为 `div + label htmlFor` 或 `Field as="div"`，避免菜单嵌在 `<label>` 内；`Dropdown` 增加 `rootClassName`，弹层改为 Portal 到 `body` + `fixed` 定位（自动翻转、滚动/缩放收起），避免被设置页滚动容器与标签栏 `overflow` 裁切，并用 `data-dropdown-menu` 让 `TagRail` 的外部点击判断放行。删除 `components/ui/Select.tsx` 与导出。前端 `lint`、`test`（190）、`check:design`、`format:check`、`build` 通过。见开发日志 10:40 记录。
+- 2026-12-21：整理并提交第一部分到分支 `feat/custom-dropdown`（`e3e39f3 feat: add custom dropdown and rebuild composer`）。随后为 `Dropdown` 增加展开/收起动画：`index.css` 新增 `dropdown-in` / `dropdown-out` 关键帧与 `animate-dropdown-in/out` token（`--motion-duration-view` 160ms + `--motion-ease-view`，淡入缩放 0.98 + 4px 位移，方向与原点跟随实际展开方向）；组件用 `rendered` / `closing` 状态保留退场挂载，`onAnimationEnd` + 260ms 兜底定时器卸载，快速重新展开会取消退场；`prefers-reduced-motion` 由全局规则降级。前端 `lint`、`test`（190）、`check:design`、`format:check`、`build` 通过。见开发日志 10:52 记录。

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
@@ -46,6 +46,9 @@ interface MenuPosition {
   right?: number;
   width?: number;
   maxHeight: number;
+  /** 实际展开方向与对齐：空间不足翻转后可能和 props 不同，动画原点要跟着走。 */
+  placement: "top" | "bottom";
+  align: "start" | "end";
 }
 
 const MENU_GAP = 4;
@@ -99,6 +102,9 @@ export function Dropdown({
   "aria-label": ariaLabel,
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
+  // 关闭时先保留挂载播完退场动画，再卸载；`open` 始终表示逻辑展开态。
+  const [rendered, setRendered] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -134,7 +140,15 @@ export function Dropdown({
 
     const available = actualPlacement === "top" ? spaceAbove : spaceBelow;
     const maxHeight = Math.max(96, Math.min(MENU_MAX_HEIGHT, available));
-    const position: MenuPosition = { maxHeight };
+    const width = variant === "field" ? Math.min(rect.width, window.innerWidth - 16) : undefined;
+    const minimumWidth = width ?? 160;
+    const useEnd =
+      align === "end" || rect.left + minimumWidth > window.innerWidth - VIEWPORT_MARGIN;
+    const position: MenuPosition = {
+      maxHeight,
+      placement: actualPlacement,
+      align: useEnd ? "end" : "start",
+    };
 
     if (actualPlacement === "top") {
       position.bottom = window.innerHeight - rect.top + MENU_GAP;
@@ -142,10 +156,6 @@ export function Dropdown({
       position.top = rect.bottom + MENU_GAP;
     }
 
-    const width = variant === "field" ? Math.min(rect.width, window.innerWidth - 16) : undefined;
-    const minimumWidth = width ?? 160;
-    const useEnd =
-      align === "end" || rect.left + minimumWidth > window.innerWidth - VIEWPORT_MARGIN;
     if (useEnd) {
       position.right = Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right);
     } else {
@@ -161,19 +171,26 @@ export function Dropdown({
     if (!position) return;
     setActiveIndex(initialActiveIndex(options, value));
     setMenuPosition(position);
+    setClosing(false);
+    setRendered(true);
     setOpen(true);
+  }
+
+  function closeMenu() {
+    setOpen(false);
+    setClosing(true);
   }
 
   function toggle() {
     if (open) {
-      setOpen(false);
+      closeMenu();
       return;
     }
     openMenu();
   }
 
   function select(next: string) {
-    setOpen(false);
+    closeMenu();
     if (next !== value) onChange(next);
     triggerRef.current?.focus();
   }
@@ -215,13 +232,13 @@ export function Dropdown({
       if (!open) return;
       event.preventDefault();
       event.stopPropagation();
-      setOpen(false);
+      closeMenu();
       return;
     }
 
     if (event.key === "Tab" && open) {
       // 不拦截，让焦点正常离开；菜单跟着收起。
-      setOpen(false);
+      closeMenu();
     }
   }
 
@@ -234,6 +251,7 @@ export function Dropdown({
       if (!(target instanceof Node)) return;
       if (rootRef.current?.contains(target) || listRef.current?.contains(target)) return;
       setOpen(false);
+      setClosing(true);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -248,6 +266,7 @@ export function Dropdown({
         if (target instanceof Node && listRef.current?.contains(target)) return;
       }
       setOpen(false);
+      setClosing(true);
     };
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("scroll", onViewportChange, true);
@@ -259,7 +278,9 @@ export function Dropdown({
 
   // 被禁用或选项被清空时强制收起。
   useEffect(() => {
-    if (isDisabled && open) setOpen(false);
+    if (!isDisabled || !open) return;
+    setOpen(false);
+    setClosing(true);
   }, [isDisabled, open]);
 
   // 选项列表变化（网关刷新、静默回退）时把高亮夹回有效范围。
@@ -267,10 +288,22 @@ export function Dropdown({
     if (!open) return;
     if (options.length === 0) {
       setOpen(false);
+      setClosing(true);
       return;
     }
     setActiveIndex((currentIndex) => Math.min(Math.max(currentIndex, 0), options.length - 1));
   }, [open, options.length]);
+
+  // 退场动画结束后卸载弹层；快速重新展开会取消 closing 并清掉兜底定时器。
+  // 定时器同时兜底动画事件未触发的情况（例如元素被隐藏）。
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
 
   // 键盘移动高亮时保证当前项在滚动容器内可见。
   useEffect(() => {
@@ -279,6 +312,23 @@ export function Dropdown({
       ?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
+
+  const menuStyle = menuPosition
+    ? ({
+        position: "fixed",
+        top: menuPosition.top,
+        bottom: menuPosition.bottom,
+        left: menuPosition.left,
+        right: menuPosition.right,
+        width: menuPosition.width,
+        maxHeight: menuPosition.maxHeight,
+        maxWidth: "calc(100vw - 1rem)",
+        "--dropdown-shift": menuPosition.placement === "top" ? "4px" : "-4px",
+        transformOrigin: `${menuPosition.placement === "top" ? "bottom" : "top"} ${
+          menuPosition.align === "end" ? "right" : "left"
+        }`,
+      } as CSSProperties)
+    : null;
 
   return (
     <div
@@ -334,7 +384,7 @@ export function Dropdown({
         ) : null}
       </button>
 
-      {open && menuPosition
+      {rendered && menuStyle
         ? createPortal(
             <ul
               ref={listRef}
@@ -342,16 +392,14 @@ export function Dropdown({
               role="listbox"
               // 供页面里的「点击外部关闭」浮层识别：弹层挂在 body 下，不在原浮层 DOM 内。
               data-dropdown-menu
+              data-state={closing ? "closing" : "open"}
               aria-label={ariaLabel ?? "选项"}
-              style={{
-                position: "fixed",
-                top: menuPosition.top,
-                bottom: menuPosition.bottom,
-                left: menuPosition.left,
-                right: menuPosition.right,
-                width: menuPosition.width,
-                maxHeight: menuPosition.maxHeight,
-                maxWidth: "calc(100vw - 1rem)",
+              aria-hidden={closing || undefined}
+              style={menuStyle}
+              onAnimationEnd={(event) => {
+                if (event.target !== event.currentTarget || !closing) return;
+                setRendered(false);
+                setClosing(false);
               }}
               // 菜单可能被嵌在 `<label>` 里（如设置页 Field）：阻止默认行为，避免点选项后
               // label 的激活行为再转发一次 click 到触发器，把刚关掉的菜单重新打开。
@@ -361,6 +409,7 @@ export function Dropdown({
               }}
               className={cn(
                 "z-50 overflow-y-auto rounded-xl border border-border bg-card p-1 text-foreground shadow-lg",
+                closing ? "pointer-events-none animate-dropdown-out" : "animate-dropdown-in",
                 variant === "field" ? "" : "min-w-40",
                 menuClassName,
               )}

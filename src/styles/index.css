@@ -145,6 +145,8 @@
   --animate-view-in: view-in var(--motion-duration-view) var(--motion-ease-view) both;
   --animate-content-in: content-in var(--motion-duration-content) var(--motion-ease-view) both;
   --animate-drawer-in: drawer-in var(--motion-duration-layer) var(--motion-ease-layer) both;
+  --animate-dropdown-in: dropdown-in var(--motion-duration-view) var(--motion-ease-view) both;
+  --animate-dropdown-out: dropdown-out var(--motion-duration-view) var(--motion-ease-view) both;
 
   --breakpoint-xs: 30rem;
   --spacing-panel: 22rem;
@@ -189,6 +191,33 @@
   }
   to {
     transform: translateX(0);
+  }
+}
+
+/*
+ * 下拉弹层：从触发器一侧轻微位移 + 淡入缩放，收起时反向。
+ * 方向由组件写 `--dropdown-shift`（向上展开为 +4px，向下为 -4px），
+ * `transform-origin` 也由组件按实际方向与对齐方式设置。
+ */
+@keyframes dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dropdown-shift, 4px)) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(var(--dropdown-shift, 4px)) scale(0.98);
   }
 }
 
