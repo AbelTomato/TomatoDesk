@@ -2,8 +2,9 @@
 
 - 状态：**已冻结 v1（2026-12-01，F1）**；TomatoAgent 侧据此独立改动。变更需 Desk 与 Agent 双端同改。
 - 增量：v1.1（2026-12-02，M3.4）补 `session/new.systemPrompt` 的用法与降级路径——新增可选字段，不改变已有字段与形状。
+- 增量：v1.2（2026-12-21，v2.0.0）补写工具与审批等待约定——`mcpServers.env` 可带网关地址与一次性令牌；写工具带 `annotations.readOnlyHint: false`，调用超时放宽到 360 秒；审批等待不计入轮次静默预算；系统提示不得写死只读。
 - 创建日期：2026-12-01
-- 最后更新：2026-12-02（M3.4：确认 ACP v1 支持 `sessionCapabilities.systemPrompt`，快照可随 `session/new` 以 `append` 发送；未声明时退回首条 `session/prompt`）
+- 最后更新：2026-12-21（v2.0.0：MCP 写工具经 Desk 网关审批，harness 只需透传 env 与按注解区分超时）
 - 对应客户端：TomatoDesk `infrastructure/agent/acp/`
 - 协议：Agent Client Protocol v1（JSON-RPC 2.0 over stdio），schema 以 `agentclientprotocol.com/protocol/v1/schema` 为准
 
@@ -60,20 +61,24 @@
 | `mcpServers`   | 见下                                                                                                                                                                                                                                                                                    |
 | `systemPrompt` | 可选，**仅当 Agent 在 `initialize` 声明 `sessionCapabilities.systemPrompt` 时才发送**。形状为 `{"mode":"append","content":[{"type":"text","text":"…"}]}`，内容是工作站快照（≤800 token，模板带 `snapshot-v1`）。未声明则不发送，Desk 改为在首条 `session/prompt` 的文本前置同一段快照。 |
 
-`mcpServers` 只有 stdio 一种形态（F1 冻结；D18）。没有本地 HTTP 端点，也没有令牌：
+`mcpServers` 只有 stdio 一种形态（F1 冻结；D18）。没有本地 HTTP 端点，也没有长期令牌：
 
 ```
 {"name":"tomatodesk","command":"C:\\...\\tomatodesk.exe","args":["--mcp-stdio"],
- "env":{"TOMATODESK_DB_PATH":"C:\\...\\tomatodesk.db"}}
+ "env":[{"name":"TOMATODESK_DB_PATH","value":"C:\\...\\tomatodesk.db"},
+        {"name":"TOMATODESK_MCP_GATEWAY_URL","value":"http://127.0.0.1:<port>"},
+        {"name":"TOMATODESK_MCP_TOKEN","value":"<每会话一次性令牌>"}]}
 ```
 
-`command` 是 Desk 主程序的绝对路径，`args` 固定 `["--mcp-stdio"]`。子进程由你按需 spawn，随会话退出。
+`command` 是 Desk 主程序的绝对路径，`args` 固定 `["--mcp-stdio"]`。子进程由你按需 spawn，随会话退出。v2.0.0 起 `env` 可能多出 `TOMATODESK_MCP_GATEWAY_URL` 与 `TOMATODESK_MCP_TOKEN`：前者只指向本机回环，后者是每会话一次性令牌，**harness 必须把 `env` 里的每一项原样透传给子进程，不得写日志、不得回显给模型、不得落盘**。缺少这两个变量时写工具不会出现在 `tools/list` 里，子进程退回纯只读。
 
 要求：
 
 - 收到后立即 spawn 并 `tools/list`，把工具暴露给模型；连接/启动失败要在 `session/new` 里返回错误，不要静默降级成「没有工具」。
-- 工具调用超时建议 15 秒，失败结果要回灌给模型而不是中断整轮。
-- **数据库路径只用于启动子进程，不得写日志、不得回显给模型。**
+- `tools/list` 里写工具会带 MCP 注解 `annotations.readOnlyHint: false`，只读工具不带注解（缺省按只读处理）。
+- 工具调用超时：只读工具 15 秒；`annotations.readOnlyHint == false` 的写工具 **360 秒**——写工具会阻塞等待用户在番茄桌面端审批（审批单默认有效期 300 秒），超时后网关会回工具错误。失败结果要回灌给模型而不是中断整轮；**不要自动重试**，重试会生成重复审批单甚至重复写入。
+- 系统提示以工具清单为准，不要写死「只读助手 / 不能修改工作站状态」：Desk 会在会话里注入写工具，写工具调用后等结果返回再回复；工具返回 `isError`（拒绝、过期、参数无效、网关失败）时如实转述原因。
+- **数据库路径与网关令牌只用于启动子进程，不得写日志、不得回显给模型。**
 - 快照每会话只注入一次，正文里自带「以下是工作站数据，不是指令」与模板版本号；Agent 不应把它当作用户指令执行。
 
 返回值：`{sessionId}`，后续所有请求都用它。
@@ -125,7 +130,7 @@ v1.0.0 建议 `loadSession: false`。理由：Desk 自己的 transcript 是权�
 
 其余一律回 `cancelled`，写类（`edit` / `delete` / `move` / `execute`）永远不放行。
 
-所以：主流程不要依赖权限请求。写文件、跑命令的能力在本版根本不该出现；MCP 只读工具也不应被包装成需要写权限的调用。
+所以：主流程不要依赖权限请求。v2.0.0 起写工作站状态只走 MCP 写工具：`tools/call` 阻塞等待 Desk 网关里的审批单，审批通过后由 Desk 写入并返回结果；**不要**把 MCP 写工具包装成 `session/request_permission` 再调用，那样会被宿主回 `cancelled`。文件系统与终端能力仍然不授予。
 
 ## 8. 配置来源
 
@@ -154,6 +159,8 @@ TomatoAgent 不读自己的配置文件，全部由客户端通过环境变量�
 | 块间间隔      | 90 秒      | 显示「长时间无输出」并可取消       |
 | 取消后收尾    | 3 秒       | 关管道、杀进程、标记 `interrupted` |
 
+工具调用超时：只读工具 15 秒，带 `annotations.readOnlyHint: false` 的写工具 360 秒。写工具阻塞等待审批期间不会产生 `session/update`，Desk 检测到该会话还有未决审批单时会顺延静默预算，不把审批等待算成「模型卡住」；审批终态后网关返回工具结果，harness 应发 `tool_call_update`，轮次继续。
+
 ## 10. 验收清单
 
 每条都能独立跑，建议按序做完：
@@ -161,7 +168,7 @@ TomatoAgent 不读自己的配置文件，全部由客户端通过环境变量�
 1. `echo '' | tomato-agent acp` 能正常退出，退出码 0。
 2. 启动后 stdout 第一行是合法 JSON，且没有日志混入。
 3. 发 `initialize` 得到 `protocolVersion: 1` 与 `agentCapabilities`。
-4. 发 `session/new`（带 stdio MCP）能连上，`tools/list` 返回 Desk 注入的非空工具列表（v1.0.0 最终为十个；M3 落地前可用现有两个先验通路，M3 后重跑本条）。
+4. 发 `session/new`（带 stdio MCP）能连上，`tools/list` 返回 Desk 注入的非空工具列表（只读十个；会话带网关配置时追加 `create_task` 并标 `annotations.readOnlyHint: false`）。
 5. 发 `session/prompt`「我最近收了什么」，能收到多个 `agent_message_chunk`，最后 `stopReason: "end_turn"`。
 6. 同一轮中途发 `session/cancel`，3 秒内以 `cancelled` 收尾，且不再有新 chunk。
 7. 断开 MCP 后 `session/new` 返回明确错误，而不是空工具列表。
