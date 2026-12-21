@@ -11,18 +11,18 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify, mpsc, watch};
+use serde_json::json;
+use tokio::sync::{Mutex, Notify, OnceCell, mpsc, watch};
 
 use crate::{
+    application::approval::ApprovalCenter,
     domain::agent::{
-        AgentEvent, Conversation, ConversationSummary, DataScopes, HarnessKind, McpInjection,
-        Message, MessagePartKind, MessageRole, MessageStatus, NewConversation, NewMessage,
-        PlanEntry, ProbeStatus, Provider, ProviderEndpoint, ProviderEnv, ProviderKind, TitleSource,
+        AgentEvent, Conversation, ConversationSummary, DataScopes, Message, MessagePartKind,
+        MessageRole, MessageStatus, NewConversation, NewMessage, PlanEntry, ProbeStatus, Provider,
+        ProviderKind, TitleSource,
     },
     infrastructure::{
         agent::{
@@ -38,19 +38,16 @@ use crate::{
 };
 
 use super::{
+    builtin_providers::pick_default_provider,
     gateway::GatewayRuntime,
+    mcp_gateway::McpGateway,
+    stall::{stall_message, watch_stall},
     stream::StreamHub,
     title::{TitleModel, TitleService},
 };
 
-/// M1 的假 harness 标识。只在 `--features fixtures` 下写入，历史会话仍可能指向它。
-pub const DEFAULT_PROVIDER_ID: &str = "fake";
-
-/// 内置 harness 的固定 id。播种与「默认 harness」都按它认人。
-pub const BUILTIN_PROVIDER_ID: &str = "tomato-agent";
-
-/// Codex 的固定 id：v1.0.0 的第二个内置渠道。
-pub const CODEX_PROVIDER_ID: &str = "codex";
+pub use super::builtin_providers::{BUILTIN_PROVIDER_ID, CODEX_PROVIDER_ID, DEFAULT_PROVIDER_ID};
+pub use super::stall::TurnTimeouts;
 
 /// `app_settings` 键：设置页选定的 harness。缺省表示「自动挑选」。
 pub const SELECTED_PROVIDER_KEY: &str = "agent.selected_provider_id";
@@ -79,35 +76,6 @@ const REPLAY_TURNS: usize = 6;
 const REPLAY_BUDGET_CHARS: usize = 6_000;
 /// 单条消息的字符上限：一条超长消息不该把其余几轮全挤出去。
 const REPLAY_ITEM_CHARS: usize = 1_500;
-
-/// 一轮对话的两个「静默预算」（契约 §5）。
-///
-/// 不是整轮上限——一轮该跑多久由模型和工具决定，卡死定时器会把长任务误杀。
-/// 卡住的是**没有任何 `session/update`** 的那段时间：真实 harness 挂在工具调用上时
-/// 就是这种表现，界面上只剩一个转圈，用户除了取消没有别的办法。
-#[derive(Debug, Clone, Copy)]
-pub struct TurnTimeouts {
-    /// 发出 `session/prompt` 后等第一个分片的上限。冷启动要建连接、跑系统提示，给宽一点。
-    pub first_chunk: Duration,
-    /// 两个分片之间的上限。工具调用可能很久没有正文，但 `tool_call_update` 也算进度。
-    pub idle: Duration,
-}
-
-impl Default for TurnTimeouts {
-    fn default() -> Self {
-        Self {
-            first_chunk: Duration::from_secs(45),
-            idle: Duration::from_secs(90),
-        }
-    }
-}
-
-/// 静默超时的两种情形。文案不同：一个是「模型没开始」，一个是「模型卡住了」。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stalled {
-    FirstChunk,
-    Idle,
-}
 
 #[derive(Debug)]
 pub enum AgentError {
@@ -200,20 +168,26 @@ struct AgentSession {
     ///
     /// 与 `replay_pending` 分开记：重放被消费掉不等于快照已发送（反之亦然）。
     snapshot_pending: AtomicBool,
+    /// 这个会话实例的 MCP 网关一次性令牌；没有网关配置时为 `None`。
+    gateway_token: Option<String>,
 }
 
 /// Agent 运行时：所有会话共享一个数据库、一个事件出口。
 pub struct AgentRuntime {
-    database: Database,
+    pub(super) database: Database,
     hub: StreamHub,
     sessions: Mutex<HashMap<String, Arc<AgentSession>>>,
     /// 沙箱根目录；每个 harness 一个子目录，绝不指向仓库。
     sandbox_root: PathBuf,
     /// 数据面要读的数据库文件。`None` 表示不注入 MCP（集成测试与旧路径）。
-    mcp_database: Option<PathBuf>,
+    pub(super) mcp_database: Option<PathBuf>,
     /// 网关运行时。驱动层靠它拿端口、令牌与模型列表；不注入时只有
     /// `custom` harness 起得来——TomatoAgent 会在组装阶段报「网关未就绪」。
     gateway: Option<Arc<GatewayRuntime>>,
+    /// 审批中心。注入后写工具才会生成审批单；`None` 时 MCP 只读。
+    approvals: Option<Arc<ApprovalCenter>>,
+    /// 回环 MCP 网关：第一次建会话时懒启动，没配数据面或审批中心时不启动。
+    mcp_gateway: OnceCell<Arc<McpGateway>>,
     /// 标题总结模型入口（测试注入）；为 `None` 时走网关。
     title_model: Option<Arc<dyn TitleModel>>,
     /// 标题生成服务。网关或模型注入后重建，保证持有最新配置。
@@ -250,6 +224,8 @@ impl AgentRuntime {
             sandbox_root,
             mcp_database: None,
             gateway: None,
+            approvals: None,
+            mcp_gateway: OnceCell::new(),
             title_model: None,
             titles,
             turn_timeouts: TurnTimeouts::default(),
@@ -294,6 +270,43 @@ impl AgentRuntime {
     pub fn with_mcp_database(mut self, path: impl Into<PathBuf>) -> Self {
         self.mcp_database = Some(path.into());
         self
+    }
+
+    /// 接上审批中心：MCP 网关据此生成审批单并等待用户决策。
+    ///
+    /// 没有审批中心时写工具不出现，会话退回 v1.4.0 的只读数据面。
+    pub fn with_approvals(mut self, approvals: Arc<ApprovalCenter>) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
+    /// 懒启动回环 MCP 网关；没配数据面或审批中心时返回 `None`。
+    async fn ensure_mcp_gateway(&self) -> Option<Arc<McpGateway>> {
+        let approvals = self.approvals.clone()?;
+        self.mcp_database.as_ref()?;
+        match self
+            .mcp_gateway
+            .get_or_try_init(|| async { McpGateway::start(self.database.clone(), approvals).await })
+            .await
+        {
+            Ok(gateway) => Some(Arc::clone(gateway)),
+            Err(error) => {
+                eprintln!("agent: 启动 MCP 网关失败，本会话退回只读：{error}");
+                None
+            }
+        }
+    }
+
+    /// 会话进程结束或被摘除：收回它的网关令牌，并让它名下未决的审批单过期。
+    fn release_session(&self, session: &AgentSession) {
+        if let Some(gateway) = self.mcp_gateway.get()
+            && let Some(token) = session.gateway_token.as_deref()
+        {
+            gateway.revoke_token(token);
+        }
+        if let Some(approvals) = &self.approvals {
+            let _ = approvals.expire_session(&session.conversation_id, &session.session_id);
+        }
     }
 
     /// 启动时把残留的 `streaming` 改成 `interrupted`。
@@ -362,168 +375,6 @@ impl AgentRuntime {
         }
 
         Ok(report)
-    }
-
-    /// 启动时补齐内置描述符，再（仅开发构建）写入假 agent。
-    ///
-    /// v1.0.1 起内置描述符不再是「用户配置」：每次启动都按当前解析结果刷新命令，
-    /// 设置页只展示状态、不提供编辑。这样才能修掉「旧库里存着上一个 Node 版本 /
-    /// 上一个 target 目录的绝对路径，界面永远显示命令缺失」这一类问题。
-    pub fn bootstrap_providers(&self) -> Result<(), AgentError> {
-        self.ensure_builtin_provider()?;
-        #[cfg(any(test, feature = "fixtures"))]
-        self.seed_default_provider()?;
-        Ok(())
-    }
-
-    /// 写入/刷新内置描述符。返回值表示这次有没有改动。
-    ///
-    /// 找不到可执行文件时照样写，但 `enabled=false` + `Missing`——静默不写会让用户
-    /// 以为「这个功能不存在」，而不是「只是没装」。
-    ///
-    /// v1.0.0 只有两条内置渠道：TomatoAgent（随包分发）与 Codex（走用户装的 npx）。
-    /// OpenCode 推迟到 v1.1，这里不播种——旧库里已有的描述符仍然能读。
-    pub fn ensure_builtin_provider(&self) -> Result<bool, AgentError> {
-        let tomato = self.refresh_builtin(self.tomato_agent_provider())?;
-        let codex = self.refresh_builtin(self.codex_provider())?;
-        Ok(tomato || codex)
-    }
-
-    /// 命令、参数或启用状态变了才写库；没变就一个字都不动。
-    ///
-    /// 命令变了说明上次的探测结论说的是旧路径，必须清成 `Unknown`：否则界面会一直
-    /// 挂着「未找到可执行文件：<旧路径>」，而文件其实早就在新位置。
-    fn refresh_builtin(&self, provider: Provider) -> Result<bool, AgentError> {
-        let existing = self.database.agent_providers().get(&provider.id)?;
-        let changed = match &existing {
-            None => true,
-            Some(old) => {
-                old.command != provider.command
-                    || old.args != provider.args
-                    || old.enabled != provider.enabled
-            }
-        };
-        if !changed {
-            return Ok(false);
-        }
-        self.database.agent_providers().upsert(&provider)?;
-        if existing.is_some() {
-            self.database
-                .agent_providers()
-                .set_probe(&provider.id, ProbeStatus::Unknown, None)?;
-        }
-        Ok(true)
-    }
-
-    fn tomato_agent_provider(&self) -> Provider {
-        let found = drivers::resolve_harness_binary("tomato-agent");
-        let command = found
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "tomato-agent".to_owned());
-        Provider {
-            id: BUILTIN_PROVIDER_ID.to_owned(),
-            kind: ProviderKind::Acp,
-            harness: HarnessKind::TomatoAgent,
-            label: "TomatoAgent".to_owned(),
-            command,
-            args: vec!["acp".to_owned()],
-            cwd: self
-                .sandbox_for(BUILTIN_PROVIDER_ID)
-                .to_string_lossy()
-                .into_owned(),
-            env: vec![ProviderEnv::new("TOMATODESK_LOG_LEVEL", "info")],
-            endpoint: ProviderEndpoint::Chat,
-            mcp_injection: McpInjection::Acp,
-            readonly: true,
-            enabled: found.is_some(),
-            probe_status: match found {
-                Some(_) => ProbeStatus::Unknown,
-                None => ProbeStatus::Missing,
-            },
-            last_error: found.is_none().then(|| {
-                "未找到 tomato-agent 可执行文件：未随包安装，或在设置里指定路径".to_owned()
-            }),
-            created_at: String::new(),
-            updated_at: String::new(),
-        }
-    }
-
-    /// Codex 走用户自己装的 `npx`：Desk 不打包它，只负责把配置投影到会话目录。
-    ///
-    /// `args` 留空是故意的——空参数让 driver 用默认的 `-y @zed-industries/codex-acp`。
-    /// 这里存的是**当前**解析结果，下次启动会重新解析：Node 升级换了版本目录时，
-    /// 旧绝对路径会失效，靠 `refresh_builtin` 自动改过来。
-    fn codex_provider(&self) -> Provider {
-        // `npx` 在 Windows 上只有 `npx.cmd`，交给 `resolve_program` 补扩展名。
-        // 找不到也照样写描述符：设置页要能看到「有 Codex，只是缺 npx」。
-        let found = acp::resolve_program("npx");
-        let command = found
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "npx".to_owned());
-        Provider {
-            id: CODEX_PROVIDER_ID.to_owned(),
-            kind: ProviderKind::Acp,
-            harness: HarnessKind::Codex,
-            label: "Codex".to_owned(),
-            command,
-            args: Vec::new(),
-            cwd: self
-                .sandbox_for(CODEX_PROVIDER_ID)
-                .to_string_lossy()
-                .into_owned(),
-            env: Vec::new(),
-            // Codex 只认 Responses 入口；Router 内部会把 chat/messages 上游翻译过来。
-            endpoint: ProviderEndpoint::Responses,
-            mcp_injection: McpInjection::Acp,
-            readonly: true,
-            enabled: found.is_some(),
-            probe_status: match found {
-                Some(_) => ProbeStatus::Unknown,
-                None => ProbeStatus::Missing,
-            },
-            last_error: found
-                .is_none()
-                .then(|| "未找到 npx：Codex 需要 Node.js（含 npm），装好后重启 Desk".to_owned()),
-            created_at: String::new(),
-            updated_at: String::new(),
-        }
-    }
-
-    /// 写入 M1 的假 harness 描述符。
-    ///
-    /// 只在 `test` / `fixtures` 下存在：发布构建不该有任何一条指向假 agent 的描述符。
-    /// 每次启动都 upsert：调试构建的可执行文件位置会变，命令要跟着刷新；
-    /// 探测结果不受影响（upsert 不碰 `probe_status`）。
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn seed_default_provider(&self) -> Result<(), AgentError> {
-        let command = acp::resolve_fixture_agent()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "fake-acp-agent".to_owned());
-        let provider = Provider {
-            id: DEFAULT_PROVIDER_ID.to_owned(),
-            kind: ProviderKind::Acp,
-            harness: HarnessKind::Custom,
-            label: "假 Agent（M1）".to_owned(),
-            command,
-            args: Vec::new(),
-            cwd: self
-                .sandbox_for(DEFAULT_PROVIDER_ID)
-                .to_string_lossy()
-                .into_owned(),
-            env: Vec::new(),
-            endpoint: ProviderEndpoint::Chat,
-            mcp_injection: McpInjection::Acp,
-            readonly: true,
-            enabled: true,
-            probe_status: ProbeStatus::Unknown,
-            last_error: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        self.database.agent_providers().upsert(&provider)?;
-        Ok(())
     }
 
     pub fn list_conversations(&self, limit: u32) -> Result<Vec<ConversationSummary>, AgentError> {
@@ -624,6 +475,7 @@ impl AgentRuntime {
         drop(turn_guard);
         if let Some(session) = sessions.remove(conversation_id) {
             session.process.kill();
+            self.release_session(&session);
         }
         Ok(conversation)
     }
@@ -641,6 +493,10 @@ impl AgentRuntime {
 
         if let Some(session) = self.sessions.lock().await.remove(conversation_id) {
             session.process.kill();
+            self.release_session(&session);
+        }
+        if let Some(approvals) = &self.approvals {
+            let _ = approvals.expire_conversation(conversation_id);
         }
 
         self.database
@@ -856,6 +712,10 @@ impl AgentRuntime {
         }
 
         session.cancel_requested.store(true, Ordering::SeqCst);
+        // 先让挂起的审批单过期：网关会立刻回一条工具错误，harness 才有机会收尾。
+        if let Some(approvals) = &self.approvals {
+            let _ = approvals.expire_session(conversation_id, &session.session_id);
+        }
         // 先注册再发通知，避免「收尾比注册更快」导致白等 3 秒。
         let notified = session.turn_finished.notified();
         tokio::pin!(notified);
@@ -994,10 +854,11 @@ impl AgentRuntime {
         };
         for session in sessions {
             session.process.kill();
+            self.release_session(&session);
         }
     }
 
-    fn sandbox_for(&self, provider_id: &str) -> PathBuf {
+    pub(super) fn sandbox_for(&self, provider_id: &str) -> PathBuf {
         self.sandbox_root.join(provider_id)
     }
 
@@ -1007,20 +868,6 @@ impl AgentRuntime {
         let provider = safe_component(provider_id)?;
         let conversation = safe_component(conversation_id)?;
         Some(self.sandbox_for(provider).join(conversation))
-    }
-
-    /// `session/new` 的 `mcpServers`。stdio 单一路径（规范 §6.1 / D18）。
-    ///
-    /// 没有数据库路径或取不到自身可执行文件时返回空：宁可不给工具，
-    /// 也不给一个必然启动失败的入口——后者会让 `session/new` 直接超时。
-    fn mcp_servers(&self) -> Vec<Value> {
-        let Some(database) = self.mcp_database.as_deref() else {
-            return Vec::new();
-        };
-        let Ok(executable) = std::env::current_exe() else {
-            return Vec::new();
-        };
-        vec![mcp_server_entry(&executable, database)]
     }
 
     async fn ensure_session(
@@ -1104,16 +951,24 @@ impl AgentRuntime {
         };
         let snapshot_delivered = system_prompt.is_some();
 
+        // 令牌在 `session/new` 之前签发：harness 建会话时就会 spawn MCP 子进程并注入 env。
+        let mcp_gateway = self.ensure_mcp_gateway().await;
+        let endpoint = mcp_gateway
+            .as_ref()
+            .map(|gateway| gateway.register(conversation_id));
         let session_id = match acp::new_session(
             &client,
             &sandbox.to_string_lossy(),
-            self.mcp_servers(),
+            self.mcp_servers(endpoint.as_ref()),
             system_prompt,
         )
         .await
         {
             Ok(session_id) => session_id,
             Err(error) => {
+                if let (Some(gateway), Some(endpoint)) = (mcp_gateway.as_ref(), endpoint.as_ref()) {
+                    gateway.revoke_token(&endpoint.token);
+                }
                 let failure = super::failure::classify(&error, &spawned.process.stderr_tail());
                 spawned.process.kill();
                 self.record_probe_message(
@@ -1128,6 +983,9 @@ impl AgentRuntime {
             }
         };
 
+        if let (Some(gateway), Some(endpoint)) = (mcp_gateway.as_ref(), endpoint.as_ref()) {
+            gateway.attach_session(&endpoint.token, &session_id);
+        }
         let _ = self
             .database
             .agent_conversations()
@@ -1149,6 +1007,7 @@ impl AgentRuntime {
             cancel_requested: AtomicBool::new(false),
             replay_pending: AtomicBool::new(true),
             snapshot_pending: AtomicBool::new(!snapshot_delivered),
+            gateway_token: endpoint.map(|endpoint| endpoint.token),
         });
         sessions.insert(conversation_id.to_owned(), session.clone());
         // 先把 session 放进表再起事件泵：泵退出时会回头删表项。
@@ -1200,6 +1059,7 @@ impl AgentRuntime {
                 conversation_id: session.conversation_id.clone(),
                 reason: "harness_exited".into(),
             });
+            runtime.release_session(&session);
             // 只删自己。旧进程退出可能晚于新会话建立（重启、崩溃后立刻重发），
             // 按 id 无条件删会把刚建好的会话一起清掉，下一轮又得重新握手——
             // 表现为「每发一条都要冷启动一次」。
@@ -1385,11 +1245,18 @@ impl AgentRuntime {
         });
 
         let mut progress = session.progress.subscribe();
+        let approvals = self.approvals.clone();
+        let approval_conversation = conversation_id.clone();
         let prompt = acp::prompt(&session.client, &session.session_id, prompt_text);
         tokio::pin!(prompt);
         let (result, stalled) = tokio::select! {
             result = &mut prompt => (result, None),
-            stalled = watch_stall(&mut progress, self.turn_timeouts) => {
+            stalled = watch_stall(&mut progress, self.turn_timeouts, || {
+                // 等待用户审批不算卡住：工具调用正阻塞在网关的审批单上。
+                approvals
+                    .as_ref()
+                    .is_some_and(|center| center.has_pending_for(&approval_conversation))
+            }) => {
                 // 超时先发 cancel 而不是杀进程：harness 可能只是慢，杀进程会连带丢掉
                 // 已经跑了一半的工具调用。对端不配合时进程留着，用户重试或下次探测收尾。
                 let _ = acp::cancel(&session.client, &session.session_id);
@@ -1577,33 +1444,6 @@ fn clip(text: &str, max_chars: usize) -> String {
     clipped
 }
 
-/// 没指定 harness 时的挑选顺序：探测通过优先，其次按 harness 优先级，最后按 id 稳定排序。
-///
-/// 「探测通过优先」不是锦上添花：描述符里可能躺着装了一半的 harness，
-/// 随手挑中它，新建的会话第一条消息就失败，而用户只是点了「新对话」。
-///
-/// 「harness 优先级」解决另一个坑：库里可能同时有 `fake`（fixtures 或历史升级）
-/// 和 `tomato-agent`，两者都 `ok` 时按 id 排序会挑到 `fake`——界面上表现为
-/// 「能聊天但一个工具都没有」。
-fn pick_default_provider(providers: &[Provider]) -> Option<&Provider> {
-    providers
-        .iter()
-        .filter(|provider| provider.enabled)
-        .min_by_key(|provider| {
-            (
-                // 先排除「这台机器上根本跑不起来」的：内置 Agent 不可用时，
-                // 与其把会话建在一个必然失败的 harness 上，不如回落到能用的那条。
-                u8::from(matches!(
-                    provider.probe_status,
-                    ProbeStatus::Missing | ProbeStatus::NotInstalled
-                )),
-                u8::from(provider.probe_status != ProbeStatus::Ok),
-                provider.harness.priority(),
-                provider.id.as_str(),
-            )
-        })
-}
-
 /// 拼错误说明：原话 + harness 的最后几行 stderr。
 ///
 /// TomatoAgent 缺配置时是「退出码 2 + `missing config: <变量>`」写在 stderr 上的，
@@ -1621,71 +1461,6 @@ fn with_stderr(error: &AcpError, tail: &[String]) -> String {
     }
     let start = kept.len().saturating_sub(TAIL_LINES);
     format!("{message}\n{}", kept[start..].join("\n"))
-}
-
-/// 等下一个分片，等到就重置预算。与 `session/prompt` 赛跑，谁先结束谁说了算。
-///
-/// 用 `watch` 的「版本号变了」而不是定时轮询：分片可能几十毫秒一个，
-/// 轮询要么太密（空转）要么太疏（误判卡住）。
-async fn watch_stall(progress: &mut watch::Receiver<u64>, timeouts: TurnTimeouts) -> Stalled {
-    let mut seen = false;
-    let mut deadline = tokio::time::Instant::now() + timeouts.first_chunk;
-    loop {
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {
-                return if seen { Stalled::Idle } else { Stalled::FirstChunk };
-            }
-            changed = progress.changed() => {
-                match changed {
-                    Ok(()) => {
-                        seen = true;
-                        deadline = tokio::time::Instant::now() + timeouts.idle;
-                    }
-                    // 发送端随会话一起销毁，说明本轮已经收尾。把超时推到很远的将来，
-                    // 让外层只等 prompt 自己的结果，而不是立刻报一个假的「卡住」。
-                    Err(_) => deadline = tokio::time::Instant::now() + Duration::from_secs(86_400),
-                }
-            }
-        }
-    }
-}
-
-/// 静默超时的用户文案。与「已取消」必须能区分：一个是模型的问题，一个是用户的选择。
-fn stall_message(stalled: Option<Stalled>, timeouts: TurnTimeouts) -> Option<String> {
-    match stalled? {
-        Stalled::FirstChunk => Some(format!(
-            "模型在 {}内没有开始响应，已停止等待",
-            describe_budget(timeouts.first_chunk)
-        )),
-        Stalled::Idle => Some(format!(
-            "模型超过 {}没有新输出，已停止等待",
-            describe_budget(timeouts.idle)
-        )),
-    }
-}
-
-/// 预算的人话写法：45 秒 / 300 毫秒。测试用毫秒级预算，`as_secs()` 会印出「0 秒」。
-fn describe_budget(budget: Duration) -> String {
-    if budget.as_secs() >= 1 {
-        format!("{} 秒", budget.as_secs())
-    } else {
-        format!("{} 毫秒", budget.as_millis())
-    }
-}
-
-/// 构造 `session/new` 里的一条 MCP server 描述。
-///
-/// 三条都按 ACP 的 stdio 形状写：`command` 必须是绝对路径（harness 的 cwd 是空沙箱，
-/// 相对路径找不到），`env` 只带数据库路径——密钥与令牌与数据面无关。
-fn mcp_server_entry(executable: &Path, database: &Path) -> Value {
-    json!({
-        "name": "tomatodesk",
-        "command": executable.to_string_lossy(),
-        "args": ["--mcp-stdio"],
-        // ACP 的 `env` 是 `[{name, value}]`，不是对象：写成 map 会被对端的 schema
-        // 判成「不是 stdio server」，整个 `session/new` 直接 -32602。
-        "env": [{ "name": "TOMATODESK_DB_PATH", "value": database.to_string_lossy() }],
-    })
 }
 
 /// 命令是否可能被找到。真正的可用性靠 spawn + 握手验证。
@@ -1745,6 +1520,7 @@ fn file_name_of(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::agent::{HarnessKind, McpInjection, ProviderEndpoint};
 
     #[test]
     fn absolute_path_probe_checks_the_file() {
@@ -1758,25 +1534,6 @@ mod tests {
         // `cargo` 一定在 PATH 上（测试就是它跑起来的），用一个不存在的名字做反例。
         assert!(executable_exists("cargo"));
         assert!(!executable_exists("tomatodesk-nonexistent-binary"));
-    }
-
-    /// 数据面注入的形状是 F4 冻结物：字段名写错，harness 就静默拿不到工具。
-    #[test]
-    fn mcp_entry_uses_stdio_shape() {
-        let entry = mcp_server_entry(
-            Path::new("C:/Apps/TomatoDesk/tomatodesk.exe"),
-            Path::new("C:/Data/tomatodesk.sqlite3"),
-        );
-        assert_eq!(entry["name"], "tomatodesk");
-        assert_eq!(entry["command"], "C:/Apps/TomatoDesk/tomatodesk.exe");
-        assert_eq!(entry["args"][0], "--mcp-stdio");
-        // ACP v1 的 `env` 是 `EnvVariable[]`；对象形态会被 schema 拒掉。
-        assert_eq!(entry["env"][0]["name"], "TOMATODESK_DB_PATH");
-        assert_eq!(entry["env"][0]["value"], "C:/Data/tomatodesk.sqlite3");
-        assert!(entry["env"].is_array());
-        // 不能带 HTTP 形状的字段：两种形状混写会让 harness 解析失败。
-        assert!(entry.get("type").is_none());
-        assert!(entry.get("url").is_none());
     }
 
     fn provider(id: &str, enabled: bool, probe_status: ProbeStatus) -> Provider {
@@ -2024,20 +1781,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.model, "m2");
-    }
-
-    #[test]
-    fn stall_messages_name_the_budget() {
-        let timeouts = TurnTimeouts {
-            first_chunk: Duration::from_secs(45),
-            idle: Duration::from_millis(300),
-        };
-        let first = stall_message(Some(Stalled::FirstChunk), timeouts).expect("有文案");
-        assert!(first.contains("45 秒"), "{first}");
-        let idle = stall_message(Some(Stalled::Idle), timeouts).expect("有文案");
-        // 毫秒级预算印成「0 秒」会让人以为配置没生效。
-        assert!(idle.contains("300 毫秒"), "{idle}");
-        assert!(stall_message(None, timeouts).is_none());
     }
 
     fn message(role: MessageRole, content: &str, status: MessageStatus) -> Message {

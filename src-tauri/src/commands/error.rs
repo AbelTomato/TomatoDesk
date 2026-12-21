@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::{
-    application::agent::AgentError,
+    application::{agent::AgentError, approval::ApprovalError},
     infrastructure::{db::DbError, email::EmailError},
 };
 
@@ -44,6 +44,13 @@ impl CommandError {
             message: message.into(),
         }
     }
+
+    pub(super) fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            code: CommandErrorCode::Conflict,
+            message: message.into(),
+        }
+    }
 }
 
 impl From<DbError> for CommandError {
@@ -82,6 +89,19 @@ impl From<EmailError> for CommandError {
                 Self::validation(message)
             }
             EmailError::Protocol(_) | EmailError::Rejected(_) => Self::internal(message),
+        }
+    }
+}
+
+/// 审批错误：不存在给 `not_found`，已处理/已过期给 `conflict`，其余走数据库映射。
+impl From<ApprovalError> for CommandError {
+    fn from(error: ApprovalError) -> Self {
+        match error {
+            ApprovalError::Database(error) => error.into(),
+            ApprovalError::NotFound => Self::not_found("approval"),
+            ApprovalError::AlreadyResolved(status) => {
+                Self::conflict(format!("审批单已处理（{status}）"))
+            }
         }
     }
 }

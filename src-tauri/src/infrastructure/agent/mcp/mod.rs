@@ -7,6 +7,7 @@
 //! `tools` 管 SQL 与字段白名单。`limit` 单独一层，因为两条上限（8KB / 4KB）
 //! 要在所有工具上统一生效，而不是每个工具自己记得截断。
 
+pub mod gateway_client;
 pub mod limit;
 mod protocol;
 mod server;

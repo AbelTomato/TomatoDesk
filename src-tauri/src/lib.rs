@@ -133,6 +133,8 @@ pub fn run() {
             commands::get_agent_preferences,
             commands::set_agent_provider,
             commands::set_agent_last_model,
+            commands::list_pending_approvals,
+            commands::decide_approval,
             commands::get_agent_router_status,
             commands::ensure_agent_gateway,
             commands::stop_agent_gateway,
@@ -179,11 +181,22 @@ pub fn run() {
             // 不做这一步，界面上会留一条永远转圈的消息。
             let sink = Arc::new(application::agent::TauriSink::new(app.handle().clone()));
             let hub = application::agent::StreamHub::start(sink);
+            // 审批中心：启动时先把上次进程残留的待批单收成过期——重启后没人能再批准它们。
+            let approvals = Arc::new(application::approval::ApprovalCenter::new(
+                database.clone(),
+                hub.clone(),
+            ));
+            if let Err(error) = approvals.expire_stale() {
+                eprintln!("agent: 回收残留审批单失败：{error}");
+            }
+            app.manage(Arc::clone(&approvals));
             let sandbox_root = app.path().app_data_dir()?.join("agent-sandbox");
             let agent = Arc::new(
                 application::agent::AgentRuntime::new(database.clone(), hub, sandbox_root)
-                    // 数据面：`session/new` 带 `tomatodesk --mcp-stdio`，只读连接同一个库。
+                    // 数据面：`session/new` 带 `tomatodesk --mcp-stdio`，只读连接同一个库；
+                    // 写工具经回环 MCP 网关与审批中心，由用户逐次批准。
                     .with_mcp_database(database_path)
+                    .with_approvals(Arc::clone(&approvals))
                     .with_gateway(Arc::clone(&gateway)),
             );
             // 每次启动都按当前解析结果刷新内置描述符：旧库里的绝对路径会随 Node

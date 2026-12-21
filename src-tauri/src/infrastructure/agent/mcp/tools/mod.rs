@@ -16,6 +16,7 @@ mod overview;
 mod repo;
 mod search;
 mod task;
+mod write;
 
 use serde_json::{Value, json};
 
@@ -72,6 +73,21 @@ pub fn specs(scopes: &DataScopes) -> Vec<ToolSpec> {
     }
     specs.push(activity::spec());
     specs
+}
+
+/// 写工具清单。只在会话带 MCP 网关配置时追加到 `tools/list`。
+pub fn write_specs() -> Vec<ToolSpec> {
+    write::specs()
+}
+
+/// 是否是需要经网关审批的写工具。
+pub fn is_write_tool(name: &str) -> bool {
+    write::is_write_tool(name)
+}
+
+/// MCP 工具注解。写工具显式标 `readOnlyHint: false`，只读工具返回 `None`。
+pub fn annotations(name: &str) -> Option<Value> {
+    write::annotations(name)
 }
 
 /// 分派一次工具调用。
@@ -255,5 +271,20 @@ mod tests {
         );
         assert!(outcome.is_error);
         assert!(outcome.text.contains("TOMATODESK_DB_PATH"));
+    }
+
+    #[test]
+    fn write_specs_are_not_part_of_the_read_only_list() {
+        let read = names(&DataScopes::default());
+        assert!(!read.contains(&"create_task"));
+        assert_eq!(
+            write_specs()
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect::<Vec<_>>(),
+            vec!["create_task"]
+        );
+        assert!(is_write_tool("create_task"));
+        assert!(!is_write_tool("list_tasks"));
     }
 }

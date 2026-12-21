@@ -2,6 +2,8 @@
 //!
 //! 由 harness 按需 spawn（`tomatodesk --mcp-stdio`），随会话生死。数据库用
 //! `open_read_only` 打开：即使这一层被攻破，能做的也只有读（规范 §6.1 / D18）。
+//! 写工具不在本地执行：只有会话带网关配置（回环地址 + 一次性令牌）时才出现在
+//! `tools/list` 里，调用经 `gateway_client` 转回主进程网关做鉴权、审批与写入。
 
 use std::{
     io::{BufRead, Write},
@@ -13,6 +15,7 @@ use serde_json::Value;
 use crate::{domain::agent::DataScopes, infrastructure::db::Database};
 
 use super::{
+    gateway_client::{self, GatewayConfig},
     protocol::{self, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR},
     tools,
 };
@@ -44,6 +47,7 @@ pub fn run_stdio() -> i32 {
         }
     };
 
+    let gateway = GatewayConfig::from_env();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
@@ -52,7 +56,7 @@ pub fn run_stdio() -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        let Some(response) = handle_line(database.as_ref(), &line) else {
+        let Some(response) = handle_line(database.as_ref(), gateway.as_ref(), &line) else {
             continue;
         };
         if writeln!(writer, "{response}").is_err() || writer.flush().is_err() {
@@ -64,7 +68,11 @@ pub fn run_stdio() -> i32 {
 }
 
 /// 处理一帧。返回 `None` 表示这是通知（无 `id`），不需要回包。
-pub fn handle_line(database: Option<&Database>, line: &str) -> Option<String> {
+pub fn handle_line(
+    database: Option<&Database>,
+    gateway: Option<&GatewayConfig>,
+    line: &str,
+) -> Option<String> {
     let frame: Value = match serde_json::from_str(line) {
         Ok(frame) => frame,
         Err(error) => {
@@ -87,7 +95,9 @@ pub fn handle_line(database: Option<&Database>, line: &str) -> Option<String> {
 
     let result = match method {
         protocol::METHOD_INITIALIZE => protocol::initialize_result(&params),
-        protocol::METHOD_TOOLS_LIST => protocol::tools_list_result(&DataScopes::default()),
+        protocol::METHOD_TOOLS_LIST => {
+            protocol::tools_list_result(&DataScopes::default(), gateway.is_some())
+        }
         protocol::METHOD_PING => Value::Object(Default::default()),
         protocol::METHOD_TOOLS_CALL => {
             let scopes = DataScopes::default();
@@ -96,8 +106,19 @@ pub fn handle_line(database: Option<&Database>, line: &str) -> Option<String> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Default::default()));
-            let outcome = tools::call(database, &scopes, name, &arguments);
-            protocol::tool_call_result(&outcome.text, outcome.is_error)
+            if tools::is_write_tool(name) {
+                let outcome = match gateway {
+                    Some(config) => gateway_client::forward(config, name, &arguments),
+                    None => gateway_client::ForwardedOutcome {
+                        text: "写工具未启用：当前会话没有 MCP 网关配置。".into(),
+                        is_error: true,
+                    },
+                };
+                protocol::tool_call_result(&outcome.text, outcome.is_error)
+            } else {
+                let outcome = tools::call(database, &scopes, name, &arguments);
+                protocol::tool_call_result(&outcome.text, outcome.is_error)
+            }
         }
         other => {
             return Some(
@@ -122,6 +143,7 @@ mod tests {
     fn initialize_gets_a_result() {
         let response = handle_line(
             None,
+            None,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
         )
         .expect("有回包");
@@ -136,6 +158,7 @@ mod tests {
         assert!(
             handle_line(
                 None,
+                None,
                 r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
             )
             .is_none()
@@ -144,8 +167,12 @@ mod tests {
 
     #[test]
     fn tools_list_returns_ten_tools() {
-        let response =
-            handle_line(None, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).expect("有回包");
+        let response = handle_line(
+            None,
+            None,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        )
+        .expect("有回包");
         let value = parse(&response);
         assert_eq!(
             value["result"]["tools"].as_array().expect("tools").len(),
@@ -156,6 +183,7 @@ mod tests {
     #[test]
     fn tool_call_without_database_still_answers() {
         let response = handle_line(
+            None,
             None,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workstation_overview","arguments":{}}}"#,
         )
@@ -168,6 +196,7 @@ mod tests {
     fn unknown_method_is_a_protocol_error() {
         let response = handle_line(
             None,
+            None,
             r#"{"jsonrpc":"2.0","id":4,"method":"resources/list"}"#,
         )
         .expect("有回包");
@@ -177,7 +206,7 @@ mod tests {
 
     #[test]
     fn broken_json_is_a_parse_error_with_null_id() {
-        let response = handle_line(None, "{not json").expect("有回包");
+        let response = handle_line(None, None, "{not json").expect("有回包");
         let value = parse(&response);
         assert_eq!(value["error"]["code"], PARSE_ERROR);
         assert!(value["id"].is_null());
@@ -186,14 +215,65 @@ mod tests {
     #[test]
     fn ping_is_answered() {
         let response =
-            handle_line(None, r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("有回包");
+            handle_line(None, None, r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("有回包");
         assert_eq!(parse(&response)["result"], json!({}));
     }
 
     #[test]
     fn string_ids_are_echoed_unchanged() {
-        let response =
-            handle_line(None, r#"{"jsonrpc":"2.0","id":"abc","method":"ping"}"#).expect("有回包");
+        let response = handle_line(
+            None,
+            None,
+            r#"{"jsonrpc":"2.0","id":"abc","method":"ping"}"#,
+        )
+        .expect("有回包");
         assert_eq!(parse(&response)["id"], "abc");
+    }
+
+    #[test]
+    fn write_tools_appear_only_with_gateway_config() {
+        let config = GatewayConfig::new("http://127.0.0.1:1", "token").unwrap();
+        let response = handle_line(
+            None,
+            Some(&config),
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#,
+        )
+        .expect("有回包");
+        let value = parse(&response);
+        let tools = value["result"]["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), 11);
+        assert_eq!(tools[10]["name"], "create_task");
+    }
+
+    #[test]
+    fn write_tool_without_gateway_is_rejected_locally() {
+        let response = handle_line(
+            None,
+            None,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"create_task","arguments":{"title":"x"}}}"#,
+        )
+        .expect("有回包");
+        let value = parse(&response);
+        assert_eq!(value["result"]["isError"], true);
+        assert!(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("未启用")
+        );
+    }
+
+    #[test]
+    fn write_tool_with_unreachable_gateway_returns_tool_error() {
+        // 端口 1 上不会有网关：错误必须收敛成工具结果，而不是让 stdio 循环崩溃。
+        let config = GatewayConfig::new("http://127.0.0.1:1", "token").unwrap();
+        let response = handle_line(
+            None,
+            Some(&config),
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"create_task","arguments":{"title":"x"}}}"#,
+        )
+        .expect("有回包");
+        let value = parse(&response);
+        assert_eq!(value["result"]["isError"], true);
     }
 }

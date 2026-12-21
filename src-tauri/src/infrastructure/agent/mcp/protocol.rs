@@ -39,15 +39,23 @@ pub fn initialize_result(params: &Value) -> Value {
     })
 }
 
-pub fn tools_list_result(scopes: &DataScopes) -> Value {
-    let tools: Vec<Value> = tools::specs(scopes)
+pub fn tools_list_result(scopes: &DataScopes, include_writes: bool) -> Value {
+    let mut specs = tools::specs(scopes);
+    if include_writes {
+        specs.extend(tools::write_specs());
+    }
+    let tools: Vec<Value> = specs
         .into_iter()
         .map(|spec| {
-            json!({
+            let mut entry = json!({
                 "name": spec.name,
                 "description": spec.description,
                 "inputSchema": spec.schema,
-            })
+            });
+            if let Some(annotations) = tools::annotations(spec.name) {
+                entry["annotations"] = annotations;
+            }
+            entry
         })
         .collect();
     json!({ "tools": tools })
@@ -88,7 +96,7 @@ mod tests {
 
     #[test]
     fn tools_list_carries_schemas() {
-        let result = tools_list_result(&DataScopes::default());
+        let result = tools_list_result(&DataScopes::default(), false);
         let tools = result["tools"].as_array().expect("tools");
         assert_eq!(tools.len(), 10);
         for tool in tools {
@@ -96,6 +104,18 @@ mod tests {
             assert!(tool["description"].as_str().is_some());
             assert_eq!(tool["inputSchema"]["type"], "object");
         }
+    }
+
+    #[test]
+    fn write_tools_are_appended_only_when_requested() {
+        let result = tools_list_result(&DataScopes::default(), true);
+        let tools = result["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), 11);
+        assert_eq!(tools[10]["name"], "create_task");
+        // 写工具必须显式标非只读，harness 据此给审批等待留更长超时。
+        assert_eq!(tools[10]["annotations"]["readOnlyHint"], false);
+        // 只读工具保持旧形状，不带注解。
+        assert!(tools[0].get("annotations").is_none());
     }
 
     #[test]

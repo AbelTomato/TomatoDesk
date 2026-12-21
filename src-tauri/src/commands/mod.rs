@@ -1,5 +1,6 @@
 mod agent;
 mod app;
+mod approvals;
 mod browser;
 mod captures;
 mod digest;
@@ -20,6 +21,7 @@ mod tests;
 
 pub use agent::*;
 pub use app::*;
+pub use approvals::*;
 pub use browser::*;
 pub use captures::*;
 pub use digest::*;

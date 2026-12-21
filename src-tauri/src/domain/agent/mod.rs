@@ -16,3 +16,9 @@ pub use provider::{
     HarnessKind, McpInjection, ProbeStatus, Provider, ProviderEndpoint, ProviderEnv, ProviderKind,
 };
 pub use scope::DataScopes;
+
+/// `session/new` 注入给 `--mcp-stdio` 子进程的网关地址与一次性会话令牌。
+///
+/// 写工具只经回环网关回主进程；两个变量缺一时子进程退回只读模式。
+pub const MCP_GATEWAY_URL_ENV: &str = "TOMATODESK_MCP_GATEWAY_URL";
+pub const MCP_GATEWAY_TOKEN_ENV: &str = "TOMATODESK_MCP_TOKEN";

@@ -50,8 +50,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 scraper = "0.24"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 keyring = { version = "3", features = ["windows-native"] }
-# `process` 与 `io-util` 是 ACP client 起子进程、读写管道的前提；`macros` 供 `#[tokio::test]` 使用。
-tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+# `process` 与 `io-util` 是 ACP client 起子进程、读写管道的前提；`macros` 供 `#[tokio::test]` 使用；
+# `net` 是 MCP 回环网关（127.0.0.1）监听的唯一用途。
+tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 quick-xml = "0.42"
