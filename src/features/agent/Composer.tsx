@@ -1,13 +1,16 @@
 /**
  * 输入框：Enter 发送、Shift+Enter 换行、Esc 取消。
  *
- * 底部工具条放当前对话的模型选择器：新对话显示并写入全局记忆，旧对话只改会话
- * 自己的 `model`；流式生成中禁用，避免这一轮还在跑时换模型。
+ * 单层圆角外壳包住无边框 textarea 与底部工具条：右侧放当前对话的模型选择器
+ * （`ModelPicker`）和圆形发送/停止按钮。模型选择只影响之后的回复：新对话显示并
+ * 写入全局记忆，旧对话只改会话自己的 `model`；流式生成中禁用。
  */
 
 import { useState, type KeyboardEvent } from "react";
+import { ArrowUp, Square } from "lucide-react";
 
-import { Button, Select, Textarea } from "../../components/ui";
+import { Button, cn, Textarea } from "../../components/ui";
+import ModelPicker from "./ModelPicker";
 
 interface ComposerProps {
   disabled: boolean;
@@ -30,9 +33,6 @@ function Composer({
 }: ComposerProps) {
   const [text, setText] = useState("");
   const canSend = !disabled && !streaming && text.trim().length > 0;
-  // 网关离线时当前模型可能不在配置模型里：把当前值补进选项，保持原值可见。
-  const choices = model && !models.includes(model) ? [model, ...models] : models;
-  const placeholder = models.length === 0 ? "未配置模型" : "默认模型";
 
   function submit() {
     if (!canSend) return;
@@ -53,9 +53,14 @@ function Composer({
   }
 
   return (
-    <div className="border-t border-border px-5 py-3 sm:px-7">
+    <div className="px-5 pt-2 pb-4 sm:px-7">
       <div className="mx-auto max-w-3xl">
-        <div className="flex items-end gap-2">
+        <div
+          className={cn(
+            "rounded-xl border border-input bg-card px-3 pt-3 pb-2 transition-colors",
+            "has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/50",
+          )}
+        >
           <Textarea
             value={text}
             rows={2}
@@ -65,35 +70,42 @@ function Composer({
             }
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}
-            className="min-h-16 resize-none"
+            className="min-h-16 resize-none border-0 bg-transparent px-0 py-0 leading-6 focus-visible:ring-0"
           />
-          {streaming ? (
-            <Button variant="outline" onClick={onCancel}>
-              停止
-            </Button>
-          ) : (
-            <Button disabled={!canSend} onClick={submit}>
-              发送
-            </Button>
-          )}
-        </div>
-        <div className="mt-2 flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">模型</span>
-          <Select
-            aria-label="对话模型"
-            title="切换模型只影响之后的回复"
-            className="h-7 max-w-56 text-xs"
-            value={model}
-            disabled={disabled || streaming || models.length === 0}
-            onChange={(event) => onModelChange(event.target.value)}
-          >
-            {model === "" ? <option value="">{placeholder}</option> : null}
-            {choices.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </Select>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            {/* 左侧动作位预留：附件、权限模式等后续功能放这里。 */}
+            <div className="flex min-w-0 items-center gap-1" />
+            <div className="flex shrink-0 items-center gap-1">
+              <ModelPicker
+                model={model}
+                models={models}
+                disabled={disabled}
+                streaming={streaming}
+                onChange={onModelChange}
+              />
+              {streaming ? (
+                <Button
+                  variant="outline"
+                  size="icon-round"
+                  aria-label="停止"
+                  title="停止（Esc）"
+                  onClick={onCancel}
+                >
+                  <Square size={12} fill="currentColor" aria-hidden />
+                </Button>
+              ) : (
+                <Button
+                  size="icon-round"
+                  aria-label="发送"
+                  title="发送"
+                  disabled={!canSend}
+                  onClick={submit}
+                >
+                  <ArrowUp size={16} strokeWidth={2} aria-hidden />
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

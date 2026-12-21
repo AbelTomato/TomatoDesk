@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
-import { Button } from "../../components/ui";
+import { Button, Dropdown } from "../../components/ui";
 import { cn } from "../../components/ui/cn";
 import { createTag, deleteTag, mergeTags, renameTag, type TagWithCount } from "../../lib/api";
 import { filterTags, findTagByName, mergeTargets } from "../tags/shared";
@@ -55,7 +55,7 @@ function TagRail({ tags, totalCount, selectedTagIds, onTagIdsChange, onChanged }
     function onPointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest("[data-tag-row]")) return;
+      if (target.closest("[data-tag-row]") || target.closest("[data-dropdown-menu]")) return;
       setOpenId(null);
       setMode("menu");
       setConflict(null);
@@ -321,19 +321,18 @@ function TagRail({ tags, totalCount, selectedTagIds, onTagIdsChange, onChanged }
 
                   {mode === "merge" ? (
                     <div className="flex flex-col gap-1.5">
-                      <select
-                        className="h-7 w-full rounded-md border border-input bg-transparent px-1 text-xs text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                        value={mergeTargetId}
+                      <Dropdown
                         aria-label="合并到"
-                        onChange={(event) => setMergeTargetId(event.target.value)}
-                      >
-                        <option value="">合并到…</option>
-                        {targets.map((target) => (
-                          <option key={target.id} value={target.id}>
-                            {target.name}（{target.count}）
-                          </option>
-                        ))}
-                      </select>
+                        variant="field"
+                        className="h-7 text-xs"
+                        value={mergeTargetId}
+                        placeholder="合并到…"
+                        options={targets.map((target) => ({
+                          value: target.id,
+                          label: `${target.name}（${target.count}）`,
+                        }))}
+                        onChange={setMergeTargetId}
+                      />
                       <div className="flex gap-1.5">
                         <Button
                           size="sm"

@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 
-import { Chip, IconButton, Input, Select } from "../../components/ui";
+import { Chip, Dropdown, IconButton, Input } from "../../components/ui";
 import type { RouteDraft } from "./routerDraft";
 
 /**
@@ -70,25 +70,19 @@ function RouteChainEditor({
                     {id}
                   </Chip>
                 ))}
-                <Select
+                <Dropdown
                   aria-label="加入路由链"
-                  className="w-32"
+                  rootClassName="w-32"
                   value=""
-                  onChange={(event) => {
-                    const id = event.target.value;
+                  placeholder="+ provider"
+                  options={providerIds
+                    .filter((id) => id.trim() && !route.chain.includes(id))
+                    .map((id) => ({ value: id, label: id }))}
+                  onChange={(id) => {
                     if (!id) return;
                     onChangeRoute(route.rowId, { chain: [...route.chain, id] });
                   }}
-                >
-                  <option value="">+ provider</option>
-                  {providerIds
-                    .filter((id) => id.trim() && !route.chain.includes(id))
-                    .map((id) => (
-                      <option key={id} value={id}>
-                        {id}
-                      </option>
-                    ))}
-                </Select>
+                />
               </div>
               <IconButton label="移除这条路由" onClick={() => onRemoveRoute(route.rowId)}>
                 <X size={14} strokeWidth={1.75} aria-hidden />

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { Button, Tabs, type TabItem } from "../../components/ui";
+import { Button, Dropdown, Tabs, type TabItem } from "../../components/ui";
 import type { InboxSource, InboxTab } from "../../lib/api";
 import { categoryOptions } from "./shared";
 
@@ -85,32 +85,24 @@ export default function InboxToolbar({
               >
                 只看未读
               </button>
-              <select
-                className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              <Dropdown
+                aria-label="类型筛选"
+                variant="ghost"
                 value={category}
-                onChange={(event) => onCategoryChange(event.target.value)}
-              >
-                <option value="all">全部类型</option>
-                {categoryOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 lg:hidden"
+                options={[{ value: "all", label: "全部类型" }, ...categoryOptions]}
+                onChange={onCategoryChange}
+              />
+              <Dropdown
+                aria-label="来源筛选"
+                variant="ghost"
+                rootClassName="lg:hidden"
                 value={sourceId ?? "all"}
-                onChange={(event) =>
-                  onSourceChange(event.target.value === "all" ? null : event.target.value)
-                }
-              >
-                <option value="all">全部来源</option>
-                {sources.map((source) => (
-                  <option key={source.id} value={source.id}>
-                    {source.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "all", label: "全部来源" },
+                  ...sources.map((source) => ({ value: source.id, label: source.name })),
+                ]}
+                onChange={(value) => onSourceChange(value === "all" ? null : value)}
+              />
             </>
           }
         />

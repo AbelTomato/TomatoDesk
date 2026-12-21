@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Trash2, X } from "lucide-react";
 
-import { AddButton, Button, IconButton, Input, Select, cn } from "../../components/ui";
+import { AddButton, Button, Dropdown, IconButton, Input, cn } from "../../components/ui";
 import type { RouterWireApi } from "../../lib/api";
 import { Field } from "./Field";
 import { WIRE_APIS, rowId, type ProviderDraft } from "./routerDraft";
@@ -101,18 +101,16 @@ function ProviderCard({
           </Field>
         </div>
         <div className="min-w-0 xl:col-span-3">
-          <Field label="协议">
-            <Select
-              className="w-full"
+          <Field label="协议" as="div">
+            <Dropdown
+              aria-label="协议"
               value={provider.wire_api}
-              onChange={(event) => onPatch({ wire_api: event.target.value as RouterWireApi })}
-            >
-              {WIRE_APIS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
+              options={WIRE_APIS.map((option) => ({
+                value: option.value,
+                label: option.label,
+              }))}
+              onChange={(value) => onPatch({ wire_api: value as RouterWireApi })}
+            />
           </Field>
         </div>
       </div>

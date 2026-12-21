@@ -4,9 +4,9 @@ import { Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
+  Dropdown,
   IconButton,
   Input,
-  Select,
   StatusIcon,
   Textarea,
 } from "../../../components/ui";
@@ -285,22 +285,14 @@ function DigestSettingsSection() {
                 onChange={(event) => setDraft({ ...draft, scheduleTime: event.target.value })}
               />
             </Field>
-            <Field label="总结模型">
-              <Select
+            <Field label="总结模型" as="div">
+              <Dropdown
+                aria-label="总结模型"
                 value={draft.model ?? modelOptions[0] ?? ""}
-                onChange={(event) => setDraft({ ...draft, model: event.target.value || null })}
-              >
-                {modelOptions.length === 0 ? (
-                  <option value="" disabled>
-                    暂无可用模型
-                  </option>
-                ) : null}
-                {modelOptions.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </Select>
+                placeholder={modelOptions.length === 0 ? "暂无可用模型" : "选择模型"}
+                options={modelOptions.map((model) => ({ value: model, label: model }))}
+                onChange={(value) => setDraft({ ...draft, model: value || null })}
+              />
             </Field>
           </div>
 
@@ -445,17 +437,16 @@ function DigestSettingsSection() {
                 onChange={(event) => setCustomUrl(event.target.value)}
               />
             </Field>
-            <Field label="分类">
-              <Select
+            <Field label="分类" as="div">
+              <Dropdown
+                aria-label="分类"
                 value={customDomain}
-                onChange={(event) => setCustomDomain(event.target.value as DigestDomain)}
-              >
-                {DOMAINS.map((domain) => (
-                  <option key={domain} value={domain}>
-                    {domainLabels[domain]}
-                  </option>
-                ))}
-              </Select>
+                options={DOMAINS.map((domain) => ({
+                  value: domain,
+                  label: domainLabels[domain],
+                }))}
+                onChange={(value) => setCustomDomain(value as DigestDomain)}
+              />
             </Field>
           </div>
           <div className="mt-3 flex justify-end">

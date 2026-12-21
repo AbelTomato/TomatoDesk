@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
-import { Button, Input, cn } from "../../components/ui";
+import { Button, Dropdown, Input, cn } from "../../components/ui";
 import {
   deleteInboxRule,
   listInboxRules,
@@ -61,6 +61,7 @@ function describeConditions(rule: InboxRule, sources: InboxSource[]): string {
  * 否则撤销之后又会被规则收回去。
  */
 function InboxRulesSection() {
+  const formId = useId();
   const [rules, setRules] = useState<InboxRule[]>([]);
   const [sources, setSources] = useState<InboxSource[]>([]);
   const [form, setForm] = useState<RuleForm>(emptyForm);
@@ -339,42 +340,35 @@ function InboxRulesSection() {
               </span>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">来源</span>
-                <select
-                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${formId}-source`} className="text-xs text-muted-foreground">
+                  来源
+                </label>
+                <Dropdown
+                  id={`${formId}-source`}
+                  aria-label="来源"
                   value={form.sourceId}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, sourceId: event.target.value }))
-                  }
+                  options={[
+                    { value: "", label: "全部来源" },
+                    ...sources.map((source) => ({ value: source.id, label: source.name })),
+                  ]}
+                  onChange={(value) => setForm((current) => ({ ...current, sourceId: value }))}
                   disabled={busy}
-                >
-                  <option value="">全部来源</option>
-                  {sources.map((source) => (
-                    <option key={source.id} value={source.id}>
-                      {source.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">类型</span>
-                <select
-                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${formId}-category`} className="text-xs text-muted-foreground">
+                  类型
+                </label>
+                <Dropdown
+                  id={`${formId}-category`}
+                  aria-label="类型"
                   value={form.category}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, category: event.target.value }))
-                  }
+                  options={[{ value: "", label: "全部类型" }, ...categoryOptions]}
+                  onChange={(value) => setForm((current) => ({ ...current, category: value }))}
                   disabled={busy}
-                >
-                  <option value="">全部类型</option>
-                  {categoryOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
               <label className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">触发人包含</span>
                 <Input
@@ -399,23 +393,27 @@ function InboxRulesSection() {
                   disabled={busy}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">动作</span>
-                <select
-                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${formId}-action`} className="text-xs text-muted-foreground">
+                  动作
+                </label>
+                <Dropdown
+                  id={`${formId}-action`}
+                  aria-label="动作"
                   value={form.action}
-                  onChange={(event) =>
+                  options={[
+                    { value: "dismiss", label: "忽略" },
+                    { value: "read", label: "标为已读" },
+                  ]}
+                  onChange={(value) =>
                     setForm((current) => ({
                       ...current,
-                      action: event.target.value as InboxRuleAction,
+                      action: value as InboxRuleAction,
                     }))
                   }
                   disabled={busy}
-                >
-                  <option value="dismiss">忽略</option>
-                  <option value="read">标为已读</option>
-                </select>
-              </label>
+                />
+              </div>
             </div>
 
             <p className="text-xs leading-5 text-muted-foreground">

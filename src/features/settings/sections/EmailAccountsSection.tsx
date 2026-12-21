@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-import { Button, Input, cn } from "../../../components/ui";
+import { Button, Dropdown, Input, cn } from "../../../components/ui";
 import {
   deleteEmailAccount,
   retryInboxReadBack,
@@ -411,18 +411,22 @@ function EmailAccountsSection({
                   disabled={emailBusy}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">加密方式</span>
-                <select
-                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+              <div className="flex flex-col gap-1">
+                <label htmlFor="email-account-tls" className="text-xs text-muted-foreground">
+                  加密方式
+                </label>
+                <Dropdown
+                  id="email-account-tls"
+                  aria-label="加密方式"
                   value={emailForm.tls}
-                  onChange={(event) => updateEmailTls(event.target.value as EmailTls)}
+                  options={[
+                    { value: "implicit", label: "SSL / TLS" },
+                    { value: "starttls", label: "STARTTLS" },
+                  ]}
+                  onChange={(value) => updateEmailTls(value as EmailTls)}
                   disabled={emailBusy}
-                >
-                  <option value="implicit">SSL / TLS</option>
-                  <option value="starttls">STARTTLS</option>
-                </select>
-              </label>
+                />
+              </div>
               <label className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">文件夹</span>
                 <Input

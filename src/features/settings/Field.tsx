@@ -13,13 +13,26 @@ import type { ReactNode } from "react";
  * - 标签只写短词，超长就截断（`truncate`），折行比截断更难看；
  * - 说明文字不进 `Field`，长说明统一放到卡片底部的说明行里。
  */
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+export function Field({
+  label,
+  children,
+  as: Wrapper = "label",
+}: {
+  label: string;
+  children: ReactNode;
+  /**
+   * 自定义按钮类控件（如 `Dropdown`）不要放进 `<label>`：菜单展开后也在 label 内，
+   * 点击选项可能触发 label 的激活行为再次转发 click。这类字段用 `div`，控件自带
+   * `aria-label` 提供可读名称。
+   */
+  as?: "label" | "div";
+}) {
   return (
-    <label className="block min-w-0">
+    <Wrapper className="block min-w-0">
       <span className="block h-4 truncate text-xs leading-4 font-medium text-muted-foreground">
         {label}
       </span>
       {children}
-    </label>
+    </Wrapper>
   );
 }

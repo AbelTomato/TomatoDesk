@@ -1,6 +1,17 @@
-import { Button, Tabs } from "../../components/ui";
+import { Button, Dropdown, Tabs, type DropdownOption } from "../../components/ui";
 import type { CaptureSort, TagWithCount } from "../../lib/api";
 import { visibleTagCounts, type ArchivedFilter, type KindFilter } from "./shared";
+
+const KIND_OPTIONS: DropdownOption[] = [
+  { value: "all", label: "全部类型" },
+  { value: "note", label: "笔记" },
+  { value: "link", label: "链接" },
+];
+
+const SORT_OPTIONS: DropdownOption[] = [
+  { value: "updated", label: "最近更新" },
+  { value: "created", label: "最近创建" },
+];
 
 export interface CapturesFilterBarProps {
   query: string;
@@ -73,24 +84,21 @@ function CapturesFilterBar({
           onChange={(id) => onArchivedChange(id as ArchivedFilter)}
           trailing={
             <>
-              <select
-                className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              <Dropdown
+                aria-label="类型筛选"
+                variant="ghost"
                 value={kindFilter}
-                onChange={(event) => onKindChange(event.target.value as KindFilter)}
-              >
-                <option value="all">全部类型</option>
-                <option value="note">笔记</option>
-                <option value="link">链接</option>
-              </select>
+                options={KIND_OPTIONS}
+                onChange={(value) => onKindChange(value as KindFilter)}
+              />
               <span aria-hidden className="h-4 w-px bg-border" />
-              <select
-                className="h-7 rounded-md bg-transparent px-1.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              <Dropdown
+                aria-label="排序方式"
+                variant="ghost"
                 value={sortOrder}
-                onChange={(event) => onSortChange(event.target.value as CaptureSort)}
-              >
-                <option value="updated">最近更新</option>
-                <option value="created">最近创建</option>
-              </select>
+                options={SORT_OPTIONS}
+                onChange={(value) => onSortChange(value as CaptureSort)}
+              />
             </>
           }
         />
