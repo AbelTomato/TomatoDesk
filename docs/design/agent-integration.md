@@ -5,6 +5,7 @@
 - 版本：v1.0-spec（本稿取代此前所有草案版本，不再保留修订考古）
 - 关联文档：
   - `docs/design/workstation-positioning.md`：工作站定位判据，本文不改判据
+  - `docs/design/architecture.md`：核心运行机制（五层、数据流、权限拦截点、统一审批）；本文的分层与术语与该文冲突时以该文为准
   - `docs/design/agent-acp-contract.md`：交给 TomatoAgent 侧的 ACP 契约
   - `docs/execution-plans/2026-12-01-agent-chat.md`：跨仓实施步骤
 

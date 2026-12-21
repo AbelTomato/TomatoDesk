@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 936" width="920" height="936" role="img" aria-labelledby="title desc">
+<title id="title">TomatoDesk 核心运行架构：数据流与权限拦截点</title>
+<desc id="desc">五层结构：入口层只做交互与展示；状态层是唯一真源，写操作统一经 Service/Command 并做审计与 HITL，审批中心持有统一审批状态机；能力层由 MCP 网关做会话鉴权与工具白名单，Tool 执行层做参数与副作用校验，Skill 仅做配置裁剪；执行层经 ACP 宿主桥接入 Harness；出网统一走 TomatoRouter。左侧竖线为前端与宿主桥、审批中心之间的会话与事件通道，图中有五个编号拦截点。</desc>
+<defs>
+<marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#94A3B8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+<filter id="shadow" x="-5%" y="-5%" width="110%" height="110%">
+<feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.05"/>
+</filter>
+</defs>
+<style>
+text{font-family:'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans SC',system-ui,sans-serif}
+.arr{stroke:#94A3B8;stroke-width:1.6;fill:none;marker-end:url(#arrowhead)}
+.lbl{font-size:12px;fill:#64748B}
+.lay{font-size:14px;font-weight:600;fill:#0F172A}
+.lay-s{font-size:12px;font-weight:400;fill:#64748B}
+.t{font-size:15px;font-weight:600;fill:#12315F}
+.ts{font-size:12px;fill:#56657C}
+.box{fill:#F4F8FF;stroke:#C9DCF8;stroke-width:1}
+.band{fill:#FFFFFF;stroke:#E2E8F0;stroke-width:1}
+.badge{fill:#FFF6E5;stroke:#E9A23B;stroke-width:1.2}
+.badge-t{font-size:12px;font-weight:700;fill:#8A4B08}
+.note{font-size:12px;fill:#64748B}
+</style>
+
+<rect x="0" y="0" width="920" height="936" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+
+<text x="32" y="44" font-size="20" font-weight="600" fill="#0F172A">TomatoDesk 核心运行架构</text>
+<text x="32" y="68" class="note">五层结构 · 数据流与权限拦截点 · 状态真源归审批中心</text>
+<text x="888" y="68" text-anchor="end" class="note">左侧竖线：会话/事件通道（下行 输入 · 控制 · 审批决策；上行 事件 · 审批请求）</text>
+
+<rect x="724" y="30" width="14" height="14" rx="3" class="box"/>
+<text x="746" y="42" class="note">组件</text>
+<circle cx="800" cy="37" r="7" class="badge"/>
+<text x="814" y="42" class="note">拦截点</text>
+
+<text x="172" y="84" class="lay">入口层 <tspan class="lay-s">· 交互与展示</tspan></text>
+<rect x="24" y="96" width="872" height="92" rx="16" class="band" filter="url(#shadow)"/>
+<rect x="172" y="114" width="700" height="56" rx="10" class="box"/>
+<text x="522" y="135" text-anchor="middle" class="t">前端（交互与展示）</text>
+<text x="522" y="155" text-anchor="middle" class="ts">收件箱 · 待办 · 随记 · 仓库 · 朝闻夕拾 · 对话 · 设置</text>
+
+<line x1="48" y1="142" x2="168" y2="142" class="arr" marker-start="url(#arrowhead)"/>
+<line x1="48" y1="142" x2="48" y2="682" stroke="#94A3B8" stroke-width="1.2" fill="none"/>
+<line x1="48" y1="354" x2="168" y2="354" class="arr" marker-start="url(#arrowhead)"/>
+<line x1="48" y1="682" x2="168" y2="682" class="arr" marker-start="url(#arrowhead)"/>
+
+<line x1="340" y1="172" x2="340" y2="234" class="arr"/>
+<circle cx="340" cy="194" r="10" class="badge"/>
+<text x="340" y="194" text-anchor="middle" dominant-baseline="central" class="badge-t">1</text>
+<text x="356" y="194" class="lbl" dominant-baseline="central">API 命令校验</text>
+
+<text x="172" y="208" class="lay">状态层 <tspan class="lay-s">· 唯一真源</tspan></text>
+<rect x="24" y="220" width="872" height="202" rx="16" class="band" filter="url(#shadow)"/>
+
+<rect x="172" y="238" width="336" height="68" rx="10" class="box"/>
+<text x="340" y="260" text-anchor="middle" class="t">统一 Service / Command</text>
+<text x="340" y="281" text-anchor="middle" class="ts">参数校验 · 事务 · 审计</text>
+<text x="340" y="298" text-anchor="middle" class="ts">唯一写入口 · 高危转审批</text>
+
+<rect x="556" y="238" width="316" height="68" rx="10" class="box"/>
+<text x="714" y="260" text-anchor="middle" class="t">SQLite 状态真源</text>
+<text x="714" y="281" text-anchor="middle" class="ts">收件箱 · 待办 · 随记 · 仓库</text>
+<text x="714" y="298" text-anchor="middle" class="ts">朝闻夕拾 · 会话 · 审批单 · 审计</text>
+
+<line x1="512" y1="272" x2="552" y2="272" class="arr" marker-start="url(#arrowhead)"/>
+<text x="532" y="258" text-anchor="middle" class="lbl">读写</text>
+
+<line x1="230" y1="308" x2="230" y2="332" class="arr"/>
+<circle cx="230" cy="320" r="9" class="badge"/>
+<text x="230" y="320" text-anchor="middle" dominant-baseline="central" class="badge-t">4</text>
+<text x="244" y="320" class="lbl" dominant-baseline="central">转审批</text>
+
+<rect x="172" y="336" width="264" height="68" rx="10" class="box"/>
+<text x="304" y="357" text-anchor="middle" class="t">审批中心</text>
+<text x="304" y="378" text-anchor="middle" class="ts">统一审批状态机</text>
+<text x="304" y="395" text-anchor="middle" class="ts">待批 → 同意 / 拒绝 / 过期</text>
+
+<text x="492" y="356" class="note">两条 HITL 同队列、同弹窗：</text>
+<text x="492" y="376" class="note">MCP Tool 写状态高危 → 审批单</text>
+<text x="492" y="396" class="note">Harness 原生工具权限 → 审批单</text>
+
+<text x="172" y="442" class="lay">能力层 <tspan class="lay-s">· 统一网关</tspan></text>
+<rect x="24" y="454" width="872" height="134" rx="16" class="band" filter="url(#shadow)"/>
+
+<rect x="172" y="472" width="336" height="64" rx="10" class="box"/>
+<text x="340" y="494" text-anchor="middle" class="t">Tool 执行层</text>
+<text x="340" y="515" text-anchor="middle" class="ts">参数校验 · 副作用分级</text>
+
+<rect x="556" y="472" width="316" height="64" rx="10" class="box"/>
+<text x="714" y="494" text-anchor="middle" class="t">MCP 网关</text>
+<text x="714" y="515" text-anchor="middle" class="ts">会话鉴权 · 工具白名单 · 路由</text>
+
+<line x1="552" y1="504" x2="512" y2="504" class="arr"/>
+<circle cx="172" cy="472" r="10" class="badge"/>
+<text x="172" y="472" text-anchor="middle" dominant-baseline="central" class="badge-t">3</text>
+<circle cx="556" cy="472" r="10" class="badge"/>
+<text x="556" y="472" text-anchor="middle" dominant-baseline="central" class="badge-t">2</text>
+<text x="172" y="564" class="note">Skill：配置决定暴露范围，只做上下文与工具裁剪，非安全边界；Tool 不得绕过 Service 写状态。</text>
+
+<line x1="470" y1="470" x2="470" y2="310" class="arr"/>
+<text x="458" y="438" text-anchor="end" class="lbl" dominant-baseline="central">调用 Command</text>
+
+<line x1="714" y1="636" x2="714" y2="540" class="arr"/>
+<text x="728" y="604" class="lbl" dominant-baseline="central">MCP（stdio）</text>
+
+<text x="172" y="608" class="lay">执行层 <tspan class="lay-s">· ACP 接入</tspan></text>
+<rect x="24" y="620" width="872" height="134" rx="16" class="band" filter="url(#shadow)"/>
+
+<rect x="172" y="638" width="336" height="64" rx="10" class="box"/>
+<text x="340" y="660" text-anchor="middle" class="t">ACP 宿主桥</text>
+<text x="340" y="681" text-anchor="middle" class="ts">会话 · 事件归一化 · 权限桥</text>
+
+<rect x="556" y="638" width="316" height="64" rx="10" class="box"/>
+<text x="714" y="660" text-anchor="middle" class="t">Harness</text>
+<text x="714" y="681" text-anchor="middle" class="ts">TomatoAgent · Codex · OpenCode</text>
+
+<line x1="512" y1="670" x2="552" y2="670" class="arr" marker-start="url(#arrowhead)"/>
+<text x="532" y="656" text-anchor="middle" class="lbl">ACP</text>
+<circle cx="172" cy="638" r="10" class="badge"/>
+<text x="172" y="638" text-anchor="middle" dominant-baseline="central" class="badge-t">5</text>
+<path d="M172 654 H108 V370 H168" class="arr"/>
+<text x="172" y="734" class="note">Harness 只经 ACP 接入；原生工具高危请求经权限桥转审批单。</text>
+
+<line x1="714" y1="704" x2="714" y2="800" class="arr"/>
+<text x="700" y="770" text-anchor="end" class="lbl" dominant-baseline="central">OpenAI 兼容 HTTP（127.0.0.1）</text>
+
+<text x="172" y="774" class="lay">出网层 <tspan class="lay-s">· 统一出口</tspan></text>
+<rect x="24" y="786" width="872" height="100" rx="16" class="band" filter="url(#shadow)"/>
+
+<rect x="556" y="804" width="316" height="64" rx="10" class="box"/>
+<text x="714" y="826" text-anchor="middle" class="t">TomatoRouter</text>
+<text x="714" y="847" text-anchor="middle" class="ts">协议翻译 · 选上游 · 故障转移</text>
+
+<rect x="172" y="804" width="336" height="64" rx="10" class="box"/>
+<text x="340" y="826" text-anchor="middle" class="t">上游模型 API</text>
+<text x="340" y="847" text-anchor="middle" class="ts">中转站 / 官方 API</text>
+
+<line x1="552" y1="836" x2="512" y2="836" class="arr"/>
+<text x="532" y="822" text-anchor="middle" class="lbl">转发</text>
+
+<text x="32" y="912" class="note">红线：前端不承载业务规则；Tool 不得直写状态；两条 HITL 共用一个审批状态机与弹窗。</text>
+</svg>
