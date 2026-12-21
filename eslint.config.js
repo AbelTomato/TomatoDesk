@@ -5,10 +5,10 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  // `vendor` 与 `.workbuddy-ai` 都是 gitignore 的本地目录：前者是跨仓构建时
-  // clone 进来的 Router / TomatoAgent 源码，后者是 Agent 的临时脚本与记忆。
-  // 两者都不归本仓管，扫进来只会用上千条外部告警淹没真正的错误。
-  { ignores: ["dist", "artifacts", "src-tauri/target", "vendor", ".workbuddy-ai"] },
+  // `vendor`、`.workbuddy-ai` 与 `.workbuddy` 都是 gitignore 的本地目录：前者是
+  // 跨仓构建时 clone 进来的 Router / TomatoAgent 源码，后两者是 Agent 的临时脚本、
+  // 记忆与本地 Skill。它们都不归本仓管，扫进来只会用外部告警淹没真正的错误。
+  { ignores: ["dist", "artifacts", "src-tauri/target", "vendor", ".workbuddy-ai", ".workbuddy"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
