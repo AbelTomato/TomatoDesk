@@ -8,6 +8,13 @@
 - Rust stable MSVC 工具链。
 - Windows 开发还需要 WebView2 和 Visual Studio C++ Build Tools。
 
+### 本机工具链（当前开发机）
+
+- 开发前先检测当前环境是 Windows 原生还是 WSL2 Ubuntu；若为 WSL，可通过 `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` 调用 Windows PowerShell。
+- WSL 内的 Linux Rust 工具链位于 `/home/abeltomato/.cargo/bin`，当前 `cargo` 为 1.99.0。
+- Windows 端 Rust 工具链位于 `C:\Users\AbelTomato\.cargo\bin`，当前 `cargo` / `rustc` 为 1.99.1，活动 toolchain 为 `stable-x86_64-pc-windows-msvc`。
+- Windows 目标的 Rust 检查和构建必须使用 Windows Cargo，优先调用 `scripts/windows-cargo.ps1`，不要用 WSL Cargo 代替 Windows MSVC 工具链；从 WSL 调用时用 `wslpath -w` 转换仓库路径，见「从 WSL 调用 Windows Cargo」。
+
 ## 常用命令
 
 ```bash
