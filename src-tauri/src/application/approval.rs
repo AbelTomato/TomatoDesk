@@ -76,11 +76,15 @@ impl ApprovalDecision {
     }
 }
 
+/// 数据面变更通知：写工具经审批落库后调用，界面据此刷新角标与列表。
+pub type DataNotifier = Arc<dyn Fn() + Send + Sync>;
+
 pub struct ApprovalCenter {
     database: Database,
     hub: StreamHub,
     ttl: Duration,
     waiters: Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
+    data_notifier: Option<DataNotifier>,
 }
 
 impl ApprovalCenter {
@@ -90,6 +94,7 @@ impl ApprovalCenter {
             hub,
             ttl: DEFAULT_APPROVAL_TTL,
             waiters: Mutex::new(HashMap::new()),
+            data_notifier: None,
         }
     }
 
@@ -97,6 +102,19 @@ impl ApprovalCenter {
     pub fn with_ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;
         self
+    }
+
+    /// 注入数据面变更通知（桌面端用 Tauri 事件通知界面刷新）。
+    pub fn with_data_notifier(mut self, notifier: DataNotifier) -> Self {
+        self.data_notifier = Some(notifier);
+        self
+    }
+
+    /// 写工具已落库：通知界面刷新，失败不影响工具结果本身。
+    pub fn notify_data_changed(&self) {
+        if let Some(notifier) = &self.data_notifier {
+            notifier();
+        }
     }
 
     /// 启动时回收上次进程残留的待批单：重启后没人能再批准它们。

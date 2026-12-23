@@ -8,7 +8,7 @@ mod platform;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// 网关端口：默认 8787（写死在 Codex Desktop 的 `config.toml` 里，不能随便换），
 /// 开发与联调时用 `TOMATODESK_ROUTER_PORT` 覆盖，避免碰到 Desktop 正在用的实例。
@@ -182,10 +182,14 @@ pub fn run() {
             let sink = Arc::new(application::agent::TauriSink::new(app.handle().clone()));
             let hub = application::agent::StreamHub::start(sink);
             // 审批中心：启动时先把上次进程残留的待批单收成过期——重启后没人能再批准它们。
-            let approvals = Arc::new(application::approval::ApprovalCenter::new(
-                database.clone(),
-                hub.clone(),
-            ));
+            // 写工具落库后发 `tasks-updated`，主导航的待办角标据此刷新。
+            let app_handle = app.handle().clone();
+            let approvals = Arc::new(
+                application::approval::ApprovalCenter::new(database.clone(), hub.clone())
+                    .with_data_notifier(Arc::new(move || {
+                        let _ = app_handle.emit("tasks-updated", ());
+                    })),
+            );
             if let Err(error) = approvals.expire_stale() {
                 eprintln!("agent: 回收残留审批单失败：{error}");
             }

@@ -232,6 +232,8 @@ impl McpGateway {
                 {
                     eprintln!("[tomatodesk-mcp-gateway] 记录审批结果失败：{error}");
                 }
+                // 待办已入库，通知界面刷新主导航角标与待办列表。
+                self.approvals.notify_data_changed();
                 HttpResponse::tool_ok(format!("已创建待办「{}」（id：{}）", task.title, task.id))
             }
             Err(error) => {
@@ -628,6 +630,56 @@ mod tests {
         assert_eq!(response.body["isError"], true);
         assert!(response.body["text"].as_str().unwrap().contains("过期"));
         assert_eq!(database.tasks().counts().unwrap().all, 0);
+    }
+
+    #[tokio::test]
+    async fn only_approved_write_notifies_data_changed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let database = database();
+        let sink = Arc::new(CollectingSink {
+            batches: StdMutex::new(Vec::new()),
+        });
+        let hub = StreamHub::start_in_current_runtime(sink);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let approvals = Arc::new(
+            ApprovalCenter::new(database.clone(), hub)
+                .with_ttl(Duration::from_secs(300))
+                .with_data_notifier(Arc::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                })),
+        );
+        let gateway = McpGateway::start(database, Arc::clone(&approvals))
+            .await
+            .unwrap();
+        let endpoint = gateway.register("c1");
+
+        let approved = {
+            let gateway = Arc::clone(&gateway);
+            let request = request(
+                Some(&endpoint.token),
+                json!({ "name": "create_task", "arguments": { "title": "通知测试" } }),
+            );
+            tokio::spawn(async move { gateway.dispatch(&request).await })
+        };
+        let id = wait_pending(&approvals, "c1").await;
+        approvals.decide(&id, true).unwrap();
+        assert_eq!(approved.await.unwrap().body["isError"], false);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let rejected = {
+            let gateway = Arc::clone(&gateway);
+            let request = request(
+                Some(&endpoint.token),
+                json!({ "name": "create_task", "arguments": { "title": "不通知" } }),
+            );
+            tokio::spawn(async move { gateway.dispatch(&request).await })
+        };
+        let id = wait_pending(&approvals, "c1").await;
+        approvals.decide(&id, false).unwrap();
+        assert_eq!(rejected.await.unwrap().body["isError"], true);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "拒绝不写入也不通知");
     }
 
     #[tokio::test]

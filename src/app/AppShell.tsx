@@ -123,7 +123,12 @@ function Shell({ initialTagIds }: { initialTagIds: string[] }) {
     let disposed = false;
     const currentWindow = getCurrentWindow();
     const stops: Array<() => void> = [];
-    for (const event of ["github-sync-updated", "inbox-sync-updated", "quick-capture-completed"]) {
+    for (const event of [
+      "github-sync-updated",
+      "inbox-sync-updated",
+      "quick-capture-completed",
+      "tasks-updated",
+    ]) {
       void currentWindow
         .listen(event, () => {
           if (!disposed) void refreshCounts();
