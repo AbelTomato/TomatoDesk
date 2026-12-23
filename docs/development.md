@@ -297,7 +297,7 @@ Release workflow 会再次运行检查，验证标签与应用版本一致，在
 3. `TOMATODESK_ROUTER_SRC` / `TOMATODESK_AGENT_SRC` 指向 vendor 产物，`build-installer.ps1` 内部调 `stage-binaries.ps1` 完成暂存。
 4. 打包后用 `staged.json` 交叉校验：两侧版本必须与 vendor 源码里声明的版本一致，Router 的 SHA-256 必须与暂存文件实测一致，Agent 文件数过少视为 onedir 不完整。
 
-ref 固定在工作流顶部的 `TOMATO_ROUTER_REF` / `TOMATO_AGENT_REF`（当前 `tomatodesk-v1.0.0`）。依赖升级流程：先在对应仓库提交、打同名 tag 并推送，再改这两个变量。不要写分支名——分支会让同一个 TomatoDesk 标签在重跑时打进不同的依赖代码。
+ref 固定在工作流顶部的 `TOMATO_ROUTER_REF` / `TOMATO_AGENT_REF`（当前 Router `tomatodesk-v1.0.0`、Agent `tomatodesk-v2.0.0`）。依赖升级流程：先在对应仓库提交、打同名 tag 并推送，再改这两个变量。不要写分支名——分支会让同一个 TomatoDesk 标签在重跑时打进不同的依赖代码。
 
 两仓都是公开仓库，runner 用匿名 HTTPS 克隆即可，不需要额外凭据；若转为私有，需要改用 deploy key 或 PAT 并存成 secret。
 

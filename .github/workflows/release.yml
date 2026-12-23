@@ -20,7 +20,7 @@ permissions:
 # Bumping a dependency means tagging that repository and updating the ref here.
 env:
   TOMATO_ROUTER_REF: tomatodesk-v1.0.0
-  TOMATO_AGENT_REF: tomatodesk-v1.0.0
+  TOMATO_AGENT_REF: tomatodesk-v2.0.0
   # A manual run rehearses the whole pipeline: the same build and checks, minus
   # the tag assertion (there is no tag) and the publish step. Tag runs are never
   # dry runs, so a misplaced input cannot turn a release into a no-op.
